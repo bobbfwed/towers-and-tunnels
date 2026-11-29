@@ -140,6 +140,9 @@ handle it.
 - **Performance is the most important technical goal**: phones, many workers, constant terrain
   damage.
 - Fully phone-friendly. In-depth phone testing waits until more of the game exists.
+- **In-game chat** (decided 2026-11-29; for the playable game, not for the engine proof):
+  players can write to everyone in the match or whisper to one chosen player, and the chat
+  keeps a history of about the last 50 messages.
 - Network, lobby and similar code may be taken from the owner's earlier game
   (`C:\Apps\No Receipt No Mercy`, read-only), including its relay (TURN) account for players on
   the same network.
@@ -599,6 +602,7 @@ Source: `C:\Apps\No Receipt No Mercy` (read-only). Its networking was reviewed o
 | `src/net/relay.js` | As is | The owner's relay account. |
 | `src/net/session.js` | The scheme, not the file | Command stream with checksums, full copies on join and mismatch, adaptive delay, host take-over are all wanted. The file is tied to that game's rules and its checksum, and it caps players at 7. Rewrite around this game's simulation, with a compressed full copy and a running terrain checksum, for up to 8. |
 | `src/ui/lobby.js`, `src/ui/menu.js` | As a pattern | Tied to that game's maps and settings. |
+| `src/ui/chat.js` | Mostly as is | In-game chat: recent messages, a box to type in, handling of a phone's keyboard. It keeps 40 messages and has no whispers; this game needs about 50 and whispers to one player. |
 | `vendor/peerjs.min.js` | As is | PeerJS 1.5.4, MIT licence. List it in `LICENSE.md` when added. |
 | `tools/serve.mjs`, `tools/realshot.mjs` | Copied already | Dev server and screenshot script. |
 | `tools/net-check.html`, `tools/perf/netbench.mjs` | Later | Checks which relay servers answer; measures play over a bad connection. |
@@ -641,7 +645,9 @@ something that can be opened in a browser and judged, and with its tests.
 7. **A bot, and replays.** One sturdy computer opponent. Watching a recorded match.
 8. **First playable: 0.1.00.** A whole match, start to win, solo against the bot, on desktop
    and on a higher-end phone.
-9. **Network play: 0.2.** Lobby, room codes, host and join; who computes is decided here
+9. **Network play: 0.2.** Chat (to everyone, or a whisper to one player; about 50 messages of
+   history; a whisper is sent only to the player it is meant for, so nobody else's browser
+   ever holds it). Lobby, room codes, host and join; who computes is decided here
    (5.6). Maps for more than two castles.
 10. **After that,** in an order to be agreed: day and night, water that drains, sound, a
     tutorial, balance, more directives, buildings and weapons.

@@ -34,10 +34,11 @@ resources and winning a siege against the other castles.
 ## Current stage
 Planning. Nothing playable exists. The owner has chosen the view, the look and the directive
 interface from mockups in `explore/` (not committed) and answered the questions that blocked
-building; `PLAN.md` is written around those choices. The name is chosen and the GitHub
-repository exists (empty until the owner's first push). The owner has said that once that push
-is done, building may start with milestone 1, the engine proof (see `PLAN.md`, "Build order"). The first playable version (0.1.00) is solo
-against one bot on a small, dense two-castle map; online play follows as 0.2.
+building; `PLAN.md` is written around those choices. The first push was made on 2026-11-29
+(release 0.0.01, tagged `v0.0.01`). Building has started with milestone 1, the engine proof
+(see `PLAN.md`, "Build order"; its "Status" table says how far it has got). The first playable
+version (0.1.00) is solo against one bot on a small, dense two-castle map; online play, with
+chat, follows as 0.2.
 
 ## Stack and layout
 - Plain JavaScript ES modules. No build step, no packages, no framework. The world is drawn
@@ -101,9 +102,7 @@ the owner's and may be used here too.
   owner says so) and `RELEASE` (a counter shown with two digits: 0.0.07). `RELEASE` starts again
   at 0 when `VERSION` changes. The game starts at 0.0.01; the first playable version will be
   0.1.00.
-- **Until the first push** there is no pushed copy to compare with: the version stays 0.0.01 and
-  every commit message ends with `(0.0.01)`.
-- After the first push: `RELEASE` goes up by one at most once per push to `main`, and only when
+- The first push was release 0.0.01. `RELEASE` goes up by one at most once per push to `main`, and only when
   the game's code changed since the last push (anything under `src/` or `vendor/`, `index.html`,
   `manifest.webmanifest`, `sw.js`).
   - Before a commit that changes game code, compare with the pushed copy:
@@ -149,7 +148,5 @@ deciding it silently.
 - Comments explain why, in plain words.
 
 ## TO-DO
-- Owner to make the first push. After it: start milestone 1 (its first step creates
-  `index.html`, with the page title "Towers and Tunnels").
 - Milestone 1 (the engine proof) must be measured, on a desktop and by the owner on a
   higher-end phone, before any game rules are built on top of it.
