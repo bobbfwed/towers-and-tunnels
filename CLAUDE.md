@@ -11,10 +11,14 @@ resources and winning a siege against the other castles.
 
 - The full design, the decisions made so far, the open questions and the build order are in
   `PLAN.md`. Read it before changing anything. Keep it up to date when a decision is made.
-- **Name:** none yet. The folder's name is only a working title, borrowed from
-  another company's game: that name, its characters and its look must never appear in the
-  game, the repository name, the README, the page title or any other published text. The
-  characters here are an original design.
+- **Name:** none yet. The folder's name is a placeholder that borrows the name of another
+  company's game. That name, its characters and its look must never appear in the game, the
+  repository name, the README, the page title, a commit message or any committed file (this
+  one and `PLAN.md` included). The characters here are an original design.
+- **The world is 3D:** low-poly and flat-shaded, seen from a tilted camera the player can move,
+  zoom and turn. Underground is seen through a cutaway (a cross-section) and an overhead X-ray.
+  Workers are 3D figures, not sprites. Directives are given as saved, named lists called
+  "scrolls". All chosen by the owner; details in `PLAN.md`.
 - **No permanent server.** One player hosts a session from his browser; the others join by room
   code. The published game is served as static files by GitHub Pages.
 - **Phones matter.** The game must be fully playable on a phone (landscape, touch). In-depth
@@ -24,21 +28,26 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
-Planning. Nothing playable exists. The owner is choosing the look and the directive interface
-from mockups in `explore/` (not committed). Next: a name, then the first technical prototype
-(see `PLAN.md`, "Build order").
+Planning. Nothing playable exists. The owner has chosen the view, the look and the directive
+interface from mockups in `explore/` (not committed); `PLAN.md` is written around those choices.
+Next: the owner answers the open questions marked "before building", a name is chosen, then
+milestone 1, the engine proof (see `PLAN.md`, "Build order").
 
 ## Stack and layout
-- Plain JavaScript ES modules. No build step, no packages, no framework. Canvas for the game,
-  plain DOM and CSS for the interface. Node 24 for tests and tools only.
+- Plain JavaScript ES modules. No build step, no packages, no framework. The world is drawn
+  with WebGL 2 by a small renderer of our own (no 3D library; `PLAN.md` 5.4 says why), the
+  interface is plain DOM and CSS. Node 24 for tests and tools only.
 - Folders (most do not exist yet; create them as the work reaches them):
   - `src/sim/` - the rules. Pure and deterministic: no DOM, no network, no clock, no
     `Math.random()`, and none of the `Math` functions that may differ between browsers (`sin`,
     `cos`, `pow`, `exp`, `log`...; use tables or plain arithmetic). All tuning numbers in
     `src/sim/constants.js`.
   - `src/net/` - host and client sessions and the transports that link browsers.
-  - `src/render/` - canvas drawing. `src/ui/`, `src/main.js`, `index.html`, `src/style.css` -
-    menus and interface. `src/bots/` - computer players.
+  - `src/render/` - WebGL drawing: ground meshes, models, markers, camera. Shaders are text
+    inside its modules. It reads the simulation's state and never changes it. Models are made
+    in code from boxes and wedges; there are no art files.
+  - `src/ui/`, `src/main.js`, `index.html`, `src/style.css` - menus and interface.
+    `src/bots/` - computer players.
   - `src/version.js` - the version (see "Versioning").
   - `test/` - tests. `tools/` - dev server, screenshot script, benchmarks.
   - `vendor/` - third-party files (PeerJS when the network code arrives). Never edit them. Each
@@ -134,6 +143,9 @@ deciding it silently.
 - Comments explain why, in plain words.
 
 ## TO-DO
-- Owner to choose: look, directive interface, name (then rename `package.json`, the page title,
-  the notice line in `LICENSE.md`, and create the GitHub repository).
-- Answer the open questions in `PLAN.md` before the first prototype starts.
+- Owner to choose a name (then rename `package.json`, the page title, the notice line in
+  `LICENSE.md`, and create the GitHub repository).
+- Owner to answer the open questions in `PLAN.md` marked "before building" before milestone 1
+  starts.
+- Milestone 1 (the engine proof) must be measured on real phones before any game rules are
+  built on top of it.

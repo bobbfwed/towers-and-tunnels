@@ -1,8 +1,8 @@
 # Plan
 
 The game has no name yet (see "Naming"). This file holds the idea, the decisions, the proposed
-design, the open questions and the build order. It is the first thing to read and the first
-thing to update when something is decided.
+design, how it is to be built, the risks, the open questions and the build order. It is the
+first thing to read and the first thing to update when something is decided.
 
 - **Decisions** are the owner's. They are fixed until he changes them.
 - **Proposals** are the maintainer's reading of the idea, written down so there is something
@@ -14,10 +14,11 @@ thing to update when something is decided.
 
 | Date | Version | What |
 |---|---|---|
-| 2026-11-29 | 0.0.01 | Repository created. Licence, `CLAUDE.md`, this plan. Mockups made for the owner to choose from (in `explore/`, not committed): four side-view looks, three views from above (after the owner said the game needs 3D or 2.5D), four directive interfaces. |
+| 2026-11-29 | 0.0.01 | Repository created. Licence, `CLAUDE.md`, this plan. Mockups made for the owner to choose from (in `explore/`, not committed): four side-view looks, three views from above, four directive interfaces. |
+| 2026-11-29 | 0.0.01 | The owner chose: a tilted low-poly 3D world (mockup G) with a cutaway and an overhead X-ray for seeing underground; workers as 3D figures, not sprites; the markers around workers from mockup E; the "Order scrolls" directive interface. Saved for later: the dusk look, the block stack. This plan was rewritten around those choices. A combined mockup (`explore/chosen/`) shows them together. |
 
-Next steps, in order: the owner picks a view, a look and a directive interface; a name is chosen; the
-open questions below are answered; the first technical prototype is built (milestone 1).
+Next steps, in order: the owner answers the open questions that block milestone 1 (section 9,
+marked "before building"); a name is chosen; milestone 1 is built (the engine proof, section 8).
 
 ---
 
@@ -25,7 +26,7 @@ open questions below are answered; the first technical prototype is built (miles
 
 Each player has a castle in a medieval world and is given small workers to control. The workers
 are mindless drones. Each one follows a list of directives and nothing else. A worker told to
-"move left and collect wood" walks left until it can collect wood; if it never finds any, it
+"move west and collect wood" walks west until it can collect wood; if it never finds any, it
 walks forever, or until it turns around at a cliff, walks off one, or falls into water or a trap
 and is lost. A worker that cannot go on walks back and forth where it is until something changes.
 
@@ -65,7 +66,28 @@ handle it.
   moat fill it up and eventually form a bridge others can walk on.
 - All tools and weapons wear out with use and eventually break.
 - Precision is not critical; a little jank and goofiness in damage and physics is fine.
-- The workers must not look like the characters of the older game that inspired the idea.
+- The workers are an original design. The older game that inspired the idea lends nothing but
+  the idea: not its name, not its characters, not its look. The folder's working title is a
+  placeholder and stays out of every committed file.
+
+**How the game is seen and handled** (chosen from the mockups on 2026-11-29)
+- **The world is 3D**, low-poly and flat-shaded, seen from a tilted camera that the player can
+  move, zoom and turn (mockup G). The owner does not believe the game works as a 2D side view.
+- **Underground is seen in two ways:** a **cutaway**, which slices the world open along a line
+  and shows a cross-section with the land behind it still standing (as in mockup G), and an
+  **overhead X-ray**, which looks straight down through the ground at the tunnels.
+- **Workers are 3D figures** in the same style as the world. Flat cartoon sprites looked out of
+  place and are not wanted.
+- **The markers around workers follow mockup E:** a ring on the ground under selected workers,
+  a small square badge above the head showing the current task, "?" over a stuck worker, "!"
+  over one in danger, and a count badge where workers are out of sight ("5 in mine").
+- **Directives are given with "Order scrolls"** (mockup 3): directive lists are saved under a
+  name and handed out to one worker, a selection, or the castle gate; a shelf shows every scroll
+  with how many workers follow it and how many of them are stuck.
+- **Saved for later, not dropped:** the "silhouettes at dusk" look (mockup D), which the owner
+  likes a lot, and the "block stack" way of editing a list (mockup 2).
+- **Dropped:** the side view, the isometric and flat overhead views as the main view, the order
+  strip, the touch wheel, and the paper, pixel and manuscript looks.
 
 **Resources and what they are for** (more will be added)
 - **Wood:** reinforcing the base, building siege weapons, basic tools (wooden shovels).
@@ -110,13 +132,18 @@ handle it.
 
 ## 3. Decisions made on the owner's behalf (say so if any is wrong)
 
-- **The view is not settled** (open question 0). The first mockups assumed a 2D side view
-  (a cross-section: sky, surface, underground). The owner believes the game only works in 3D or
-  2.5D, seen from above or at an angle, and asked for mockups of that too, keeping the side-view
-  ones for comparison. Sections 4 and 5 below were written for the side view; section 5.7 says
-  what changes for a 3D world. Both get rewritten around the chosen view.
-- **Same stack as the earlier game:** plain JavaScript modules, no build step, no packages,
-  canvas for the world, DOM for the interface, Node only for tests and tools.
+- **The 3D world is drawn with WebGL 2 and a small renderer of our own, with no 3D library.**
+  The reasons are in section 5.4. The rest of the stack stays as in the earlier game: plain
+  JavaScript modules, no build step, no packages, plain DOM and CSS for menus and panels, Node
+  only for tests and tools.
+- **Every model is made in code from a few boxes and wedges** (workers, trees, wall pieces,
+  siege weapons). No art files, no modelling program. That keeps the low-poly look consistent,
+  keeps the download small, and keeps the licence clean.
+- **Both underground views show only what the player has discovered.** Otherwise the X-ray would
+  hand every player a map of all the ore. This is a rule of the game, so it is also open
+  question 4.
+- **"The interface around the characters in E"** was read as the markers listed in section 2
+  (rings, task badges, "?" and "!", count badges). If the owner meant something else, say so.
 - **Commits are authored as `bobbfwed <bnimon@gmail.com>`**, as in the earlier game, so the
   work email stays out of the history.
 - **Iron** is the ore: it is the period-appropriate metal for tools and swords. It was smelted
@@ -139,37 +166,46 @@ handle it.
 Everything in this section is a proposal until confirmed. Numbers are starting points for tuning.
 
 ### 4.1 The world
-- A wide 2D side-view world made of small cells. Every cell is one material: air, topsoil, dirt,
-  rock, stone, iron ore, sulfur, water, wood, wall materials, and so on. Any cell can be removed
-  or replaced, so the ground is deformable everywhere.
-- Each player has a home stretch of land with a castle. Between castles: forests, fields,
-  ravines, ponds, hills. Under everything: layers that get harder and richer with depth.
-  Surface: trees, bushes and wheat, a few boulders. Shallow: stone. Deeper: iron ore. Deepest
-  and rarest: sulfur.
-- A packed-dirt path runs along the surface from each castle toward its neighbours. Workers told
-  to "follow path" stay on it, including over bridges and through gates.
+- The world is a square map of tiles. Under and above each tile is a column of cube-shaped
+  cells, 48 levels in all. Every cell is one material: air, topsoil, dirt, rock, stone, iron
+  ore, sulfur, water, a body, and so on. Any cell can be removed or replaced, so the ground is
+  deformable everywhere: workers dig it, siege ammunition blasts bowls out of it.
+- Map size depends on the number of players: about 256 by 256 tiles for 2, 384 by 384 for 4,
+  512 by 512 for 8. Castles are spread around the map with roads between them.
+- Each player has a castle on a low rise. Between castles: forests, fields, ravines, ponds,
+  hills. Under everything: layers that get harder and richer with depth. Surface: trees, bushes
+  and wheat, a few boulders. Shallow: stone. Deeper: iron ore. Deepest and rarest: sulfur.
+- Trees, crops, boulders and the like are objects standing on tiles, not cells. Each holds an
+  amount of its resource and changes its look as it is used up (a tree becomes a stump).
+- Packed-dirt roads lead from every castle toward its neighbours. A worker told to "follow
+  path" stays on the road, including over bridges and through gates.
 - Dangers: drops too high to survive, water deeper than a worker, pits too steep to climb out
   of, cliffs too tall to step up (these turn a worker around), and later player-built traps.
 - Maps are generated from a seed, so every match differs and all players can build the same map
   from one number.
 
 ### 4.2 Workers
-- A worker is tiny and simple: a position, a facing, what it carries (one load of one material),
-  a tool and a weapon with wear, health, and its directive list with a pointer to the current
-  step.
+- A worker is tiny and simple: a tile, a level, a facing (one of 8), what it carries (one load
+  of one material), a tool and a weapon with wear, health, and the scroll it follows with a
+  pointer to the current step.
+- It is one tile wide and two cells tall. Any number of workers can share a tile; they do not
+  block each other. That is cheaper, and a crowd squeezing through one tunnel is funnier.
 - Walking rules, the same for everyone:
-  - walks in the direction its current directive says, at a fixed pace;
-  - steps up or down small ledges (which is what makes 45-degree slopes walkable);
-  - falls when there is no ground; a short fall is harmless, a long one kills;
-  - drowns in deep water; a body that sinks stays as solid filler, which is how moats fill up;
-  - a wall or cliff too tall to step up blocks it.
+  - walks tile to tile in the direction its current step says, at a fixed pace (a diagonal
+    move takes a little longer);
+  - steps up or down one level per tile, which is what makes a 45-degree slope walkable;
+  - a step up of two levels or more is a cliff and blocks it;
+  - where there is no ground it falls; a short fall is harmless, a long one kills;
+  - drowns in water deeper than itself; the body stays as a solid cell, which is how a moat
+    slowly fills up and becomes a bridge;
+  - needs two cells of headroom, so it cannot walk under a low overhang.
 - **Stuck:** a worker that cannot do its current step (blocked, nothing to collect, no stock to
   take, nothing to build with) first runs its "when stuck" list if it has one. Otherwise it paces
   back and forth in the space it has, and tries the step again each time it comes round. Stuck
-  workers are marked so the player can find them.
+  workers get a "?" marker and are counted on their scroll, so the player can find them.
 - New workers come out of the castle gate at a steady rate while there is food and the castle
-  has room (a bigger castle houses more). Each new worker starts with the default list the
-  player has set at the gate.
+  has room (a bigger castle houses more). Each new worker starts with the scroll the player has
+  placed on the gate.
 
 ### 4.3 Directives
 A directive list is an ordered list of steps. A worker does one step at a time. Each step ends
@@ -185,7 +221,7 @@ needs them.
 | Move | Go home (new) | - | reaches own castle gate, following paths |
 | Move | Wait | time | time is up |
 | Gather | Collect | food / wood / stone / iron ore / sulfur | load is full (walks in its facing direction until it finds some) |
-| Dig | Dig | direction: the four 45-degree slopes, level E or W, straight down | time or distance limit, or "until [material] found" |
+| Dig | Dig | one of 8 directions; sloping down, level, or sloping up | time or distance limit, or "until [material] found" |
 | Carry | Take | material | has a load from the nearest own store |
 | Carry | Drop / place | material | load is put into a store if at one, else on the ground |
 | Build | Build | wooden defence / stone defence / storage / moat / ammunition store / smelter (new) / ladder or bridge (new) | the piece is finished |
@@ -196,7 +232,7 @@ needs them.
 | Craft | Make weapon (new) | spear / sword | made; the worker equips it |
 | Craft | Make ammunition | plain / explosive | out of material, or count reached |
 | Siege | Assemble siege weapon | type | assembled |
-| Siege | Fire siege weapon | aim (direction and strength) | out of ammunition, or count reached |
+| Siege | Fire siege weapon | a target spot on the map | out of ammunition, or count reached |
 | Fight | Fight | - | no enemy in reach |
 | Fight | Attack door (new) | - | the door is down |
 | Fight | Guard here (new) | - | never (fights whoever comes near) |
@@ -205,148 +241,302 @@ needs them.
 
 Notes:
 - "Perform any task for a set amount of time" is the time limit that can be put on any step.
+- Digging "sloping down" cuts a ramp one level deeper per tile: an open trench at first, a
+  tunnel once ground is left above it. A tunnel is one tile wide and two cells high.
 - Tools and weapons are needed for speed, not permission: a worker can collect wood by hand,
   slowly; an axe makes it fast; a better axe lasts longer. Bare hands against a castle door work
   too, very slowly. This keeps mindless workers from being useless when a tool breaks.
 - Directives are data: a table of names, options and end conditions. Adding one must not need
   changes across the code.
 
-### 4.4 Economy
-- One shared stock per player (proposal; open question 5). Loads are dropped at the castle or at
-  any storage building, and taken from the nearest one. Storage buildings raise how much can be
-  kept and shorten walks.
+### 4.4 Order scrolls: how directives are given
+- A **scroll** is a named, saved directive list ("Woodcutter", "Iron run") with its "when
+  stuck" and "when complete" slots. Many workers can follow the same scroll.
+- The **shelf** along the bottom of the screen shows every scroll as a card: its steps as small
+  coloured squares, how many workers follow it, and an orange badge if any are stuck.
+- **Handing out:** drag a card onto a worker, onto the selection, or onto the castle gate (which
+  makes it the scroll for new workers). On a phone: select workers, then press the card's "Hand
+  out" button.
+- **Finding workers:** tap a card's count to select everyone on that scroll. Tap its stuck badge
+  to move the camera to the stuck ones. This matters in 3D, where a single distant worker is
+  hard to hit with a finger.
+- **Editing:** "Edit scroll" opens the list: rows that can be dragged into order, option chips
+  on each row, a palette of directives to drag from, a bracket for loops. Changing a scroll
+  changes every worker following it. If workers are selected, the editor asks first: change it
+  for all followers, or only for the selected ones (which makes a copy).
+- **Custom orders** give one worker or a selection a one-off list that is not saved on the shelf.
+- **Quick orders** for emergencies, always one tap away for the current selection: Halt, Turn
+  around, Go home.
+- The **roster** lists the scrolls with the number of workers on each step, plus how many are
+  idle and how many are stuck.
+- The block stack from mockup 2 is saved as a possible second form of the editor (open
+  question 9).
+
+### 4.5 Markers around workers
+- Selected: a double white ring on the ground under the worker.
+- Task badge: a small rounded square above the head with an icon for the current step (an arrow
+  for a move, an axe, a pick, a basket...), in the team colour.
+- "?" bubble: stuck. "!" bubble: in danger (falling, drowning, under attack).
+- Count badge: where workers are out of sight (inside a tunnel, behind a wall), one pill with
+  their number, such as "5 in mine".
+- A worker hidden behind a wall, a tree or a cliff shows through as an outline.
+- To keep 100 workers from covering the screen in badges: "?" and "!" always show; rings show on
+  the selection; task badges show on the selection, under the pointer, and on everyone once the
+  camera is close. Workers standing together share one badge with a count.
+- At the far zoom, where a worker is only a few pixels tall, each worker is drawn as a small pin
+  in the team colour instead of a figure.
+
+### 4.6 Economy
+- One shared stock per player (proposal; open question 14). Loads are dropped at the castle or
+  at any storage building, and taken from the nearest one. Storage buildings raise how much can
+  be kept and shorten walks.
 - Food becomes workers at the castle. Stone enlarges the castle, which raises the worker limit.
 - Iron ore plus wood becomes iron at a smelter.
 - Tools: wood, stone, iron tiers. Each tier works faster and lasts longer. Everything wears out.
 - Supply on a map is generous but finite, so late in a match players dig deeper and reach
   further toward each other.
 
-### 4.5 Buildings and collapse
+### 4.7 Buildings and collapse
 - Buildings are made of pieces (a wall section, a door, a tower floor, a palisade segment, a
-  hut). A piece is one solid rectangle with a material and health.
+  hut). A piece is one solid box with a material and health, standing on tiles.
 - A piece stays up while enough of the cells under it are solid or belong to another standing
   piece. When too few are left, the whole piece drops straight down as one block, damages what
-  it lands on, and breaks into rubble. No rotation, no stress calculation. This also makes
-  digging under an enemy wall (undermining) a real tactic.
-- The ground itself does not fall (proposal; open question 9). An overhang of dirt stays up.
+  it lands on, and breaks into rubble. The rules use no rotation and no stress calculation; the
+  picture may tumble it for show. This makes digging under an enemy wall a real tactic.
+- The ground itself does not fall (proposal; open question 18). An overhang of dirt stays up.
 - Wood burns and breaks easily; stone resists; reinforcing adds health. The castle door is a
   piece like any other, with much more health.
 - A moat is a trench dug to a set shape and filled with water.
 
-### 4.6 Siege weapons and combat
+### 4.8 Siege weapons and combat
 - Siege weapons are assembled on site from wood (and iron for reliability): catapult first (cheap,
   short range), trebuchet (long range, heavy stones), later perhaps a ballista (against workers)
   and a ram (against doors).
-- A crew fires it; each shot uses ammunition from stock. Aim is a direction and a strength set
-  in the directive; every shot scatters a little. Without iron parts a weapon misfires and wears
-  out sooner.
-- A projectile flies on a simple arc. Where it lands it removes a rough circle of ground, less
-  of harder materials, damages building pieces by material, and kills workers in the blast.
-  Explosive ammunition makes a larger crater. Your own workers are not spared.
+- A crew fires it; each shot uses ammunition from stock. The target is a spot the player marks
+  on the map; every shot scatters around it. Without iron parts a weapon misfires and wears out
+  sooner.
+- A projectile flies a high arc; its shadow on the ground shows where it is. Where it lands it
+  removes a bowl of ground, less of harder materials, damages building pieces by material, and
+  kills workers in the blast. Explosive ammunition makes a larger crater. Your own workers are
+  not spared.
 - Hand fighting is automatic and simple: a worker with "Fight" attacks the nearest enemy in
   reach; weapon tier decides the damage; weapons wear out.
 
-### 4.7 Fog of war and exploring
-- Three states per area: never seen (hidden), seen before (shown as last seen, dimmed, no
-  workers), and watched now (within sight of an own worker or building).
-- The minimap shows the same three states across the whole world.
+### 4.9 Seeing the world: camera, underground, fog
+- **Camera:** tilted, with perspective. Drag to move, pinch or wheel to zoom, two-finger twist
+  or right-drag to turn (open question 2). A compass shows north; one tap turns north back up.
+- **Directions and a turned camera:** N, E, S, W are fixed to the map, not to the screen. So
+  when a direction is chosen for a step, the chooser is a compass turned to match the camera,
+  and an arrow is drawn on the ground at the workers concerned.
+- **Cutaway:** a straight cut across the map, north-south or east-west, whichever faces the
+  camera. Everything on the camera's side of the cut is left out, and the cut face shows the
+  cells of that one slice: layers, ore, tunnels, workers inside. The land behind stays 3D. A
+  slider, or dragging the cut edge, moves it. A button puts the cut through the selected worker.
+- **Overhead X-ray:** the camera goes straight overhead and the ground turns into a faint ghost.
+  Every known hollow shows as a plan (ramps, tunnels, caverns) and every known pocket of stone,
+  ore and sulfur as a coloured patch, shaded by depth. Workers underground are bright, workers
+  on the surface faint. It answers what the cutaway cannot: where a tunnel goes sideways.
+- **What is known underground:** a player sees a cell underground only if his workers have been
+  near it: in the spaces they dug or walked through, a couple of cells into the walls around
+  those, and whatever a cliff or ravine wall shows on the surface. The rest is plain dark in
+  both views. Ore has to be found by digging.
+- **Fog of war on the surface:** three states per tile: never seen (covered by a bank of cloud),
+  seen before (shown as last seen, greyed, no workers), and watched now (within sight of an own
+  worker or building). The minimap shows the same three states.
 
-### 4.8 Winning
-- Proposal (open question 4): every castle has a keep. A player whose keep is destroyed, or
+### 4.10 Winning
+- Proposal (open question 13): every castle has a keep. A player whose keep is destroyed, or
   entered and held by enemy fighters, is out. The last keep standing wins.
 
-### 4.9 Bots
-- A bot is a computer player that sends the same commands a person can: it writes directive
-  lists and assigns them. It gets no special powers. Start with one simple, sturdy bot (gather,
-  expand, build one siege weapon, bombard the nearest castle) and add difficulty levels later.
+### 4.11 Bots
+- A bot is a computer player that sends the same commands a person can: it writes scrolls and
+  hands them out. It gets no special powers. Start with one simple, sturdy bot (gather, expand,
+  build one siege weapon, bombard the nearest castle) and add difficulty levels later.
 
 ---
 
-## 5. Technical design (proposal)
+## 5. How it is built (technical design)
 
 ### 5.1 Parts
 - `src/sim/` is the whole game as pure, deterministic code: given the same starting seed and the
   same commands at the same steps, it reaches the same state on every device. It runs at a fixed
-  rate (20 to 30 steps a second, to be set by measurement). No DOM, no clock, no network.
-- `src/render/` draws a state. Drawing is smooth between steps but never changes the state.
-- `src/ui/` turns touches and clicks into commands (select, assign a list, edit a list).
+  rate, 20 steps a second to start with. No DOM, no clock, no network. It works in whole
+  numbers only, in a world of tiles and levels; it knows nothing about cameras or triangles.
+- `src/render/` draws a state with WebGL. Drawing is smooth between steps (a worker glides from
+  tile to tile) but never changes the state.
+- `src/ui/` is the DOM interface (scroll shelf, editor, resource bar, menus) and turns touches
+  and clicks into commands (select, hand out a scroll, edit a scroll, mark a target).
 - `src/net/` moves commands between browsers. `src/bots/` produces commands for bots.
 
-### 5.2 Terrain
-- One byte per cell in a single typed array for the whole world. Estimate: about 16,000 by 768
-  cells for 8 players is 12 MB, which a phone can hold.
-- A worker is about 8 cells tall. At the usual zoom a cell is 2 to 2.5 screen pixels, so a worker
-  is 16 to 20 pixels tall and a phone shows about 420 by 195 cells.
-- Changes go through one function that also records the changed rectangle (for drawing) and
+The 3D choice changes `src/render/` completely and the terrain part of `src/sim/` from two axes
+to three. The rules, the network scheme, the scrolls and the bots are the same as they would
+have been in 2D.
+
+### 5.2 The world in memory
+- One byte per cell in one typed array: 512 by 512 tiles by 48 levels is 12.6 MB for the largest
+  map, 3.1 MB for a two-player map. A phone can hold that.
+- A second small array keeps the level of the top solid cell of every column, updated whenever
+  a cell changes. Walking on the surface, fog, the minimap and shadows read this and never
+  search a column.
+- All changes go through one function that also notes which chunk changed (for drawing) and
   keeps a running checksum (for the network). Nothing else writes cells.
-- Drawing: the world is cut into square chunks. Each visible chunk is painted once onto its own
-  off-screen canvas and repainted only when cells in it change. Each frame draws a handful of
-  chunk images, then the workers. Only chunks near the view are kept in memory.
-- Water does not flow in the first version: a pool is a body of water cells that stays where it
-  is. Flowing water is a possible later addition if it can be afforded.
+- Building pieces are records in typed arrays (position, size, material, health, owner). The
+  cells a piece fills are marked as taken, so walking and blast code only ever look at cells.
+- Objects on tiles (trees, crops, boulders, stores of dropped material) are records too.
+- Water does not flow in the first version: a pool is water cells that stay where they are
+  (open question 7).
 
 ### 5.3 Workers and other moving things
-- All workers live in parallel typed arrays (position, facing, state, load, step pointer...),
-  not one object each, so 800 of them cost little and create no garbage.
-- Collision is a few cell look-ups under and ahead of the worker each step.
-- Drawing uses one sprite sheet per look, with the team colour pre-tinted per player.
-- Directive lists are stored once and shared by the workers that follow them, so giving a list
-  to 60 workers is one small command.
+- All workers live in parallel typed arrays (tile, level, facing, progress to the next tile,
+  state, load, scroll, step pointer, counters...), not one object each, so 800 of them cost
+  little and create no garbage.
+- A worker's step is a few cell look-ups: the floor ahead, the headroom, the drop.
+- Scrolls are stored once and shared by their followers, so handing a scroll to 60 workers is
+  one small command.
+- Projectiles use whole-number positions in fractions of a cell, with a fixed gravity. A shot is
+  aimed at a target tile; the launch speed comes from the distance by plain division. No sines,
+  no square roots, so every browser gets the same arc.
+- Random events (scatter, misfires) use one seeded generator inside the simulation.
 
-### 5.4 Performance targets (to be proven by milestone 1, on a real phone)
-- 800 workers, a full-size 8-player world and steady terrain damage at 60 frames a second on a
-  mid-range phone, with the simulation step taking well under its time slot.
-- If plain canvas drawing cannot reach this, switch the world layer to WebGL. That decision is
-  made on measurements from the prototype, not in advance.
-- A benchmark page and a Node benchmark are part of milestone 1, and their numbers are recorded
-  here after every change to a hot path.
+### 5.4 Drawing in 3D
+**Why our own WebGL 2 renderer and not a 3D library.** What this game has to draw is unusual:
+ground that is rebuilt as it is blasted, two see-through views of it, and hundreds of copies of
+one small figure. A general library (three.js is the obvious one; its licence would allow it)
+would not write any of those parts for us, it would add about 700 KB to the download, and it
+would put a layer between the game and the graphics card exactly where speed matters most. A
+renderer that draws only what this game needs is a few focused files. If it turns out to be a
+mistake, a library can still be brought in behind the same `src/render/` boundary. WebGL 2 runs
+in every phone browser from about 2021 on. WebGPU is newer and faster but is not yet on enough
+phones.
 
-### 5.5 Network
+**Ground.** The map is cut into chunks of 16 by 16 tiles. Each chunk has one mesh holding only
+the faces that touch air or water. A chunk's mesh is rebuilt only when a cell in it changes,
+and at most a few chunks are rebuilt per frame, nearest the camera first. To get the faceted
+look of the mockup from a world of cubes: a height difference of one level between neighbouring
+tiles is drawn as a slope, a difference of two or more as a wall, and corners are nudged a
+little by a fixed pattern. That gives a useful rule for the eye: what looks like a slope can be
+walked, what looks like a wall cannot. Face colours come from the material, with corners in
+pits and tunnel mouths darkened when the mesh is built. There is one sun and no real-time
+shadows at first.
+
+**Workers.** One model of at most about 12 boxes (under 150 triangles). All workers in view are
+drawn in a single call as copies of it, each with its own position, facing, team colour, pose
+and step of the walk. The limbs are swung inside the graphics card, so 800 walking workers cost
+the main program nothing per limb. Tools and loads are a second such call. A dark blob under
+each worker stands in for a shadow. Far away, figures give way to pins.
+
+**Buildings, trees, siege weapons.** Box models too, drawn as copies by type. Pieces have a few
+damage states. A falling or tumbling piece is animation only.
+
+**Markers.** Rings, badges, bubbles and count pills are flat pictures from one small sheet of
+icons that the game draws for itself at start-up. They are drawn in the same pass as copies
+that always face the screen at a fixed size. They are not DOM elements: hundreds of moving DOM
+elements would be slow.
+
+**Cutaway.** The graphics card simply skips everything on the camera's side of the cut, which
+costs nothing. The cut face is one flat picture of that slice of cells, at most 512 by 48 of
+them, repainted when the cut moves or a cell in the slice changes.
+
+**X-ray.** The ground surface is drawn faint; the faces of known hollows and known ore are
+drawn on top, shaded by depth. It uses the same chunk data, drawn a second way.
+
+**Fog and the unknown.** One small texture with a value per tile says never seen, seen before,
+or watched now. The ground mesh reads it to grey itself out, and a cloud layer covers what was
+never seen. Workers and objects in tiles that are not watched are not drawn. A second record
+keeps which underground cells are known (4.9).
+
+**Picking.** A tap picks the nearest worker to the finger on screen, within a generous radius.
+A tap on the ground is found by walking a ray through the cells.
+
+**Keeping the frame rate.** The 3D picture is drawn at a lower resolution than the screen when
+frames get slow, and sharpened back when there is room (panels and text stay sharp, because
+they are DOM). View distance, the cloud layer, blob shadows and decorations each have a cheaper
+setting. The far edge of the view fades into haze, so the game never draws to the horizon.
+
+**A second look later.** Colours and light live in one table. The dusk look the owner saved is,
+in a 3D world, mostly a matter of that table: a low sun, dark shapes, glowing team colours,
+lantern light in tunnels. It can come back as a selectable look or as an evening in a
+day-and-night cycle (open question 8) without touching the rest.
+
+### 5.5 Performance targets (to be proven in milestone 1, on real phones)
+- 800 workers, a 512 by 512 map and steady terrain damage: 60 frames a second on a desktop and
+  a recent phone, and never below 30 on a mid-range phone from about 2022.
+- The simulation step for 800 workers well under 5 ms on a phone.
+- Starting budgets for one frame on a phone, to be corrected by measurement: under 400,000
+  triangles and under 300 draw calls.
+- A benchmark page flies a fixed camera route over a full-size world with 800 workers and a
+  crater every second, and shows the average and the worst frame time in large type, so the
+  result can be read off a phone. A Node benchmark measures the simulation alone. Their numbers
+  are recorded here after every change to a hot path.
+
+### 5.6 Network
 - Star through the host, as in the earlier game: the host's browser steps the simulation, and
   sends each client the step number, the commands applied and a checksum. Clients run the same
   simulation from the same commands a few steps behind, and compare checksums. On a mismatch, or
   when someone joins late, the host sends a full copy of the state.
-- A full copy is large here because of the terrain. It is sent compressed (long runs of the same
-  material pack very well), and rarely.
+- Only commands travel, never worker positions, so 800 workers cost the network nothing.
+- A full copy would be large because of the terrain. The map is generated from the seed on every
+  device, so the copy carries only the columns that differ from the generated map, packed with
+  the browser's built-in compression.
 - Consequence for fog of war: every browser holds the whole world and only hides what its
   player should not see. This is cheap and robust, and a player who digs in his browser's tools
-  could peek. Among friends that is acceptable (open question 6).
+  could peek. Among friends that is acceptable (open question 15).
 - Room codes, PeerJS, public STUN servers and the owner's relay are taken from the earlier game.
 - If the host leaves, another player can take over from his own copy, as in the earlier game.
+- Network play is built late (milestone 8), but its foundation is tested from milestone 1: a
+  test runs the same seed and commands twice and compares checksums, and from milestone 2 every
+  action a player can take is a recorded command that can be replayed.
 
-### 5.6 Saving
+### 5.7 Saving and replays
 - A match can be saved and resumed from a full copy of the state (the same data as a network
   copy). Not needed for the first playable version.
+- Because the game is a seed plus a list of commands, a replay of a whole match is a small file
+  and costs almost nothing to add later.
 
-### 5.7 If the world is 3D or 2.5D (seen from above or at an angle)
-The rules stay the same; the world gains a third axis and the technical design changes like this:
-- **World:** a grid of square tiles seen from above. Under each tile is a column of cube-shaped
-  cells, about 30 levels deep, one material each. Estimate: 600 by 600 tiles by 32 levels is
-  11.5 MB at one byte per cell, about the same as the side-view world.
-- **Workers** are about one tile wide and two cells tall and move tile to tile. The 8 directions
-  are simply the 8 compass directions on the map, which is what the directive list was written
-  for. A step of one level per tile is the walkable 45-degree slope; a taller step is a cliff, a
-  taller drop is a fall.
-- **Digging** at 45 degrees cuts a ramp, one level deeper per tile forward: an open trench at
-  first, a tunnel once ground is left above it. Craters remove a bowl of cells.
-- **Buildings and collapse** work as before: a piece falls when the cells under it are gone.
-- **Projectiles** fly a 3D arc; a shadow on the ground shows where they are.
-- **Seeing underground** is the new problem, and each view mockup answers it differently:
-  slicing off the levels above a chosen depth (isometric), switching between a surface floor and
-  an underground floor with the other showing through faintly, as in the earlier game
-  (overhead), or cutting the world open along a line to show a cross-section (tilted 3D).
-- **Drawing cost,** from cheapest to dearest: overhead (flat tiles in cached chunks, the same
-  approach as 5.2), isometric (cached chunks too, but everything must be drawn back to front and
-  tall things hide what is behind them), true 3D with a movable camera (needs WebGL and
-  rebuilding terrain meshes chunk by chunk as the ground changes; the most work, and the one to
-  prove on a phone first).
-- **Arrangement of castles** stops being a problem: on a 2D map 2 to 8 castles can be placed
-  around the map with roads between them, and open question 2 mostly disappears.
-- **Fog of war** becomes the familiar strategy-game kind, on the map.
+### 5.8 Testing and tools
+- Rules are tested in Node with `node --test`: walking, falling, digging, collapse, scrolls.
+- Pictures are checked with the screenshot script, which reports page errors. Whether it can
+  capture a WebGL picture in headless Edge is checked at the start of milestone 1; if not, the
+  script gets a different way to grab the frame.
+- The dev server only answers on the same computer today. It gets an option to answer on the
+  home network, so a phone on the same Wi-Fi can open the benchmark and the game before anything
+  is pushed.
 
 ---
 
-## 6. Reuse from the earlier game
+## 6. Risks, and how each is handled
+
+1. **Speed on phones.** A turning 3D camera over ground that keeps changing, with 800 figures,
+   is the most demanding of the options that were on the table. Handled by building the engine
+   proof first (milestone 1) and measuring on real phones before any game rules are built on
+   it. If the numbers are bad, the fall-backs are, in order: lower drawing resolution, shorter
+   view distance, smaller maps, fewer workers per player. The game does not have to be
+   rewritten for any of these.
+2. **The real ground will look a little blockier than the mockup.** The mockup drew smooth
+   triangles over a fixed scene. The game draws cells that can be blasted and tunnelled.
+   Slopes soften it, but craters and tunnel walls will show their cells. Milestone 1 shows the
+   honest look early.
+3. **A turned camera against compass directions.** "Move NE" is fixed to the map. Handled by
+   the turned compass chooser and the arrow on the ground (4.9), and one tap to face north.
+4. **Small workers and fingers.** At the back of the view a worker is a few millimetres on a
+   phone. Handled by the scroll shelf (select by scroll, jump to stuck), a generous tap radius,
+   count badges, and pins at the far zoom.
+5. **The cutaway shows one slice.** A tunnel running along the cut shows; one running away from
+   it shows as a hole. Handled by the X-ray, and by the cut following the selected worker.
+6. **More work than a 2D game.** Drawing is roughly twice the work it would have been. The first
+   playable version is further off. Handled by keeping the first version's contents small
+   (open question 16) and by box models made in code, which cost no art time.
+7. **Our own renderer.** More to write and maintain than a library. Handled by drawing only
+   what the game needs and keeping it behind one boundary (5.4).
+8. **Network play built late.** Mistakes that break "same commands, same result" are cheap to
+   make and expensive to find. Handled by the checksum test from milestone 1 (5.6).
+9. **Eight directions on an open map.** With only compass directions it is hard to send workers
+   to one particular spot that no road leads to. This is partly the point of the game, but it
+   may be more annoying than funny. See open question 5 (flags).
+
+---
+
+## 7. Reuse from the earlier game
 
 Source: `C:\Apps\No Receipt No Mercy` (read-only). Its networking was reviewed on 2026-11-29.
 
@@ -364,19 +554,28 @@ Source: `C:\Apps\No Receipt No Mercy` (read-only). Its networking was reviewed o
 
 ---
 
-## 7. Build order
+## 8. Build order
 
-Versions 0.0.x are the road to the first playable version, 0.1.00. Each milestone ends with
+Versions 0.0.x are the road to the first playable version, 0.1.00. Each step ends with
 something that can be opened in a browser and judged, and with its tests.
 
-0. **Foundations** (now). Repository, licence, plan, look, directive interface, name.
-1. **Technical prototype: ground and walkers.** A generated world; pan and zoom with mouse and
-   touch; chunked terrain drawing; hundreds of workers walking, falling, turning, drowning,
-   pacing when stuck; digging at 45 degrees; craters on click. Benchmarks on desktop and on a
-   real phone. This milestone answers "can the game be fast enough" before anything else is built.
-2. **Directives.** The directive engine (steps, loops, time limits, when stuck, when complete),
-   the chosen interface in its first form, selection of one and many workers, default list at
-   the gate. Collect, take, drop, move, wait, dig.
+0. **Foundations** (done, apart from the name). Repository, licence, plan, view, interface.
+1. **The engine proof.** The make-or-break milestone: can a 3D world of this size, with this
+   many workers and this much damage, run on a phone? Nothing else is built until it is answered.
+   - **1a. Ground and camera.** Map generator (hills, a ravine, ponds, roads, layers
+     underground). The cell store with its single change function and checksum. Chunk meshes
+     and the WebGL renderer. The camera on mouse and touch. Click to blast a crater. The
+     benchmark page. *First phone test.*
+   - **1b. Workers.** The worker arrays and the walking rules (8 directions, slopes, cliffs,
+     falling, drowning, pacing). 800 box figures drawn and animated. Node benchmark and the
+     checksum test. *Second phone test, with 800 workers.*
+   - **1c. Digging and underground.** Ramps and tunnels dug by workers. The cutaway. The X-ray.
+     The record of what is known underground.
+   - **1d. Verdict.** Numbers written into this file. Go on, or simplify (risk 1).
+2. **Selection, markers and scrolls.** Selecting one and many workers by tap, box and scroll.
+   The markers. The scroll shelf, handing out, the editor in its first form, quick orders, the
+   scroll on the gate. The directive engine (steps, loops, time limits, when stuck, when
+   complete) with Move, Go home, Wait, Collect, Take, Drop, Dig. Every action is a command.
 3. **Economy.** Resources in the world, stock, castle making workers from food, storage,
    smelter, tools with wear.
 4. **Building and collapse.** Building pieces, supports, falling pieces, reinforce and rebuild,
@@ -389,75 +588,99 @@ something that can be opened in a browser and judged, and with its tests.
 9. **First playable: 0.1.00.** A whole match, start to win, against bots and people, on desktop.
    Then the phone pass, sound, a tutorial, balance, more of everything.
 
-The order of 7 and 8 against 9 is the owner's call (open question 8).
+The order of 7 and 8 against 9 is the owner's call (open question 16).
 
 ---
 
-## 8. Open questions
+## 9. Open questions
 
-0. **How is the world seen?** Side view (2D cross-section), isometric blocks, overhead map, or
-   tilted true 3D. To be chosen by the owner from the mockups. It decides the terrain model, the
-   drawing code and how underground is shown, so nothing technical starts before it is answered.
-   The maintainer's view, for what it is worth: the side view is the cheapest to build and to
-   run and shows digging and collapse best; a view from above fits the 8 directions, exploring,
-   fog of war and 2 to 8 castles far more naturally, at the price of a harder underground and
-   more drawing work. Of the views from above, overhead is the safest for phones.
-1. **(Side view only) What do the 8 directions mean in a side view?** Recommendation: E and W walk along the
-   ground. NE, NW, SE, SW mean "take the way up" or "take the way down" where the route forks
-   (a ramp, a tunnel mouth, stairs), and are the four slopes for digging. N and S work only on
-   ladders and in shafts; elsewhere the worker is stuck. Or did you picture something else,
-   for example a world with depth into the screen?
-2. **(Side view only) How are 2 to 8 castles arranged?** In a side view they stand in a row. Recommendation: a
-   ring, where the world wraps around, so every player has a neighbour on each side and nobody
-   sits safely at an end. The alternative is a straight line that ends in sea or cliffs.
-3. **How long should a match last?** Recommendation: 30 to 45 minutes. All the tuning hangs on it.
-4. **How does a player lose?** Recommendation: when his keep is destroyed or taken; the last
-   keep standing wins. What happens to a beaten player's workers: they vanish, stay as mindless
-   neutrals, or go to the winner?
-5. **One shared stock per player, or stock held in each building?** Recommendation: shared.
-   Per-building stock is more "real" and doubles the hauling to manage.
-6. **Is fog of war that only hides things on screen good enough?** Recommendation: yes. Truly
-   secret information would need a different, much heavier network design.
-7. **Does a directive list belong to one worker, or are lists saved and shared by name** (edit
-   the "Woodcutter" list and all 14 woodcutters change)? Recommendation: saved, named lists that
-   many workers follow, plus one-off lists for single workers. The interface mockups show both.
-8. **What must 0.1.00 contain?** Recommendation: one map type, solo against bots and online play
-   with a basic lobby, desktop first. A smaller option: solo against one bot only, with online
-   play as 0.2.
-9. **Does loose ground fall when it is undercut?** Recommendation: no. Only buildings collapse.
-   Floating lumps of dirt are part of the charm and cost nothing.
-10. **Where does dug earth go?** Recommendation: it disappears at first. Later, dirt could be a
-    carried material used to fill holes and moats.
-11. **Pause.** Recommendation: solo games can be paused and directives given while paused;
+**New with the 3D choice.** Those marked *before building* affect milestone 1 or 2.
+
+1. **Which phones must it run well on?** *(before building)* The targets in 5.5 assume "a
+   mid-range phone from about 2022". Recommendation: the owner runs the benchmark page from
+   milestone 1a on the phones he and his friends actually have, and the weakest one that should
+   count becomes the target.
+2. **How does the camera turn?** *(before building)* Recommendation: freely, with a two-finger
+   twist or right-drag, settling gently on the nearest of the 8 compass directions, plus one tap
+   for "north up". The alternative is turning in fixed steps with two buttons, which is simpler
+   to learn and to draw for but feels stiff.
+3. **May the cutaway only run north-south or east-west?** Recommendation: yes. A cut at any
+   angle would show a ragged staircase of cells and costs much more to draw.
+4. **Do the underground views show only what a player has discovered?** *(before building)*
+   Recommendation: yes (4.9). Otherwise there is nothing to find by digging.
+5. **Flags: a "Move toward [flag]" directive?** *(before building milestone 2)* The player
+   plants a named flag on the map; a worker told to move toward it walks in as straight a line
+   as the 8 directions allow, as blindly as ever: off cliffs, into ponds, stuck behind walls.
+   Recommendation: yes. On an open map, compass directions and roads alone make it very hard to
+   reach one particular spot, such as the place where a siege weapon should be assembled. The
+   workers stay mindless; the player gets a way to say "there".
+6. **A preview of where a list leads?** While a scroll is edited, a dotted line on the ground
+   could show where a worker starting here would walk over the next half minute, given the
+   world as it is now. The simulation can work that out cheaply. Recommendation: yes, in
+   milestone 2 if it proves cheap. It turns "why did they all walk into the pond" into something
+   the player can see coming, without making the workers any smarter.
+7. **Does water flow?** Recommendation: not in the first version. A pond that is tunnelled into
+   stays where it is, which will look odd. Later: a simple rule that lets a breached pond drain
+   into the hole.
+8. **The dusk look: a second look to choose, or an evening in a day-and-night cycle?** A cycle
+   could also change the game (shorter sight at night). Recommendation: decide later; 5.4 keeps
+   both possible.
+9. **The block stack: where does it come back?** Recommendation: as the second form of the
+   scroll editor, once lists need loops inside loops. The first editor is the row list from the
+   scrolls mockup, which is already close to it.
+10. **Which way does "follow path" go at a fork?** Recommendation: the branch closest to the
+    direction of the Move step, never back the way it came.
+11. **Can players make roads?** Recommendation: later, as a "Lay path" directive. Another
+    option with charm: ground that many workers have walked over wears into a path by itself.
+
+**Carried over**
+
+12. **How long should a match last?** Recommendation: 30 to 45 minutes. All the tuning hangs on
+    it, including map sizes and walking speed.
+13. **How does a player lose?** Recommendation: when his keep is destroyed or taken; the last
+    keep standing wins. What happens to a beaten player's workers: they vanish, stay as mindless
+    neutrals, or go to the winner?
+14. **One shared stock per player, or stock held in each building?** Recommendation: shared.
+    Per-building stock is more "real" and doubles the hauling to manage.
+15. **Is fog of war that only hides things on screen good enough?** Recommendation: yes. Truly
+    secret information would need a different, much heavier network design.
+16. **What must 0.1.00 contain?** Recommendation: one map type, solo against bots and online
+    play with a basic lobby, desktop first. A smaller option, more attractive now that the
+    drawing is 3D: solo against one bot only, with online play as 0.2.
+17. **Pause.** Recommendation: solo games can be paused and directives given while paused;
     online games cannot.
-12. **Teams** (2 against 2, and so on)? Recommendation: later, but nothing is built that rules
+18. **Does loose ground fall when it is undercut?** Recommendation: no. Only buildings collapse.
+    Floating lumps of dirt are part of the charm and cost nothing.
+19. **Where does dug earth go?** Recommendation: it disappears at first. Later, dirt could be a
+    carried material used to fill holes and moats.
+20. **Teams** (2 against 2, and so on)? Recommendation: later, but nothing is built that rules
     them out.
-13. **Tone.** The earlier game was crude and insulting on purpose. Is this one for the same
+21. **Tone.** The earlier game was crude and insulting on purpose. Is this one for the same
     audience, or cleaner so that it can be shared more widely (and sold)?
-14. **More directives worth having?** Candidates: build ladder, build bridge, fill hole, scout
+22. **More directives worth having?** Candidates: build ladder, build bridge, fill hole, scout
     (walk until something new is seen, then come home), follow another worker, a "do this only
     if" condition (for example "if stock of wood is below 50").
 
+Answered and removed from this list: how the world is seen (3D, section 2); whether lists are
+saved and shared by name (yes: scrolls).
+
 ---
 
-## 9. Look and interface
+## 10. Look and interface
 
-Mockups are in `explore/` on the owner's machine (not committed):
-- `explore/looks/`: the same scene as a side view in four styles: cut-paper storybook, chunky
-  pixel art, illuminated manuscript, silhouettes at dusk. Each as a desktop and a phone picture.
-- `explore/views/`: the same scene seen from above in three ways: isometric blocks, overhead
-  map, tilted low-poly 3D. Each as a surface picture and an underground picture, on desktop and
-  phone.
-- `explore/directives/`: four ways to give directives: a strip of tiles along the bottom, a
-  stack of snapping blocks in a side panel, saved "scrolls" handed out to workers, and a
-  tap-first wheel for thumbs.
+Mockups are in `explore/` on the owner's machine (not committed).
 
-Chosen view: (to be filled in)
-Chosen look: (to be filled in)
-Chosen directive interface: (to be filled in)
+- **Chosen view:** tilted low-poly 3D, `explore/views/g-lowpoly/`, with a cutaway and an
+  overhead X-ray for underground.
+- **Chosen look:** the bright low-poly daytime look of that mockup, with workers as 3D figures.
+- **Chosen directive interface:** Order scrolls, `explore/directives/3-scrolls/`.
+- **Markers around workers:** as in the isometric mockup, `explore/views/e-iso/`.
+- **All of the above in one picture:** `explore/chosen/`.
+- **Saved for later:** silhouettes at dusk, `explore/looks/d-dusk/`; the block stack,
+  `explore/directives/2-blocks/`.
 
-## 10. Naming
+## 11. Naming
 
-No name yet; it is the next step after the look is chosen. The name must be original: it must
-not use the name of the older game that inspired the idea, or anything close to it. When chosen, update `package.json`, the page title,
-the notice line in `LICENSE.md`, `CLAUDE.md`, this file, and create the GitHub repository.
+No name yet; it is the next step. The name must be original and must not use, or come close to,
+the name of the older game that inspired the idea. When chosen, update `package.json`, the page
+title, the notice line in `LICENSE.md`, `CLAUDE.md`, this file, and create the GitHub repository.
