@@ -1,6 +1,6 @@
 # Plan
 
-The game has no name yet (see "Naming"). This file holds the idea, the decisions, the proposed
+The game is called **Towers and Tunnels**. This file holds the idea, the decisions, the proposed
 design, how it is to be built, the risks, the open questions and the build order. It is the
 first thing to read and the first thing to update when something is decided.
 
@@ -19,9 +19,10 @@ first thing to read and the first thing to update when something is decided.
 
 | 2026-11-29 | 0.0.01 | The owner approved the worker figure and answered the questions that blocked building: higher-end phones only, a freely turning camera, underground views show only what is discovered, no flags, first playable is solo against a bot, first maps small and dense. Accepted ideas: path preview, quick orders, cutaway that follows a worker, day and night, worn paths, replays. Name candidates proposed (section 11). |
 
-Next steps, in order: the owner picks a name and creates the GitHub repository; the renaming
-is committed and the owner pushes; then milestone 1 is built (the engine proof, section 8). The
-owner has said building may start once the push is done.
+| 2026-11-29 | 0.0.01 | The owner named the game Towers and Tunnels and created the repository https://github.com/bobbfwed/towers-and-tunnels. Renamed in `package.json`, `LICENSE.md` and `CLAUDE.md`; a short `README.md` added. |
+
+Next steps, in order: the owner makes the first push; then milestone 1 is built (the engine
+proof, section 8). The owner has said building may start once the push is done.
 
 ---
 
@@ -168,8 +169,6 @@ handle it.
   with charcoal, so smelting also uses wood. **Sulfur** fits the late-medieval period, when
   gunpowder reached sieges; explosive ammunition is "fire pots" made from sulfur and wood
   (charcoal). Saltpetre is left out to keep the resource list short.
-- **Placeholders until there is a name:** `package.json` says `untitled-siege-game`; the notice
-  line in `LICENSE.md` points at the owner's GitHub profile instead of a repository.
 - **The relay password is not written in this file.** It will sit in `src/net/relay.js`, as in
   the earlier game, when the network code is brought over. That file is sent to every player's
   browser, so the password is public by nature; the provider's own usage cap is the protection.
@@ -719,9 +718,16 @@ Mockups are in `explore/` on the owner's machine (not committed).
 
 ## 11. Naming
 
-No name yet; it is the next step. The name must be original and must not use, or come close to,
-the name of the older game that inspired the idea. When chosen, update `package.json`, the page
-title, the notice line in `LICENSE.md`, `CLAUDE.md`, this file, and create the GitHub repository.
+**The game is called Towers and Tunnels** (the owner's choice, 2026-11-29): the two halves of
+the game, above ground and below. Written with "and". Repository:
+https://github.com/bobbfwed/towers-and-tunnels. The page title is to be set when `index.html`
+is created in milestone 1a.
+
+A quick web search found no game of that name. The nearest known title is the old tabletop
+role-playing game "Tunnels & Trolls", which is a different name and a different kind of game.
+This was not a trademark search; one is worth doing before the game is ever sold.
+
+The rest of this section is the record of how the name was chosen.
 
 Candidates proposed on 2026-11-29. A web search on that day found no game with any of these
 exact names. That is a quick check, not a trademark search.

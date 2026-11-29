@@ -1,10 +1,12 @@
 {
-  "name": "untitled-siege-game",
+  "name": "towers-and-tunnels",
   "version": "0.0.1",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
-  "description": "Castle siege game for the browser, 2 to 8 players (people or bots). Each player programs a crowd of mindless workers with lists of directives. One player hosts; the others join by room code.",
+  "description": "Towers and Tunnels: a castle siege game for the browser, 2 to 8 players (people or bots). Each player programs a crowd of mindless workers with lists of directives. One player hosts; the others join by room code.",
+  "homepage": "https://bobbfwed.github.io/towers-and-tunnels/",
+  "repository": "github:bobbfwed/towers-and-tunnels",
   "scripts": {
     "test": "node --test",
     "serve": "node tools/serve.mjs"

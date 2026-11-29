@@ -1,4 +1,4 @@
-# Project: castle siege game with programmable workers (browser game, not yet named)
+# Project: Towers and Tunnels (castle siege game with programmable workers, for the browser)
 
 ## What this is
 A browser game for 2 to 8 players (people or bots). Each player has a medieval castle and a crowd
@@ -11,10 +11,13 @@ resources and winning a siege against the other castles.
 
 - The full design, the decisions made so far, the open questions and the build order are in
   `PLAN.md`. Read it before changing anything. Keep it up to date when a decision is made.
-- **Name:** none yet. The folder's name is a placeholder that borrows the name of another
+- **Name:** Towers and Tunnels (chosen by the owner on 2026-11-29). Written with "and", not
+  "&". Repository: https://github.com/bobbfwed/towers-and-tunnels. Published game:
+  https://bobbfwed.github.io/towers-and-tunnels/ (GitHub Pages, from `main`).
+- **The local folder still has its old placeholder name,** which borrows the name of another
   company's game. That name, its characters and its look must never appear in the game, the
-  repository name, the README, the page title, a commit message or any committed file (this
-  one and `PLAN.md` included). The characters here are an original design.
+  README, the page title, a commit message or any committed file (this one and `PLAN.md`
+  included). The characters here are an original design.
 - **The world is 3D:** low-poly and flat-shaded, seen from a tilted camera the player can move,
   zoom and turn. Underground is seen through a cutaway (a cross-section) and an overhead X-ray.
   Workers are 3D figures, not sprites. Directives are given as saved, named lists called
@@ -31,10 +34,9 @@ resources and winning a siege against the other castles.
 ## Current stage
 Planning. Nothing playable exists. The owner has chosen the view, the look and the directive
 interface from mockups in `explore/` (not committed) and answered the questions that blocked
-building; `PLAN.md` is written around those choices. Next: the owner picks a name (candidates
-in `PLAN.md`, "Naming") and creates the GitHub repository; the renaming is committed; the owner
-pushes. The owner has said that once that push is done, building may start with milestone 1,
-the engine proof (see `PLAN.md`, "Build order"). The first playable version (0.1.00) is solo
+building; `PLAN.md` is written around those choices. The name is chosen and the GitHub
+repository exists (empty until the owner's first push). The owner has said that once that push
+is done, building may start with milestone 1, the engine proof (see `PLAN.md`, "Build order"). The first playable version (0.1.00) is solo
 against one bot on a small, dense two-castle map; online play follows as 0.2.
 
 ## Stack and layout
@@ -89,9 +91,9 @@ the owner's and may be used here too.
 - **Commit after every round of changes**, with a clear message that says what changed for a
   reader who has not seen the work.
 - **Never push or pull unless the owner asks for that specific push.** The owner manages pushes
-  himself and will sometimes ask for one. The GitHub repository does not exist yet; when it does,
-  write its address here and in the "Required Notice" line of `LICENSE.md`. The game is to be
-  served from `main` with GitHub Pages.
+  himself and will sometimes ask for one. The remote `origin` is
+  https://github.com/bobbfwed/towers-and-tunnels. The game is to be served from `main` with
+  GitHub Pages (the owner switches Pages on in the repository's settings).
 - Never delete or rewrite history. Never move or delete a tag.
 
 ## Versioning
@@ -147,9 +149,7 @@ deciding it silently.
 - Comments explain why, in plain words.
 
 ## TO-DO
-- Owner to choose a name (then rename `package.json`, the page title, the notice line in
-  `LICENSE.md`, and create the GitHub repository).
-- After the first push: write the repository address here and in `LICENSE.md`, then start
-  milestone 1.
+- Owner to make the first push. After it: start milestone 1 (its first step creates
+  `index.html`, with the page title "Towers and Tunnels").
 - Milestone 1 (the engine proof) must be measured, on a desktop and by the owner on a
   higher-end phone, before any game rules are built on top of it.

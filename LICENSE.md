@@ -1,9 +1,9 @@
-Required Notice: Copyright 2026 Brandon Nimon (https://github.com/bobbfwed)
+Required Notice: Copyright 2026 Brandon Nimon (https://github.com/bobbfwed/towers-and-tunnels)
 
 # License
 
-This game (its name is not chosen yet; see `PLAN.md`) is licensed under the
-PolyForm Noncommercial License 1.0.0, printed in full below.
+Towers and Tunnels is licensed under the PolyForm Noncommercial License 1.0.0,
+printed in full below.
 
 The license covers everything in this repository: the code, the writing, the
 drawings, the sounds, the pictures and the documents. It applies to every
