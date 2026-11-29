@@ -737,3 +737,21 @@ exact names. That is a quick check, not a trademark search.
 
 The maintainer's pick: Dunderhold, with Trebuchet & Error as a possible subtitle or second choice.
 Checked and dropped: "Clodhoppers" (an existing 1 to 8 player brawler has that name).
+
+The owner asked for more names with less play on words. Second round, same day, same quick
+check (no game found with any of these exact names):
+
+| Name | Why it fits | Repository name |
+|---|---|---|
+| Hundred Hoods | What the player sees and commands: a crowd of up to a hundred small hooded workers. | `hundred-hoods` |
+| Siegeworks | The real word for what a besieger digs and builds: trenches, tunnels, ramps, engines. | `siegeworks` |
+| Standing Orders | The real term for orders that stay in force until changed, which is how the workers behave. | `standing-orders` |
+| Hundred Hands | The workforce, named for its size. Plainer than Hundred Hoods. | `hundred-hands` |
+| Stone by Stone | How a castle is raised and how it is taken apart. Calm; says nothing of the workers. | `stone-by-stone` |
+| Towers and Tunnels | The two halves of the game, above ground and below. | `towers-and-tunnels` |
+| Last Keep Standing | The way a match is won. | `last-keep-standing` |
+| Orderlings | A made-up word for small creatures that follow orders. | `orderlings` |
+
+The maintainer's pick of this round: Hundred Hoods, then Siegeworks.
+Checked and dropped: "Underkeep" (a dungeon role-playing game of that name is due in 2026),
+"Hollowkeep" (a visual novel is called "The Hollow Keep").
