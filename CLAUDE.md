@@ -21,17 +21,21 @@ resources and winning a siege against the other castles.
   "scrolls". All chosen by the owner; details in `PLAN.md`.
 - **No permanent server.** One player hosts a session from his browser; the others join by room
   code. The published game is served as static files by GitHub Pages.
-- **Phones matter.** The game must be fully playable on a phone (landscape, touch). In-depth
-  phone testing comes at a later stage, but nothing may be built in a way that rules phones out.
+- **Phones matter.** The game must be fully playable on a phone (landscape, touch). It only has
+  to run well on higher-end phones (the owner's decision). In-depth phone testing comes at a
+  later stage, but nothing may be built in a way that rules phones out.
 - **Performance comes first.** Hundreds of workers, constant terrain damage, phones. When a
   feature and the frame rate conflict, the frame rate wins and the feature gets simpler. A bit of
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
 Planning. Nothing playable exists. The owner has chosen the view, the look and the directive
-interface from mockups in `explore/` (not committed); `PLAN.md` is written around those choices.
-Next: the owner answers the open questions marked "before building", a name is chosen, then
-milestone 1, the engine proof (see `PLAN.md`, "Build order").
+interface from mockups in `explore/` (not committed) and answered the questions that blocked
+building; `PLAN.md` is written around those choices. Next: the owner picks a name (candidates
+in `PLAN.md`, "Naming") and creates the GitHub repository; the renaming is committed; the owner
+pushes. The owner has said that once that push is done, building may start with milestone 1,
+the engine proof (see `PLAN.md`, "Build order"). The first playable version (0.1.00) is solo
+against one bot on a small, dense two-castle map; online play follows as 0.2.
 
 ## Stack and layout
 - Plain JavaScript ES modules. No build step, no packages, no framework. The world is drawn
@@ -145,7 +149,7 @@ deciding it silently.
 ## TO-DO
 - Owner to choose a name (then rename `package.json`, the page title, the notice line in
   `LICENSE.md`, and create the GitHub repository).
-- Owner to answer the open questions in `PLAN.md` marked "before building" before milestone 1
-  starts.
-- Milestone 1 (the engine proof) must be measured on real phones before any game rules are
-  built on top of it.
+- After the first push: write the repository address here and in `LICENSE.md`, then start
+  milestone 1.
+- Milestone 1 (the engine proof) must be measured, on a desktop and by the owner on a
+  higher-end phone, before any game rules are built on top of it.
