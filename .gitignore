@@ -1,0 +1,14 @@
+# Exploration that is not part of the game: look mockups, interface sketches, throwaway
+# screenshots and planning scraps. Kept on the owner's machine only.
+/explore/
+
+# Working files of the coding assistant (briefs, reports, worktrees, local settings).
+/.claude/
+
+# Tool output and editor leftovers.
+/tools/perf/out/
+/.playwright-mcp/
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
