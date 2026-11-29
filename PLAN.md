@@ -14,9 +14,9 @@ thing to update when something is decided.
 
 | Date | Version | What |
 |---|---|---|
-| 2026-11-29 | 0.0.01 | Repository created. Licence, `CLAUDE.md`, this plan. Mockups of four looks and four directive interfaces made for the owner to choose from (in `explore/`, not committed). |
+| 2026-11-29 | 0.0.01 | Repository created. Licence, `CLAUDE.md`, this plan. Mockups made for the owner to choose from (in `explore/`, not committed): four side-view looks, three views from above (after the owner said the game needs 3D or 2.5D), four directive interfaces. |
 
-Next steps, in order: the owner picks a look and a directive interface; a name is chosen; the
+Next steps, in order: the owner picks a view, a look and a directive interface; a name is chosen; the
 open questions below are answered; the first technical prototype is built (milestone 1).
 
 ---
@@ -110,10 +110,11 @@ handle it.
 
 ## 3. Decisions made on the owner's behalf (say so if any is wrong)
 
-- **Side view.** The world is drawn as a cross-section: sky, surface, underground. Falling,
-  cliffs, 45-degree tunnels, moats filling with bodies and walls losing their supports all point
-  to it, and every mockup assumes it. (What the 8 directions mean in a side view is open
-  question 1.)
+- **The view is not settled** (open question 0). The first mockups assumed a 2D side view
+  (a cross-section: sky, surface, underground). The owner believes the game only works in 3D or
+  2.5D, seen from above or at an angle, and asked for mockups of that too, keeping the side-view
+  ones for comparison. Sections 4 and 5 below were written for the side view; section 5.7 says
+  what changes for a 3D world. Both get rewritten around the chosen view.
 - **Same stack as the earlier game:** plain JavaScript modules, no build step, no packages,
   canvas for the world, DOM for the interface, Node only for tests and tools.
 - **Commits are authored as `bobbfwed <bnimon@gmail.com>`**, as in the earlier game, so the
@@ -317,6 +318,32 @@ Notes:
 - A match can be saved and resumed from a full copy of the state (the same data as a network
   copy). Not needed for the first playable version.
 
+### 5.7 If the world is 3D or 2.5D (seen from above or at an angle)
+The rules stay the same; the world gains a third axis and the technical design changes like this:
+- **World:** a grid of square tiles seen from above. Under each tile is a column of cube-shaped
+  cells, about 30 levels deep, one material each. Estimate: 600 by 600 tiles by 32 levels is
+  11.5 MB at one byte per cell, about the same as the side-view world.
+- **Workers** are about one tile wide and two cells tall and move tile to tile. The 8 directions
+  are simply the 8 compass directions on the map, which is what the directive list was written
+  for. A step of one level per tile is the walkable 45-degree slope; a taller step is a cliff, a
+  taller drop is a fall.
+- **Digging** at 45 degrees cuts a ramp, one level deeper per tile forward: an open trench at
+  first, a tunnel once ground is left above it. Craters remove a bowl of cells.
+- **Buildings and collapse** work as before: a piece falls when the cells under it are gone.
+- **Projectiles** fly a 3D arc; a shadow on the ground shows where they are.
+- **Seeing underground** is the new problem, and each view mockup answers it differently:
+  slicing off the levels above a chosen depth (isometric), switching between a surface floor and
+  an underground floor with the other showing through faintly, as in the earlier game
+  (overhead), or cutting the world open along a line to show a cross-section (tilted 3D).
+- **Drawing cost,** from cheapest to dearest: overhead (flat tiles in cached chunks, the same
+  approach as 5.2), isometric (cached chunks too, but everything must be drawn back to front and
+  tall things hide what is behind them), true 3D with a movable camera (needs WebGL and
+  rebuilding terrain meshes chunk by chunk as the ground changes; the most work, and the one to
+  prove on a phone first).
+- **Arrangement of castles** stops being a problem: on a 2D map 2 to 8 castles can be placed
+  around the map with roads between them, and open question 2 mostly disappears.
+- **Fog of war** becomes the familiar strategy-game kind, on the map.
+
 ---
 
 ## 6. Reuse from the earlier game
@@ -368,12 +395,19 @@ The order of 7 and 8 against 9 is the owner's call (open question 8).
 
 ## 8. Open questions
 
-1. **What do the 8 directions mean in a side view?** Recommendation: E and W walk along the
+0. **How is the world seen?** Side view (2D cross-section), isometric blocks, overhead map, or
+   tilted true 3D. To be chosen by the owner from the mockups. It decides the terrain model, the
+   drawing code and how underground is shown, so nothing technical starts before it is answered.
+   The maintainer's view, for what it is worth: the side view is the cheapest to build and to
+   run and shows digging and collapse best; a view from above fits the 8 directions, exploring,
+   fog of war and 2 to 8 castles far more naturally, at the price of a harder underground and
+   more drawing work. Of the views from above, overhead is the safest for phones.
+1. **(Side view only) What do the 8 directions mean in a side view?** Recommendation: E and W walk along the
    ground. NE, NW, SE, SW mean "take the way up" or "take the way down" where the route forks
    (a ramp, a tunnel mouth, stairs), and are the four slopes for digging. N and S work only on
    ladders and in shafts; elsewhere the worker is stuck. Or did you picture something else,
    for example a world with depth into the screen?
-2. **How are 2 to 8 castles arranged?** In a side view they stand in a row. Recommendation: a
+2. **(Side view only) How are 2 to 8 castles arranged?** In a side view they stand in a row. Recommendation: a
    ring, where the world wraps around, so every player has a neighbour on each side and nobody
    sits safely at an end. The alternative is a straight line that ends in sea or cliffs.
 3. **How long should a match last?** Recommendation: 30 to 45 minutes. All the tuning hangs on it.
@@ -409,12 +443,16 @@ The order of 7 and 8 against 9 is the owner's call (open question 8).
 ## 9. Look and interface
 
 Mockups are in `explore/` on the owner's machine (not committed):
-- `explore/looks/`: the same scene in four styles: cut-paper storybook, chunky pixel art,
-  illuminated manuscript, silhouettes at dusk. Each as a desktop and a phone picture.
+- `explore/looks/`: the same scene as a side view in four styles: cut-paper storybook, chunky
+  pixel art, illuminated manuscript, silhouettes at dusk. Each as a desktop and a phone picture.
+- `explore/views/`: the same scene seen from above in three ways: isometric blocks, overhead
+  map, tilted low-poly 3D. Each as a surface picture and an underground picture, on desktop and
+  phone.
 - `explore/directives/`: four ways to give directives: a strip of tiles along the bottom, a
   stack of snapping blocks in a side panel, saved "scrolls" handed out to workers, and a
   tap-first wheel for thumbs.
 
+Chosen view: (to be filled in)
 Chosen look: (to be filled in)
 Chosen directive interface: (to be filled in)
 
