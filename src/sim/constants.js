@@ -1,0 +1,181 @@
+// Every tuning number and data table of the simulation lives here, so the rules can be read
+// and tuned in one place. Things that will grow in number (materials, object types, pocket
+// kinds) are tables: adding one is adding a row, not hunting for scattered ifs.
+// Only whole numbers: every browser must reach exactly the same state.
+
+// ---------------------------------------------------------------------------------------------
+// The world grid
+// ---------------------------------------------------------------------------------------------
+
+export const LEVELS = 48;      // cells in every column, z = 0 (bedrock floor) to LEVELS - 1
+export const CHUNK = 16;       // tiles along one side of a chunk; map sizes are multiples of it
+export const CHUNK_SHIFT = 4;  // log2(CHUNK): tile >> CHUNK_SHIFT gives the chunk, without division
+
+// ---------------------------------------------------------------------------------------------
+// Materials. The id is the byte stored in world.cells. 0 must be AIR.
+// ---------------------------------------------------------------------------------------------
+
+export const AIR = 0, TOPSOIL = 1, DIRT = 2, ROCK = 3, STONE = 4, IRON_ORE = 5, SULFUR = 6,
+  WATER = 7, BEDROCK = 8;
+
+// Hardness is what a blast must overcome. A blast of radius r reaches a cell of hardness h out
+// to r * BLAST_SOFT_HARDNESS / h, so soft ground (2) goes out to the full radius, rock (3) to
+// two thirds, stone and ores (4) to half. HARDNESS_NEVER means no blast ever removes it.
+// Air and water have hardness 0: a blast clears them out to the full radius.
+export const HARDNESS_NEVER = 255;
+export const BLAST_SOFT_HARDNESS = 2;
+
+// solid: holds a worker up and counts for world.top. liquid: water, which a worker can drown in.
+export const MATERIALS = [
+  { name: 'air', solid: false, liquid: false, hardness: 0 },
+  { name: 'topsoil', solid: true, liquid: false, hardness: 2 },
+  { name: 'dirt', solid: true, liquid: false, hardness: 2 },
+  { name: 'rock', solid: true, liquid: false, hardness: 3 },
+  { name: 'stone', solid: true, liquid: false, hardness: 4 },
+  { name: 'iron ore', solid: true, liquid: false, hardness: 4 },
+  { name: 'sulfur', solid: true, liquid: false, hardness: 4 },
+  { name: 'water', solid: false, liquid: true, hardness: 0 },
+  { name: 'bedrock', solid: true, liquid: false, hardness: HARDNESS_NEVER },
+];
+
+// ---------------------------------------------------------------------------------------------
+// Tiles
+// ---------------------------------------------------------------------------------------------
+
+export const FLAG_PATH = 1; // bit in world.flags: this tile is road
+
+// ---------------------------------------------------------------------------------------------
+// Objects: things standing on a tile that are not made of cells. One object per tile at most.
+// `resource` is what a worker gets from it, `amount` what a fresh one holds (world.objects
+// stores the amount left, at most 65535).
+// ---------------------------------------------------------------------------------------------
+
+export const OBJ_PINE = 1, OBJ_LEAF_TREE = 2, OBJ_STUMP = 3, OBJ_BOULDER = 4, OBJ_CROP = 5,
+  OBJ_BUSH = 6, OBJ_KEEP = 7;
+
+export const OBJECT_TYPES = [
+  { name: 'none', resource: null, amount: 0 },        // type 0 marks an empty (removed) slot
+  { name: 'pine', resource: 'wood', amount: 30 },
+  { name: 'leaf tree', resource: 'wood', amount: 40 },
+  { name: 'stump', resource: null, amount: 0 },
+  { name: 'boulder', resource: 'stone', amount: 40 },
+  { name: 'crop', resource: 'food', amount: 15 },
+  { name: 'bush', resource: 'food', amount: 8 },
+  { name: 'keep', resource: null, amount: 0 },         // variant = owner
+];
+
+// ---------------------------------------------------------------------------------------------
+// Map generator. Sizes are in tiles, heights in levels. "Per side" counts are for one castle's
+// half of a 160 by 160 map; bigger maps scale them by area so density stays the same.
+// ---------------------------------------------------------------------------------------------
+
+export const MAP_MIN_SIZE = 96;          // smaller maps leave no room for two castle rises
+export const MAP_REFERENCE_AREA = 25600; // 160 * 160: the area the per-side counts are tuned for
+export const EDGE_MARGIN = 2;            // outermost tiles that stay plain ground
+
+// Surface: gentle hills from two octaves of value noise.
+export const SURFACE_BASE = 30;          // average surface level (level of the top solid cell)
+export const SURFACE_MIN = 26;           // the hills are clamped into this range
+export const SURFACE_MAX = 34;
+export const HILL_AMPLITUDE = 4;         // (noise - its map average) * this >> 8 = levels offset
+export const HILL_SCALE_LARGE = 36;      // tiles between noise grid points, broad hills
+export const HILL_SCALE_SMALL = 13;      // tiles between noise grid points, small bumps
+export const HILL_SMALL_WEIGHT = 3;      // small bumps count 3/8 against the broad hills' 5/8
+
+// Ground layers under the surface.
+export const TOPSOIL_DEPTH = 1;          // one cell of topsoil at the surface
+export const DIRT_MIN = 4;               // then this many levels of dirt (varies by noise)
+export const DIRT_MAX = 6;
+export const DIRT_SCALE = 20;            // tiles between noise points for the dirt thickness
+
+// Castle sites: a flat round rise, a quarter of the width in from the west and east edges.
+export const CASTLE_RADIUS = 11;         // plateau radius; the gate sits on its edge
+export const CASTLE_RISE = 2;            // plateau stands this much above the land it replaces
+export const CASTLE_SLOPE_NUM = 2;       // the land around falls (or climbs) 2 levels per 3 tiles
+export const CASTLE_SLOPE_DEN = 3;       //   away from the plateau: walkable even on diagonals
+export const CASTLE_SLOPE_REACH = 16;    // tiles beyond the plateau the slope rule shapes
+export const CASTLE_KEEP_CLEAR = 13;     // no trees, crops or boulders this close to a keep
+
+// Roads: 2 tiles wide, from gate to gate through the ravine neck, and gate to forest.
+export const ROAD_HALF_WIDTH_X10 = 11;   // a tile is road if its centre is within 1.1 tiles
+export const ROAD_APPROACH = 10;         // the road runs straight for this many tiles to the neck
+export const ROAD_WIGGLE = 5;            // most a bend may push the road sideways, in tiles
+
+// Ravine: north to south between the castles, crossed by one neck of land.
+export const RAVINE_WIDTH_MIN = 5;
+export const RAVINE_WIDTH_MAX = 8;
+export const RAVINE_DEPTH = 6;           // floor lies this far below the lowest ground it cuts
+export const RAVINE_WANDER = 12;         // most the centre line strays, in half tiles
+export const RAVINE_WANDER_SCALE = 22;   // tiles between noise points along the ravine
+export const RAVINE_END_MARGIN = 5;      // the ravine stops this far from the north/south edges
+export const RAVINE_NECK_HALF = 3;       // rows of land on each side of the centre line (6 total)
+export const RAVINE_POOL_DEPTH = 2;      // water depth where the floor holds a pool
+export const RAVINE_POOL_KEEP_CLEAR = 6; // no pools this many rows from the neck
+
+// Short cliffs for character: small raised tables with a cliff on one side, a ramp behind.
+export const MESAS_PER_SIDE = 2;
+export const MESA_RADIUS_MIN = 3;
+export const MESA_RADIUS_MAX = 5;
+export const MESA_RAISE_MIN = 2;
+export const MESA_RAISE_MAX = 3;
+
+// Ponds: a bowl of water about a dozen tiles across.
+export const PONDS_PER_SIDE_MIN = 1;
+export const PONDS_PER_SIDE_MAX = 2;
+export const POND_RADIUS_MIN = 5;
+export const POND_RADIUS_MAX = 6;
+
+// Forest, field, bushes and boulders near each gate.
+export const FOREST_TREES_MIN = 60;
+export const FOREST_TREES_MAX = 100;
+export const FOREST_RADIUS = 8;          // the wood fills the best spots within this radius
+export const FOREST_DISTANCE_MIN = 17;   // forest centre this far north or south of the gate
+export const FOREST_DISTANCE_MAX = 19;
+export const FOREST_PINE_SCALE = 6;      // tiles between noise points deciding pine or leaf tree
+export const FIELD_WIDTH = 9;
+export const FIELD_HEIGHT = 5;
+export const FIELD_OFFSET_X = 3;         // field starts this far east of the gate (west for east)
+export const FIELD_OFFSET_Y = 5;         // and this far north or south of it
+export const BUSHES_MIN = 4;
+export const BUSHES_MAX = 6;
+export const BOULDERS_MIN = 8;
+export const BOULDERS_MAX = 12;
+export const BOULDER_RING_MIN = 6;       // boulders lie between these distances from the gate
+export const BOULDER_RING_MAX = 26;
+export const GROVE_TREES_MIN = 15;       // extra small woods on maps bigger than 160 by 160
+export const GROVE_TREES_MAX = 35;
+export const GROVE_RADIUS = 6;
+
+// Underground pockets, as rounded blobs. perSide: how many on one castle's side. depthMin/
+// depthMax: where the centre lies, in levels under the local surface (fromSurface) or as an
+// absolute level (not fromSurface). radius: across, in tiles; height: up and down, in levels
+// (both measured from the centre). nearCastlePct: share placed within POCKET_CASTLE_RANGE of the
+// castle, so the ground under and between the castles is rich.
+export const POCKET_CASTLE_RANGE = 34;
+export const POCKET_KINDS = [
+  { material: STONE, perSide: 60, fromSurface: true, depthMin: 3, depthMax: 8,
+    radiusMin: 2, radiusMax: 4, heightMin: 2, heightMax: 2, nearCastlePct: 40 },
+  { material: STONE, perSide: 4, fromSurface: true, depthMin: 0, depthMax: 1,  // outcrops
+    radiusMin: 2, radiusMax: 3, heightMin: 2, heightMax: 2, nearCastlePct: 30 },
+  { material: IRON_ORE, perSide: 50, fromSurface: true, depthMin: 9, depthMax: 17,
+    radiusMin: 2, radiusMax: 3, heightMin: 2, heightMax: 3, nearCastlePct: 40 },
+  { material: SULFUR, perSide: 20, fromSurface: false, depthMin: 3, depthMax: 9,
+    radiusMin: 2, radiusMax: 3, heightMin: 2, heightMax: 2, nearCastlePct: 40 },
+];
+export const RAVINE_WALL_POCKETS = 6;    // per side, centred in the ravine walls so they show
+export const POCKET_RAGGEDNESS = 3;      // blob edges vary by up to 3/16 of the radius squared
+
+// Caverns: air pockets fully underground; the first on each side has water on its floor.
+export const CAVERNS_PER_SIDE = 2;
+export const CAVERN_RADIUS_MIN = 4;
+export const CAVERN_RADIUS_MAX = 6;
+export const CAVERN_HEIGHT_MIN = 2;      // vertical radius
+export const CAVERN_HEIGHT_MAX = 3;
+export const CAVERN_ROOF = 4;            // at least this many solid cells above a cavern
+
+// ---------------------------------------------------------------------------------------------
+// Blasts
+// ---------------------------------------------------------------------------------------------
+
+export const BLAST_RAGGEDNESS = 3;       // the reach varies by up to 3/16 per cell, by a hash
+export const BLAST_SALT = 0x0b1a57;      // mixed into the raggedness hash

@@ -1,0 +1,71 @@
+// A blast removes a rough bowl of cells. How far it reaches depends on the hardness of each
+// cell: soft ground goes out to the full radius, rock to about two thirds, stone and ores to
+// about half, bedrock never. A hash of the cell's position makes the edge ragged, so craters
+// are not perfect spheres, yet the same on every device.
+
+import {
+  LEVELS, AIR, MATERIALS, HARDNESS_NEVER, BLAST_SOFT_HARDNESS, BLAST_RAGGEDNESS, BLAST_SALT,
+} from './constants.js';
+import { hash3 } from './rng.js';
+import { setCell, objectAt, removeObject } from './world.js';
+
+// Hardness per material id, with air and water counted as soft, so the bowl test is one
+// lookup. (Air is skipped anyway; water inside the bowl goes with the ground.)
+const REACH_HARDNESS = new Uint16Array(256);
+for (let m = 0; m < MATERIALS.length; m++) {
+  REACH_HARDNESS[m] = Math.max(MATERIALS[m].hardness, BLAST_SOFT_HARDNESS);
+}
+const SOFT2 = BLAST_SOFT_HARDNESS * BLAST_SOFT_HARDNESS;
+const JITTER_SPAN = BLAST_RAGGEDNESS * 2 + 1;
+
+/**
+ * Removes a rough bowl of cells around (x, y, z). Objects standing on tiles whose ground was
+ * removed, or whose foot is within the radius, are removed too. Returns the number of cells
+ * removed.
+ */
+export function blast(world, x, y, z, radius) {
+  x |= 0; y |= 0; z |= 0; radius |= 0;
+  if (radius <= 0) return 0;
+  const width = world.width, height = world.height;
+  const cells = world.cells, top = world.top;
+  const r2 = radius * radius;
+  const salt = (world.seed ^ BLAST_SALT) | 0;
+  let removed = 0;
+
+  for (let dy = -radius; dy <= radius; dy++) {
+    const ty = y + dy;
+    if (ty < 0 || ty >= height) continue;
+    for (let dx = -radius; dx <= radius; dx++) {
+      const tx = x + dx;
+      const flat2 = dx * dx + dy * dy;
+      if (tx < 0 || tx >= width || flat2 > r2) continue;
+      const column = ty * width + tx;
+      const base = column * LEVELS;
+      const topBefore = top[column];
+      for (let dz = -radius; dz <= radius; dz++) {
+        const tz = z + dz;
+        const d2 = flat2 + dz * dz;
+        // z = 0 is the bedrock floor: never removed.
+        if (tz <= 0 || tz >= LEVELS || d2 > r2) continue;
+        const m = cells[base + tz];
+        if (m === AIR) continue;
+        const h = REACH_HARDNESS[m];
+        if (h >= HARDNESS_NEVER) continue;
+        // Reach for hardness h is radius * SOFT / h, so the cell goes when
+        // d2 * h^2 <= r2 * SOFT^2, with the right side scaled by (16 + jitter) / 16.
+        const jitter = (hash3(salt, tx, ty, tz) % JITTER_SPAN) - BLAST_RAGGEDNESS;
+        if (d2 * h * h * 16 <= r2 * SOFT2 * (16 + jitter)) {
+          if (setCell(world, tx, ty, tz, AIR)) removed++;
+        }
+      }
+      // An object goes if the ground under it went, or if its foot (the cell above the old
+      // top) was inside the blast.
+      const slot = objectAt(world, tx, ty);
+      if (slot !== -1) {
+        const footDz = topBefore + 1 - z;
+        if (top[column] !== topBefore || flat2 + footDz * footDz <= r2) removeObject(world, slot);
+      }
+    }
+  }
+  return removed;
+}

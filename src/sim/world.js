@@ -1,0 +1,293 @@
+// The world in memory: a grid of tiles, each with a column of LEVELS cells, one byte per cell.
+// setCell is the one function that changes a cell after the map is generated. It keeps three
+// things right on the way: world.top (the highest solid cell of every column, so walking and
+// drawing never search a column), the chunk versions (so the drawing half knows what to
+// rebuild), and a running checksum (so browsers can compare their states over the network).
+//
+// The checksum is a sum, in unsigned 32-bit arithmetic, of a hashed value per non-air cell and
+// per object. A sum does not care about the order of changes, so it can be kept up to date by
+// adding the new value and taking away the old one.
+
+import {
+  LEVELS, CHUNK, CHUNK_SHIFT, AIR, BEDROCK, MATERIALS, OBJECT_TYPES,
+} from './constants.js';
+import { hash32 } from './rng.js';
+
+// Lookup tables built once from MATERIALS, so the per-cell functions read a byte instead of
+// an object property.
+const MATERIAL_COUNT = MATERIALS.length;
+const SOLID = new Uint8Array(256);
+for (let m = 0; m < MATERIAL_COUNT; m++) SOLID[m] = MATERIALS[m].solid ? 1 : 0;
+
+const CHUNK_LAST = CHUNK - 1;
+const OBJECTS_START = 1024; // first capacity of the object arrays; they double when full
+
+/** A new world: all air above a bedrock floor at z = 0. Sizes must be multiples of CHUNK. */
+export function createWorld(width, height) {
+  if (!(width > 0 && height > 0 && width % CHUNK === 0 && height % CHUNK === 0)) {
+    throw new Error(`createWorld: sizes must be positive multiples of ${CHUNK}`);
+  }
+  if (width > 65535 || height > 65535) throw new Error('createWorld: map too large');
+  const tiles = width * height;
+  const chunksX = width / CHUNK, chunksY = height / CHUNK;
+  const world = {
+    width, height,
+    cells: new Uint8Array(tiles * LEVELS),
+    top: new Uint8Array(tiles),
+    flags: new Uint8Array(tiles),
+    chunksX, chunksY,
+    chunkVersion: new Uint32Array(chunksX * chunksY),
+    checksum: 0,
+    objects: createObjects(OBJECTS_START),
+    // Slot of the object standing on each tile, -1 for none: makes objectAt one read.
+    objectAtTile: new Int32Array(tiles).fill(-1),
+    castles: [],
+    seed: 0,
+  };
+  for (let t = 0; t < tiles; t++) world.cells[t * LEVELS] = BEDROCK;
+  world.checksum = fullChecksum(world);
+  return world;
+}
+
+function createObjects(capacity) {
+  return {
+    count: 0,            // slots in use, removed ones included: scan 0..count-1, skip type 0
+    capacity,
+    type: new Uint8Array(capacity),
+    x: new Uint16Array(capacity),
+    y: new Uint16Array(capacity),
+    amount: new Uint16Array(capacity),
+    variant: new Uint8Array(capacity),
+    free: new Uint32Array(capacity), // removed slots waiting to be reused, used as a stack
+    freeCount: 0,
+  };
+}
+
+/** Index of cell (x, y, z) in world.cells. A column is contiguous. */
+export function cellIndex(world, x, y, z) {
+  return (y * world.width + x) * LEVELS + z;
+}
+
+/** Material at (x, y, z). Outside the map sideways or below: BEDROCK. Above the top level: AIR. */
+export function getCell(world, x, y, z) {
+  if (z >= LEVELS) return AIR;
+  if (x < 0 || y < 0 || z < 0 || x >= world.width || y >= world.height) return BEDROCK;
+  return world.cells[(y * world.width + x) * LEVELS + z];
+}
+
+/** True for materials that hold things up (not air, not water). */
+export function isSolid(material) {
+  return SOLID[material] === 1;
+}
+
+/** The checksum share of one cell. Air counts as 0, so empty space costs nothing to sum. */
+function mixCell(index, material) {
+  return material === AIR ? 0 : hash32((Math.imul(index, 16) + material) | 0);
+}
+
+/** The checksum share of one object slot. */
+function mixObject(objects, i) {
+  let h = hash32((i + 0x0b7ec7) | 0);
+  h = hash32(h ^ objects.type[i]);
+  h = hash32(h ^ (objects.x[i] | (objects.y[i] << 16)));
+  h = hash32(h ^ objects.amount[i]);
+  return hash32(h ^ objects.variant[i]);
+}
+
+/**
+ * THE one function that changes a cell after generation. Ignores cells outside the map, unknown
+ * materials and the bedrock floor at z = 0. Returns true if the cell changed.
+ */
+export function setCell(world, x, y, z, material) {
+  const width = world.width;
+  if (x < 0 || y < 0 || z <= 0 || x >= width || y >= world.height || z >= LEVELS) return false;
+  if (material < 0 || material >= MATERIAL_COUNT) return false;
+  const column = y * width + x;
+  const index = column * LEVELS + z;
+  const cells = world.cells;
+  const old = cells[index];
+  if (old === material) return false;
+  cells[index] = material;
+  world.checksum = (world.checksum + mixCell(index, material) - mixCell(index, old)) >>> 0;
+
+  const top = world.top;
+  if (SOLID[material] === 1) {
+    if (z > top[column]) top[column] = z;
+  } else if (z === top[column]) {
+    // The top solid cell went: look down the column for the next one. Bedrock at z = 0 is
+    // always there, so the search ends.
+    let t = z - 1;
+    const base = column * LEVELS;
+    while (SOLID[cells[base + t]] === 0) t--;
+    top[column] = t;
+  }
+  bumpChunksAround(world, x, y);
+  return true;
+}
+
+/**
+ * Bumps the version of the chunk holding tile (x, y) and of every neighbouring chunk the tile
+ * touches: a cell on a chunk edge changes which faces the neighbour must draw.
+ */
+function bumpChunksAround(world, x, y) {
+  const versions = world.chunkVersion;
+  const chunksX = world.chunksX;
+  const cx = x >> CHUNK_SHIFT, cy = y >> CHUNK_SHIFT;
+  const lx = x & CHUNK_LAST, ly = y & CHUNK_LAST;
+  // -1, 0 or +1: which neighbour column/row of chunks the tile touches, if any.
+  const sx = lx === 0 && cx > 0 ? -1 : lx === CHUNK_LAST && cx < chunksX - 1 ? 1 : 0;
+  const sy = ly === 0 && cy > 0 ? -1 : ly === CHUNK_LAST && cy < world.chunksY - 1 ? 1 : 0;
+  const c = cy * chunksX + cx;
+  versions[c]++;
+  if (sx !== 0) versions[c + sx]++;
+  if (sy !== 0) {
+    versions[c + sy * chunksX]++;
+    if (sx !== 0) versions[c + sy * chunksX + sx]++;
+  }
+}
+
+/** Bumps only the chunk holding tile (x, y): for objects, which do not change cell faces. */
+function bumpChunk(world, x, y) {
+  world.chunkVersion[(y >> CHUNK_SHIFT) * world.chunksX + (x >> CHUNK_SHIFT)]++;
+}
+
+/**
+ * After a generator wrote world.cells directly: rebuilds world.top and the checksum and bumps
+ * every chunk version, so the drawing half rebuilds everything.
+ */
+export function finishBulk(world) {
+  const cells = world.cells, top = world.top;
+  const tiles = world.width * world.height;
+  for (let column = 0; column < tiles; column++) {
+    const base = column * LEVELS;
+    cells[base] = BEDROCK; // the floor is not optional
+    let t = LEVELS - 1;
+    while (SOLID[cells[base + t]] === 0) t--;
+    top[column] = t;
+  }
+  world.checksum = fullChecksum(world);
+  const versions = world.chunkVersion;
+  for (let c = 0; c < versions.length; c++) versions[c]++;
+}
+
+/** Recomputes the checksum from scratch: every non-air cell and every object. */
+export function fullChecksum(world) {
+  const cells = world.cells;
+  let sum = 0;
+  for (let i = 0, n = cells.length; i < n; i++) {
+    const m = cells[i];
+    if (m !== AIR) sum = (sum + mixCell(i, m)) >>> 0;
+  }
+  const objects = world.objects;
+  for (let i = 0; i < objects.count; i++) {
+    if (objects.type[i] !== 0) sum = (sum + mixObject(objects, i)) >>> 0;
+  }
+  return sum;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Objects
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Puts an object on tile (x, y). amount defaults to the type's fresh amount. Returns the slot,
+ * or -1 if the tile is outside the map or already holds an object.
+ */
+export function addObject(world, type, x, y, amount, variant = 0) {
+  if (x < 0 || y < 0 || x >= world.width || y >= world.height) return -1;
+  if (!(type > 0 && type < OBJECT_TYPES.length)) return -1;
+  const tile = y * world.width + x;
+  if (world.objectAtTile[tile] !== -1) return -1;
+  let objects = world.objects;
+  let i;
+  if (objects.freeCount > 0) {
+    i = objects.free[--objects.freeCount];
+  } else {
+    if (objects.count === objects.capacity) objects = growObjects(world);
+    i = objects.count++;
+  }
+  objects.type[i] = type;
+  objects.x[i] = x;
+  objects.y[i] = y;
+  objects.amount[i] = amount === undefined ? OBJECT_TYPES[type].amount : amount;
+  objects.variant[i] = variant;
+  world.objectAtTile[tile] = i;
+  world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
+  bumpChunk(world, x, y);
+  return i;
+}
+
+/** Removes the object in slot i. Returns true if there was one. */
+export function removeObject(world, i) {
+  const objects = world.objects;
+  if (i < 0 || i >= objects.count || objects.type[i] === 0) return false;
+  world.checksum = (world.checksum - mixObject(objects, i)) >>> 0;
+  const x = objects.x[i], y = objects.y[i];
+  objects.type[i] = 0;
+  objects.amount[i] = 0;
+  objects.variant[i] = 0;
+  world.objectAtTile[y * world.width + x] = -1;
+  objects.free[objects.freeCount++] = i;
+  bumpChunk(world, x, y);
+  return true;
+}
+
+/** Changes how much resource the object in slot i holds. Returns true if it changed. */
+export function setObjectAmount(world, i, amount) {
+  const objects = world.objects;
+  if (i < 0 || i >= objects.count || objects.type[i] === 0 || objects.amount[i] === amount) {
+    return false;
+  }
+  world.checksum = (world.checksum - mixObject(objects, i)) >>> 0;
+  objects.amount[i] = amount;
+  world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
+  bumpChunk(world, objects.x[i], objects.y[i]);
+  return true;
+}
+
+/** Slot of the object on tile (x, y), or -1 for none (or outside the map). */
+export function objectAt(world, x, y) {
+  if (x < 0 || y < 0 || x >= world.width || y >= world.height) return -1;
+  return world.objectAtTile[y * world.width + x];
+}
+
+/** Doubles the object arrays. Rare (only when more objects exist than ever before). */
+function growObjects(world) {
+  const old = world.objects;
+  const grown = createObjects(old.capacity * 2);
+  grown.count = old.count;
+  grown.freeCount = old.freeCount;
+  grown.type.set(old.type);
+  grown.x.set(old.x);
+  grown.y.set(old.y);
+  grown.amount.set(old.amount);
+  grown.variant.set(old.variant);
+  grown.free.set(old.free);
+  world.objects = grown;
+  return grown;
+}
+
+/** A full independent copy of a world (for tests, and later for saves and replays). */
+export function cloneWorld(world) {
+  const o = world.objects;
+  const objects = createObjects(o.capacity);
+  objects.count = o.count;
+  objects.freeCount = o.freeCount;
+  objects.type.set(o.type);
+  objects.x.set(o.x);
+  objects.y.set(o.y);
+  objects.amount.set(o.amount);
+  objects.variant.set(o.variant);
+  objects.free.set(o.free);
+  return {
+    ...world,
+    cells: world.cells.slice(),
+    top: world.top.slice(),
+    flags: world.flags.slice(),
+    chunkVersion: world.chunkVersion.slice(),
+    objects,
+    objectAtTile: world.objectAtTile.slice(),
+    castles: world.castles.map((c) => ({ ...c })),
+    mapInfo: world.mapInfo ? { ...world.mapInfo } : undefined,
+  };
+}
