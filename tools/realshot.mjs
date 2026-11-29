@@ -10,6 +10,9 @@
 //   --reduced      the page is told the player prefers reduced motion (prefers-reduced-motion)
 //   --eval=<js>    after the wait, evaluate this expression in the page and print the result
 //                  (a test page can leave its findings in a global for this to read)
+//   --gpu          let the browser use this computer's graphics card. Without it WebGL is drawn
+//                  by a slow software stand-in: fine for checking a picture, useless for
+//                  measuring frame rates
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,7 +38,8 @@ const profile = mkdtempSync(join(tmpdir(), 'edge-real-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const browser = spawn(edge, [
-  '--headless=new', '--disable-gpu', '--no-first-run', '--mute-audio', '--hide-scrollbars',
+  '--headless=new', ...(flag('gpu') ? ['--ignore-gpu-blocklist', '--enable-gpu'] : ['--disable-gpu']),
+  '--no-first-run', '--mute-audio', '--hide-scrollbars',
   `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--window-size=${width},${height}`, 'about:blank',
 ], { stdio: 'ignore' });
 
