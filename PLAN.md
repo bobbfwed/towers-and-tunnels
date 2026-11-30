@@ -20,6 +20,8 @@ first thing to read and the first thing to update when something is decided.
 | 2026-11-29 | 0.0.01 | The owner approved the worker figure and answered the questions that blocked building: higher-end phones only, a freely turning camera, underground views show only what is discovered, no flags, first playable is solo against a bot, first maps small and dense. Accepted ideas: path preview, quick orders, cutaway that follows a worker, day and night, worn paths, replays. Name candidates proposed (section 11). |
 
 | 2026-11-29 | 0.0.01 | The owner named the game Towers and Tunnels and created the repository https://github.com/bobbfwed/towers-and-tunnels. Renamed in `package.json`, `LICENSE.md` and `CLAUDE.md`; a short `README.md` added. |
+| 2026-11-29 | 0.0.01 | First push by the owner; tagged `v0.0.01`. |
+| 2026-11-29 | 0.0.02 | Chat added as a requirement for online play. **Milestone 1a built:** the world of cells, the map generator, craters; the WebGL ground with slopes and cliffs, trees and a placeholder keep, water, haze; the camera on mouse, touch and keys; a click or tap blasts a crater; the benchmark page. 43 tests. Measured on the development PC only (section 5.5); the phone test waits for a push. |
 
 Next steps, in order: the owner makes the first push; then milestone 1 is built (the engine
 proof, section 8). The owner has said building may start once the push is done.
@@ -503,6 +505,25 @@ shapes, glowing team colours, lantern light in tunnels. It becomes the evening o
   crater every second, and shows the average and the worst frame time in large type, so the
   result can be read off a phone. A Node benchmark measures the simulation alone. Their numbers
   are recorded here after every change to a hot path.
+
+**Measurements.** Development PC: Node 24, Edge, NVIDIA RTX 3080, 1600 by 900. Browsers cap
+frames at the screen's rate, so "60" means "at least 60"; "drawing work" is the time the
+program itself spends per frame, which shows how much room is left.
+
+| Date, release | What | Result |
+|---|---|---|
+| 2026-11-29, 0.0.02 | Generate the 160 map / the 512 map (`tools/perf/sim-bench.mjs`) | 25 ms / 180 to 245 ms |
+| 2026-11-29, 0.0.02 | One million cell changes | 21 ms |
+| 2026-11-29, 0.0.02 | 1,000 craters of radius 4 | 4 ms |
+| 2026-11-29, 0.0.02 | Build the ground mesh of one chunk (`tools/perf/mesh-bench.mjs`) | 0.15 ms average, 0.32 ms worst |
+| 2026-11-29, 0.0.02 | Rebuild after one crater (about 2 chunks) | 0.46 ms average, 2.9 ms worst |
+| 2026-11-29, 0.0.02 | Whole 160 map: ground triangles / memory | 100,000 / 1.5 MB |
+| 2026-11-29, 0.0.02 | Benchmark page, 160 map (`tools/bench.html?size=160`) | 60 frames a second, worst 1% 16.8 ms, 74,000 triangles, 73 draw calls, drawing work 0.14 ms |
+| 2026-11-29, 0.0.02 | Benchmark page, 512 map | 60 frames a second, longest frame 18.2 ms, 54,000 triangles in view, 86 draw calls |
+| 2026-11-29, 0.0.02 | Whole 160 map in view | 117,000 triangles, 122 draw calls: inside the phone budget |
+| 2026-11-29, 0.0.02 | Whole 512 map in view | 712,000 triangles, 1,157 draw calls: about four times the phone budget. To be fixed when maps for more than two castles arrive (draw groups of chunks as one, or a coarser mesh far away). |
+
+Not yet measured: any phone. The owner runs the benchmark page on his phone after a push.
 
 ### 5.6 Network (after the first playable version)
 The first playable version is solo against a bot, so the device that plays also runs the whole

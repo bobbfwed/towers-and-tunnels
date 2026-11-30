@@ -78,9 +78,17 @@ the owner's and may be used here too.
 - Test: `node --test`
 - Run locally: `node tools/serve.mjs`, then open `http://localhost:5173/` (modules do not load
   from a double-clicked file).
-- Screenshot a page: `node tools/realshot.mjs <url> <out.png> [waitMs] [width] [height] [--touch] [--dpr=N]`
+  Add `--lan` to let a phone on the same Wi-Fi open it; the server prints the address.
+  Page options: `?seed=N`, `?size=512` (the stress map), `?debug=1` (statistics panel).
+- Screenshot a page: `node tools/realshot.mjs <url> <out.png> [waitMs] [width] [height] [--touch] [--dpr=N] [--gpu] [--eval=<js>]`
   (drives headless Edge; prints "No page errors." or the errors). Phone, landscape:
-  `... 844 390 --touch --dpr=2`. Do not start PowerShell with `-ExecutionPolicy Bypass`.
+  `... 844 390 --touch --dpr=2`. Without `--gpu` WebGL is drawn by a slow software stand-in:
+  fine for pictures, useless for frame rates. The page exposes `window.__tt` (`ready`, `stats`,
+  `setCamera`, `blastAt`) for `--eval`. Do not start PowerShell with `-ExecutionPolicy Bypass`.
+- Benchmarks: `node tools/perf/sim-bench.mjs` (the rules), `node tools/perf/mesh-bench.mjs`
+  (building ground meshes), and the page `tools/bench.html?size=160` (or `512`), which also
+  works from the published site so it can be run on a phone. Record results in `PLAN.md` 5.5.
+- See the map as text: `node tools/mapview.mjs [--seed=N] [--shrink=2] [--slice=Y]`.
 - Lint/format: none.
 
 ## Git
