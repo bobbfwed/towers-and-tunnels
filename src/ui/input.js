@@ -17,10 +17,12 @@ const TILT_PER_PIXEL = 0.005;
 
 /**
  * cam: the camera; heightAt(sx, sy): ground height under a CSS-pixel point of the canvas, or
- * null; onTap(sx, sy): called for a click or tap that did not move; onMove(): called when the
- * player moves the view over the ground by hand (a drag or the movement keys).
+ * null; onTap(sx, sy): called for a click or tap that did not move; onUserMove(): called when
+ * the player moves the view over the ground by hand (a drag or the movement keys). It must not
+ * be called onMove: that name belongs to the pointer handler below, and sharing it once made
+ * every key press call the pointer handler with no event, which stopped the game.
  */
-export function createInput(canvas, cam, { heightAt, onTap, onMove = null }) {
+export function createInput(canvas, cam, { heightAt, onTap, onUserMove = null }) {
   const pointers = new Map();     // pointerId -> { x, y, startX, startY, startTime }
   let mode = null;                // 'pan', 'turn' or 'pinch'
   let panId = -1, planeZ = 0, tapId = -1;
@@ -33,7 +35,7 @@ export function createInput(canvas, cam, { heightAt, onTap, onMove = null }) {
 
   /** Moves the camera now (goal and current together), so the ground follows the pointer. */
   function moveNow(dx, dy) {
-    if (onMove && (dx !== 0 || dy !== 0)) onMove();
+    if (onUserMove && (dx !== 0 || dy !== 0)) onUserMove();
     cam.goal.x += dx; cam.goal.y += dy;
     clampGoal(cam);
     placeCamera(cam, {}, true);
@@ -234,7 +236,7 @@ export function createInput(canvas, cam, { heightAt, onTap, onMove = null }) {
     if (has('KeyS', 'ArrowDown')) my -= 1;
     if (has('KeyD', 'ArrowRight')) mx += 1;
     if (has('KeyA', 'ArrowLeft')) mx -= 1;
-    if (onMove && (mx !== 0 || my !== 0)) onMove();
+    if (onUserMove && (mx !== 0 || my !== 0)) onUserMove();
     g.x += (fx * my - fy * mx) * step;
     g.y += (fy * my + fx * mx) * step;
     if (has('KeyQ')) g.turn -= 1.6 * dt;

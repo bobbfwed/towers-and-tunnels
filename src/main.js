@@ -108,7 +108,7 @@ function pickAt(sx, sy) {
 const input = createInput(canvas, cam, {
   heightAt: (sx, sy) => (pickAt(sx, sy) ? hit.z + 1 : null),
   onTap: (sx, sy) => { if (pickAt(sx, sy)) blast(world, hit.x, hit.y, hit.z, BLAST_RADIUS); },
-  onMove: () => underground.userMoved(),
+  onUserMove: () => underground.userMoved(),
 });
 
 let last = performance.now();
