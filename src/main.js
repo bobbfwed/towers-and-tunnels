@@ -1,9 +1,14 @@
-// The page: builds the map, draws it, and lets the player look around and blast craters.
-// URL options: seed (default 1), size (160 by default; 512 is the stress map), debug=1 (show
-// the statistics panel). For automated checks it exposes window.__tt (see the end).
+// The page: builds the map, runs the simulation at its fixed rate, draws it, and lets the player
+// look around and blast craters (which also kill the workers caught in them).
+// URL options: seed (default 1), size (160 by default; 512 is the stress map), workers (how
+// many the page keeps walking out of the castle gates, 200 by default, 0 for none), debug=1
+// (show the statistics panel). For automated checks it exposes window.__tt (see the end).
 
 import { generateMap } from './sim/mapgen.js';
 import { blast } from './sim/blast.js';
+import { spawnWorker } from './sim/workers.js';
+import { createTicker } from './ticker.js';
+import { createCrowd } from './crowd.js';
 import { createRenderer } from './render/renderer.js';
 import { createCamera, placeCamera, updateCamera, screenRay } from './render/camera.js';
 import { pickCell, createPick } from './render/pick.js';
@@ -18,6 +23,8 @@ const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed')) || 1;
 const size = Math.max(96, Math.min(1024, Math.round((Number(params.get('size')) || 160) / 16) * 16));
 const debug = params.get('debug') === '1';
+const workerParam = params.get('workers');
+const workerCount = Math.max(0, Math.min(5000, workerParam === null ? 200 : Math.round(Number(workerParam)) || 0));
 const touch = matchMedia('(pointer: coarse)').matches;
 
 const canvas = document.getElementById('view');
@@ -41,7 +48,10 @@ const cam = createCamera(world);
 const home = world.castles[0] || { x: size / 2, y: size / 2 };
 placeCamera(cam, { x: home.x + 22, y: home.y + 6, distance: 92, turn: 0, tilt: 50 * DEG });
 
-const hud = createHud(hudRoot, { cam, renderer, version: versionText(), debug, touch });
+const crowd = createCrowd(world, { total: workerCount, seed, onSpawn: (i) => renderer.figures.resetSlot(i) });
+const ticker = createTicker(world, crowd.afterTick);
+
+const hud = createHud(hudRoot, { cam, renderer, ticker, world, version: versionText(), debug, touch });
 
 const o = new Float64Array(3), d = new Float64Array(3), hit = createPick();
 /** The solid cell under a CSS-pixel point of the canvas, in `hit`; false if none. */
@@ -58,11 +68,13 @@ const input = createInput(canvas, cam, {
 
 let last = performance.now();
 function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const ms = now - last;
+  const dt = Math.min(0.1, ms / 1000);
   last = now;
   input.update(dt);
   updateCamera(cam, dt);
-  renderer.draw(cam, now / 1000);
+  const alpha = ticker.frame(ms);
+  renderer.draw(cam, now / 1000, alpha, dt);
   hud.update(now);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
@@ -91,6 +103,21 @@ const api = {
     if (x < 0 || y < 0 || x >= world.width || y >= world.height) return 0;
     return blast(world, x, y, world.top[y * world.width + x], BLAST_RADIUS);
   },
+  ticker,
+  crowd,
+  /** Runs n ticks at once (with the crowd feed), to show a later moment. */
+  runTicks(n) { ticker.runTicks(n | 0); return world.workers.alive; },
+  /** Stops or restarts the simulation's clock (drawing goes on). */
+  pause(on = true) { ticker.paused = !!on; return ticker.paused; },
+  /** Changes how many workers the feed keeps alive (0: no more come out). */
+  setCrowd(n) { crowd.total = Math.max(0, n | 0); return crowd.total; },
+  /** Puts one worker on tile (x, y) facing dir (0 north, clockwise). Returns its slot. */
+  spawn(owner, x, y, dir) {
+    const i = spawnWorker(world, owner | 0, x | 0, y | 0, dir | 0);
+    if (i >= 0) renderer.figures.resetSlot(i);
+    return i;
+  },
+  get workers() { return world.workers.alive; },
 };
 window.__tt = api;
 requestAnimationFrame(frame);

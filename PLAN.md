@@ -22,6 +22,7 @@ first thing to read and the first thing to update when something is decided.
 | 2026-11-29 | 0.0.01 | The owner named the game Towers and Tunnels and created the repository https://github.com/bobbfwed/towers-and-tunnels. Renamed in `package.json`, `LICENSE.md` and `CLAUDE.md`; a short `README.md` added. |
 | 2026-11-29 | 0.0.01 | First push by the owner; tagged `v0.0.01`. |
 | 2026-11-29 | 0.0.02 | Chat added as a requirement for online play. **Milestone 1a built:** the world of cells, the map generator, craters; the WebGL ground with slopes and cliffs, trees and a placeholder keep, water, haze; the camera on mouse, touch and keys; a click or tap blasts a crater; the benchmark page. 43 tests. Measured on the development PC only (section 5.5); the phone test waits for a push. |
+| 2026-11-29 | 0.0.02 | **Milestone 1b built:** workers in the simulation (walk in 8 directions, step up and down, turn at cliffs, fall, drown and leave bodies, die in craters), stepped 20 times a second; the approved hooded figure drawn for every worker in view in one draw call, with moving limbs, shadows and far-away pins; a page-side feed that keeps a crowd coming out of both gates (`?workers=N`); the benchmark page with workers. 71 tests. Known gaps: workers leave the gate in single file because there are no directives yet, and bodies under water barely show. |
 
 Next steps, in order: the owner makes the first push; then milestone 1 is built (the engine
 proof, section 8). The owner has said building may start once the push is done.
@@ -522,6 +523,11 @@ program itself spends per frame, which shows how much room is left.
 | 2026-11-29, 0.0.02 | Benchmark page, 512 map | 60 frames a second, longest frame 18.2 ms, 54,000 triangles in view, 86 draw calls |
 | 2026-11-29, 0.0.02 | Whole 160 map in view | 117,000 triangles, 122 draw calls: inside the phone budget |
 | 2026-11-29, 0.0.02 | Whole 512 map in view | 712,000 triangles, 1,157 draw calls: about four times the phone budget. To be fixed when maps for more than two castles arrive (draw groups of chunks as one, or a coarser mesh far away). |
+| 2026-11-29, 0.0.02 | One tick of the rules with 800 workers, in Node (`tools/perf/sim-bench.mjs`) | 0.012 ms average |
+| 2026-11-29, 0.0.02 | Benchmark page, 160 map, 200 workers (`tools/bench.html?size=160&workers=200`) | 60 frames a second, worst 1% 16.8 ms, 86,000 triangles, 75 draw calls, drawing work 0.25 ms, figures 0.08 ms, one tick 0.03 ms |
+| 2026-11-29, 0.0.02 | Benchmark page, 160 map, 800 workers | 60 frames a second, worst 1% 16.8 to 16.9 ms, 123,000 triangles, 75 draw calls, drawing work 0.4 to 0.6 ms, figures 0.2 to 0.3 ms, one tick 0.08 to 0.13 ms. A single frame of 25 to 33 ms turned up in some runs. |
+| 2026-11-29, 0.0.02 | Benchmark page, 512 map, 800 workers | 60 frames a second, 57,000 triangles in view, 87 draw calls. The camera route passes few workers (about 26 in view), so this run says little about crowds. |
+| 2026-11-29, 0.0.02 | What 800 figures add | at most 3 draw calls and about 86,000 triangles (the figure is 11 boxes, 104 triangles) |
 
 Not yet measured: any phone. The owner runs the benchmark page on his phone after a push.
 

@@ -422,6 +422,50 @@ export function surfaceCorners(world, x, y, out4) {
   return out4;
 }
 
+/**
+ * The height of the drawn ground surface at the point (x, y) (tile units, fractions allowed) of
+ * column floor(x), floor(y), in levels: exactly the sloped top quad the mesh draws there, split
+ * along the same diagonal, so something placed at this height neither floats nor sinks. The
+ * slope of that triangle goes in out[1] (height change per tile east) and out[2] (per tile
+ * south); out[0] gets the height, which is also returned. Points outside the map use the
+ * nearest edge column.
+ */
+export function surfaceHeight(world, x, y, out) {
+  const W = world.width, H = world.height;
+  let tx = Math.floor(x), ty = Math.floor(y);
+  if (tx < 0) tx = 0; else if (tx >= W) tx = W - 1;
+  if (ty < 0) ty = 0; else if (ty >= H) ty = H - 1;
+  let u = x - tx, v = y - ty;
+  if (u < 0) u = 0; else if (u > 1) u = 1;
+  if (v < 0) v = 0; else if (v > 1) v = 1;
+  // The tops of the column and its eight neighbours (-1 outside the map), read once: this runs
+  // for every worker in view every frame.
+  const top = world.top, c = ty * W + tx, me = top[c];
+  const hasN = ty > 0, hasS = ty < H - 1, hasW = tx > 0, hasE = tx < W - 1;
+  const tN = hasN ? top[c - W] : -1, tS = hasS ? top[c + W] : -1;
+  const tW = hasW ? top[c - 1] : -1, tE = hasE ? top[c + 1] : -1;
+  const tNW = hasN && hasW ? top[c - W - 1] : -1, tNE = hasN && hasE ? top[c - W + 1] : -1;
+  const tSW = hasS && hasW ? top[c + W - 1] : -1, tSE = hasS && hasE ? top[c + W + 1] : -1;
+  const nw = cornerHeight(me, tNW, tN, tW, me) / 2, ne = cornerHeight(me, tN, tNE, me, tE) / 2;
+  const se = cornerHeight(me, me, tE, tS, tSE) / 2, sw = cornerHeight(me, tW, me, tSW, tS) / 2;
+  // The same choice of diagonal as buildChunkMesh (heights here are halved, which keeps the
+  // comparison the same).
+  const d1 = nw > se ? nw - se : se - nw, d2 = ne > sw ? ne - sw : sw - ne;
+  let h, gx, gy;
+  if (d1 < d2 || (d1 === d2 && (hash4(tx, ty, me, 0) & 0x10000) === 0)) {
+    // Diagonal north-west to south-east.
+    if (u >= v) { gx = ne - nw; gy = se - ne; h = nw + u * gx + v * gy; }
+    else { gx = se - sw; gy = sw - nw; h = nw + v * gy + u * gx; }
+  } else if (u + v <= 1) {
+    // Diagonal north-east to south-west, north-west half.
+    gx = ne - nw; gy = sw - nw; h = nw + u * gx + v * gy;
+  } else {
+    gx = se - sw; gy = se - ne; h = se + (1 - u) * -gx + (1 - v) * -gy;
+  }
+  out[0] = h; out[1] = gx; out[2] = gy;
+  return h;
+}
+
 function topAt(world, x, y) {
   return x < 0 || y < 0 || x >= world.width || y >= world.height ? -1 : world.top[y * world.width + x];
 }

@@ -1,4 +1,5 @@
-// Ties the drawing together: ground, then objects, then water with blending. Keeps the counters
+// Ties the drawing together: ground, objects and worker figures, then the blended layers (blob
+// shadows, water, far-away worker pins). Keeps the counters
 // shown in the statistics panel and the benchmark, and adapts the resolution to the frame time:
 // the canvas is drawn at min(devicePixelRatio, 2) times a scale between 0.5 and 1 that goes down
 // when frames run slow and creeps back up when there is room. The panels stay sharp because
@@ -6,6 +7,7 @@
 
 import { createTerrain } from './terrain.js';
 import { createObjectLayer } from './objects.js';
+import { createFigureLayer } from './figures.js';
 import { setAspect } from './camera.js';
 import { deviceName } from './gl.js';
 import { LOOK } from './palette.js';
@@ -32,12 +34,14 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   const look = LOOK;
   const terrain = createTerrain(gl, world, look);
   const objects = createObjectLayer(gl, world, look);
+  const figures = createFigureLayer(gl, world, look);
   const haze = look.haze;
 
   const stats = {
     fps: 0, frameMs: 0, cpuMs: 0, chunksDrawn: 0, triangles: 0, drawCalls: 0,
     rebuilds: 0, rebuildMs: 0, objectRebuilds: 0, scale: fixedScale || 1,
     width: 0, height: 0, device: deviceName(gl), chunks: terrain.chunkCount,
+    figures: 0, figureMs: 0,
   };
 
   // Resolution scale state.
@@ -88,8 +92,12 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     stats.scale = scale;
   }
 
-  /** Draws one frame. time in seconds (for the water's ripple). */
-  function draw(cam, time) {
+  /**
+   * Draws one frame. time in seconds (the water's ripple, the figures' flailing); alpha: how far
+   * the simulation is between its last tick and the next (0 to 1); dt: seconds since the last
+   * frame (for the figures' smoothing).
+   */
+  function draw(cam, time, alpha = 0, dt = 1 / 60) {
     if (lost) return;
     const now = performance.now();
     // The first build makes slow frames on purpose: judge the frame time only after it.
@@ -101,6 +109,9 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     stats.chunksDrawn = 0; stats.triangles = 0; stats.drawCalls = 0;
     terrain.update(cam.x, cam.y, terrain.ready ? REBUILD_BUDGET_MS : START_BUDGET_MS, stats);
     objects.update(stats);
+    figures.update(cam, alpha, dt, canvas.clientHeight || 1);
+    stats.figures = figures.stats.drawn;
+    stats.figureMs = figures.stats.ms;
 
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clearColor(haze[0] / 255, haze[1] / 255, haze[2] / 255, 1);
@@ -121,11 +132,19 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     gl.disable(gl.CULL_FACE); // models may hang parts upside down
     objects.draw(cam, stats);
 
+    // Figure faces are wound like the ground's.
+    gl.enable(gl.CULL_FACE);
+    figures.drawFigures(cam, time, stats);
+    gl.disable(gl.CULL_FACE);
+
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
+    figures.drawShadows(cam, stats);
     gl.enable(gl.CULL_FACE);
     terrain.drawWater(cam, time, stats);
+    gl.disable(gl.CULL_FACE);
+    figures.drawPins(cam, canvas.clientWidth || 1, canvas.clientHeight || 1, stats);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
 
@@ -135,7 +154,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   }
 
   return {
-    gl, stats, draw,
+    gl, stats, draw, figures,
     get ready() { return terrain.ready && objects.ready; },
     get lost() { return lost; },
     get scale() { return scale; },

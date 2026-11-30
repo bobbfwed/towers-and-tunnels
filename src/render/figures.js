@@ -1,0 +1,611 @@
+// Draws the workers. Every worker in view is a copy of one small box figure (FIGURE in
+// models.js, built into a mesh by figure-mesh.js), all drawn with one instanced draw call; a
+// second call lays a soft blob shadow under each, and a third draws far-away workers as pins of
+// a fixed size in the team colour, so a zoomed-out player still sees where his crowd is.
+//
+// Per frame the main program writes one 36-byte record per worker in view and uploads them in
+// one go. The graphics card does the rest: it swings the legs and arms from the walk phase,
+// raises the arms of a falling worker, bobs a drowning one with its arms waving, turns the
+// figure, and blends figure into pin by its size on screen. No work per limb on the main
+// thread, and nothing is allocated per frame.
+//
+// Record: x y z (the drawn soles), turn (radians, as in boxes.js), walk phase (radians),
+// shadow height, shadow slope east and south (float32 each); then four bytes: team | seed << 3,
+// gait (how much it walks, 0 to 255), fall pose, drown pose.
+//
+// What is smoothed here, on the drawing side only: the simulation moves a worker in whole
+// steps and sometimes jumps (a step starts a tenth of a tile in, a worker whose floor vanished
+// snaps to its tile, a turn flips its direction at once). The drawn place follows the true one
+// at a capped speed a little above the walking pace, so jumps become short glides; the facing
+// turns over a few frames; the poses fade in and out.
+
+import { W_NONE, W_WALK, W_FALL, W_DROWN, DIR_DX, DIR_DY, DROWN_TICKS, LEVELS, WATER } from '../sim/constants.js';
+import { workerPosition } from '../sim/workers.js';
+import { createProgram, createBuffer, uniformLocations, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms } from './gl.js';
+import { FIGURE, figureTeamColours } from './models.js';
+import { buildFigureMesh, FIGURE_VERTEX_BYTES } from './figure-mesh.js';
+import { standHeight, floorBelow } from './standing.js';
+
+export const RECORD_BYTES = 36;
+const RECORD_FLOATS = RECORD_BYTES / 4;
+
+const MESH = buildFigureMesh(FIGURE);
+export const FIGURE_TRIANGLES = MESH.triangles;
+const HEIGHT = MESH.max[2];
+
+// Figure to pin: a figure drawn PIN_FULL CSS pixels tall or more is all figure; one PIN_ONLY
+// pixels tall or less is all pin; in between the pin grows in over the figure while the figure
+// shrinks away under it, so there is no pop. CSS pixels, so a phone (whose CSS pixel is
+// physically bigger) switches at about the same size to the eye as a desktop screen.
+const PIN_FULL = 13, PIN_ONLY = 7;
+const PIN_W = 9, PIN_H = 13;           // pin size in CSS pixels
+
+const MAX_SPEED = 2.7;     // tiles a second the drawn place may move toward the true one
+const SNAP = 1.6;          // farther than this (a new worker, a teleport): jump at once
+const Z_SPEED = 5;         // levels a second the drawn height may change while walking
+const TURN_RATE = 16;      // per second: how quickly the facing catches up
+const GAIT_RATE = 9;       // per second: walking pose in and out
+const POSE_RATE = 10;      // per second: falling and drowning poses in and out
+const STRIDE = 2 * Math.PI * 1.05; // walk phase per tile walked: about one full stride a tile
+
+const TWO_PI = 2 * Math.PI;
+// The figure faces +y in its own space; turn t sends +y to (-sin t, cos t).
+const TURN_OF_DIR = Float64Array.from(DIR_DX, (dx, d) => Math.atan2(-dx, DIR_DY[d]));
+
+const s = FIGURE.scale, J = FIGURE.joints, B = FIGURE.bands, C = FIGURE.colours;
+const v3 = (a) => `vec3(${(a[0] * s).toFixed(4)}, ${(a[1] * s).toFixed(4)}, ${(a[2] * s).toFixed(4)})`;
+const rgb = (c) => `vec3(${(c[0] / 255).toFixed(4)}, ${(c[1] / 255).toFixed(4)}, ${(c[2] / 255).toFixed(4)})`;
+const f = (x) => x.toFixed(4);
+
+// The instance attributes and the size test shared by the three programs.
+const INSTANCE_GLSL = `
+layout(location = 4) in vec4 iPlace;  // x y z turn
+layout(location = 5) in vec4 iMore;   // phase, shadow height, shadow slope x, y
+layout(location = 6) in vec4 iFlags;  // team and seed, gait, fall, drown
+uniform mat4 uViewProj;
+uniform float uPxPerUnit;             // CSS pixels per world unit at distance 1
+// 1 when the figure is big enough on screen to draw, 0 when only its pin should show.
+float figureShare(out vec4 clipMid) {
+  clipMid = uViewProj * vec4(iPlace.xyz + vec3(0.0, 0.0, ${f(HEIGHT / 2)}), 1.0);
+  float px = ${f(HEIGHT)} * uPxPerUnit / max(clipMid.w, 0.001);
+  return clamp((px - ${f(PIN_ONLY)}) / ${f(PIN_FULL - PIN_ONLY)}, 0.0, 1.0);
+}
+`;
+
+const FIGURE_VS = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aColour;
+layout(location = 2) in float aKind;
+${INSTANCE_GLSL}
+uniform float uTime;
+uniform vec3 uTunic[8];
+uniform vec3 uHood[8];
+out vec3 vWorld;
+out vec3 vLocal;
+flat out vec3 vColour;
+flat out float vBand;
+flat out float vDetail;
+
+// Swing about the side axis through o: a positive angle moves what hangs below o forward.
+vec3 swing(vec3 p, vec3 o, float a) {
+  vec3 d = p - o; float c = cos(a), s = sin(a);
+  return o + vec3(d.x, d.y * c - d.z * s, d.y * s + d.z * c);
+}
+// Tip about the forward axis through o: a positive angle moves what hangs below o toward +x.
+vec3 tip(vec3 p, vec3 o, float a) {
+  vec3 d = p - o; float c = cos(a), s = sin(a);
+  return o + vec3(d.x * c - d.z * s, d.y, d.x * s + d.z * c);
+}
+
+void main() {
+  int kind = int(aKind + 0.5);
+  int part = kind & 7, role = (kind >> 3) & 3, band = kind >> 5;
+  int tf = int(iFlags.x * 255.0 + 0.5);
+  int team = tf & 7;
+  vColour = role == 1 ? uTunic[team] : role == 2 ? uHood[team] : aColour.rgb;
+  vBand = float(band);
+  vLocal = aPos;
+  vec4 clipMid;
+  float k = figureShare(clipMid);
+  vDetail = ${f(HEIGHT)} * uPxPerUnit / max(clipMid.w, 0.001);
+  if (k <= 0.0) { vWorld = vec3(0.0); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+
+  float seed = float(tf >> 3) / 31.0;
+  float gait = iFlags.y, fall = iFlags.z, drown = iFlags.w;
+  float t = uTime + seed * 9.0;
+
+  // Walking: legs and arms swing opposite; the body dips as the legs spread, so the feet stay
+  // on the ground, and leans forward a little.
+  float sw = sin(iMore.x);
+  float legL = 0.46 * sw * gait, legR = -legL;
+  float armL = -0.42 * sw * gait, armR = -armL;
+  float spread = 0.07, lean = 0.08 * gait, roll = 0.0, nod = 0.0;
+  float dz = -${f(0.6 * s)} * (1.0 - cos(legL));
+
+  // Falling: arms thrown up and flailing, legs kicking, leaning back.
+  float fl = sin(t * 15.0), fl2 = sin(t * 13.0 + 1.7);
+  legL = mix(legL, 0.55 + 0.35 * fl2, fall);
+  legR = mix(legR, -0.35 - 0.35 * fl2, fall);
+  armL = mix(armL, 2.75 + 0.22 * fl, fall);
+  armR = mix(armR, 2.75 - 0.22 * fl, fall);
+  spread = mix(spread, 0.5, fall);
+  lean = mix(lean, -0.18, fall);
+  roll = mix(roll, 0.14 * sin(t * 5.0), fall);
+  dz = mix(dz, 0.0, fall);
+
+  // Drowning: low in the water, bobbing, arms waving over the head in turn, head tipped back.
+  float wv = sin(t * 9.0);
+  legL = mix(legL, 0.35 * sin(t * 7.0), drown);
+  legR = mix(legR, -0.35 * sin(t * 7.0), drown);
+  armL = mix(armL, 2.55 + 0.5 * wv, drown);
+  armR = mix(armR, 2.55 - 0.5 * wv, drown);
+  spread = mix(spread, 0.42 + 0.12 * sin(t * 4.5), drown);
+  lean = mix(lean, -0.12, drown);
+  roll = mix(roll, 0.1 * sin(t * 3.1), drown);
+  nod = mix(nod, 0.35, drown); // a positive swing tips what is above the neck back
+  dz = mix(dz, 0.07 * sin(t * 4.5), drown);
+
+  vec3 p = aPos;
+  if (part == 2) p = swing(p, ${v3(J.legL)}, legL);
+  else if (part == 3) p = swing(p, ${v3(J.legR)}, legR);
+  else if (part == 4) p = swing(tip(p, ${v3(J.armL)}, spread), ${v3(J.armL)}, armL);
+  else if (part == 5) p = swing(tip(p, ${v3(J.armR)}, -spread), ${v3(J.armR)}, armR);
+  else if (part == 1) p = swing(p, ${v3(J.neck)}, nod);
+  // The upper body (everything but the legs) leans about the hips; a negative swing moves
+  // what is above the joint forward.
+  if (part != 2 && part != 3) p = swing(p, ${v3(J.hip)}, -lean);
+  p = tip(p, ${v3(J.hip)}, roll);
+  p.z += dz;
+  p *= k; // shrinks away under the pin when far off
+
+  float c = cos(iPlace.w), s = sin(iPlace.w);
+  vec3 world = iPlace.xyz + vec3(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
+  vWorld = world;
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+
+const FIGURE_FS = `#version 300 es
+precision highp float;
+in vec3 vWorld;
+in vec3 vLocal;
+flat in vec3 vColour;
+flat in float vBand;
+flat in float vDetail;
+out vec4 outColour;
+${LIGHT_GLSL}
+void main() {
+  vec3 col = vColour;
+  int band = int(vBand + 0.5);
+  if (band == 1) { if (vLocal.z < ${f(B.boot * s)}) col = ${rgb(C.boot)}; }
+  else if (band == 2) { if (vLocal.z < ${f(B.hand * s)}) col = ${rgb(C.skin)}; }
+  else if (band == 3 && vDetail > 40.0) {
+    // Two eyes painted on the face, only when the figure is big enough for them to show.
+    float ex = abs(abs(vLocal.x) - ${f(B.eyeX * s)});
+    if (ex < ${f(B.eyeHalf * s)} && vLocal.z > ${f(B.eyeLow * s)} && vLocal.z < ${f(B.eyeHigh * s)}) col = ${rgb(C.eye)};
+  }
+  vec3 n = flatNormal(vWorld);
+  // A touch brighter than the world, so the small figures read against the ground.
+  vec3 c = lit(col, n) * 1.06 + 0.015;
+  outColour = vec4(hazed(c, vWorld), 1.0);
+}`;
+
+const SHADOW_VS = `#version 300 es
+layout(location = 0) in vec2 aCorner;
+${INSTANCE_GLSL}
+uniform vec2 uShadowShift;
+out vec2 vUv;
+out float vAlpha;
+out vec3 vWorld;
+void main() {
+  vec4 clipMid;
+  float k = figureShare(clipMid);
+  // Fainter and wider the higher the worker is above it; none in the water.
+  float h = max(iPlace.z - iMore.y, 0.0);
+  float a = 0.42 / (1.0 + 0.3 * h) * k * (1.0 - iFlags.w);
+  vUv = aCorner;
+  vAlpha = a;
+  if (a < 0.01 || iMore.y < -100.0) { vWorld = vec3(0.0); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  // Wider than the figure, so it shows around the feet even from above, and pushed a little
+  // away from the sun.
+  vec2 off = aCorner * (0.5 + 0.05 * min(h, 6.0)) + uShadowShift;
+  vec3 world = vec3(iPlace.xy + off, iMore.y + iMore.z * off.x + iMore.w * off.y + 0.06);
+  vWorld = world;
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+
+const SHADOW_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in float vAlpha;
+in vec3 vWorld;
+uniform vec3 uEye;
+uniform vec2 uFog;
+out vec4 outColour;
+void main() {
+  float d = dot(vUv, vUv);
+  if (d >= 1.0) discard;
+  float soft = 1.0 - smoothstep(0.3, 1.0, d); // a dark core with a soft rim
+  float fog = smoothstep(uFog.x, uFog.y, length(uEye - vWorld));
+  outColour = vec4(0.08, 0.1, 0.06, vAlpha * soft * (1.0 - fog));
+}`;
+
+const PIN_VS = `#version 300 es
+layout(location = 0) in vec2 aCorner;
+${INSTANCE_GLSL}
+uniform vec2 uPinNdc;   // the pin's width and height in clip units
+uniform vec3 uTunic[8];
+uniform vec3 uEye;
+uniform vec2 uFog;
+uniform vec3 uHaze;
+out vec2 vPx;          // position inside the pin in CSS pixels, 0 at its point
+flat out vec3 vColour;
+out float vAlpha;
+void main() {
+  vec4 clipMid;
+  float k = figureShare(clipMid);
+  int team = int(iFlags.x * 255.0 + 0.5) & 7;
+  vColour = uTunic[team];
+  // Lost in the haze, a pin pales toward the haze colour like everything else, but stays solid.
+  float fog = smoothstep(uFog.x, uFog.y, length(uEye - iPlace.xyz));
+  vColour = mix(vColour, uHaze, fog * 0.6);
+  // As the figure shrinks away, the pin grows in over it and turns solid quickly: a half-
+  // transparent pin over grass would read as a different colour.
+  float pin = 1.0 - k;
+  vAlpha = clamp(pin * 3.0, 0.0, 1.0);
+  float grow = 0.5 + 0.5 * pin;
+  vPx = vec2(aCorner.x * ${f(PIN_W)}, aCorner.y * ${f(PIN_H)});
+  vec4 feet = uViewProj * vec4(iPlace.xyz, 1.0);
+  if (pin <= 0.0 || feet.w <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  // The point sits on the feet; the depth is that of the middle of the figure, so the ground
+  // it stands on does not cut the pin.
+  vec2 ndc = feet.xy / feet.w + aCorner * uPinNdc * grow;
+  gl_Position = vec4(ndc, clipMid.z / clipMid.w, 1.0);
+}`;
+
+const PIN_FS = `#version 300 es
+precision highp float;
+in vec2 vPx;
+flat in vec3 vColour;
+in float vAlpha;
+out vec4 outColour;
+void main() {
+  // A drop shape: a round head, narrowing to a point at the bottom.
+  float r = ${f(PIN_W / 2)};
+  vec2 c = vec2(0.0, ${f(PIN_H)} - r);
+  float dHead = length(vPx - c) - r;
+  float dTail = vPx.y < c.y ? abs(vPx.x) - r * 0.92 * vPx.y / c.y : 1e3;
+  float d = min(dHead, dTail);
+  float aa = max(fwidth(d), 0.5);
+  float inside = 1.0 - smoothstep(-aa, aa, d);
+  if (inside <= 0.0) discard;
+  // A dark rim for contrast on any ground, a light spot for shape.
+  // (Thin and not too dark: in a dense file of workers the pins overlap, and the rims pile up.)
+  vec3 col = mix(vColour * 1.12 + 0.06, vColour * 0.55, smoothstep(-1.6, -0.9, d));
+  float spot = length(vPx - c - vec2(-r * 0.32, r * 0.3));
+  col = mix(col, vec3(1.0), (1.0 - smoothstep(0.6, 1.6, spot)) * 0.55);
+  outColour = vec4(col, inside * vAlpha);
+}`;
+
+const QUAD = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
+const PIN_QUAD = new Float32Array([-0.5, 0, 0.5, 0, 0.5, 1, -0.5, 1]);
+const QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
+
+export function createFigureLayer(gl, world, look) {
+  const figProg = createProgram(gl, FIGURE_VS, FIGURE_FS);
+  const fu = uniformLocations(gl, figProg, ['uViewProj', 'uPxPerUnit', 'uTime', 'uTunic', 'uHood', ...LIGHT_UNIFORMS]);
+  const shadowProg = createProgram(gl, SHADOW_VS, SHADOW_FS);
+  const su = uniformLocations(gl, shadowProg, ['uViewProj', 'uPxPerUnit', 'uEye', 'uFog', 'uShadowShift']);
+  // The blob sits a little down-sun of the feet: the sun's direction laid flat on the ground.
+  const sun = look.sunDirection, sunFlat = 0.12 / Math.max(0.2, Math.hypot(sun[0], sun[1]));
+  gl.useProgram(shadowProg);
+  gl.uniform2f(su.uShadowShift, -sun[0] * sunFlat, -sun[1] * sunFlat);
+  const pinProg = createProgram(gl, PIN_VS, PIN_FS);
+  const pu = uniformLocations(gl, pinProg, ['uViewProj', 'uPxPerUnit', 'uPinNdc', 'uTunic', 'uEye', 'uFog', 'uHaze']);
+
+  // Team colours as flat arrays for the uniforms.
+  const tunic = new Float32Array(24), hood = new Float32Array(24), pinColours = new Float32Array(24);
+  for (let t = 0; t < 8; t++) {
+    const tc = figureTeamColours(t);
+    for (let k = 0; k < 3; k++) {
+      tunic[t * 3 + k] = tc.tunic[k] / 255;
+      hood[t * 3 + k] = tc.hood[k] / 255;
+      pinColours[t * 3 + k] = tc.pin[k] / 255;
+    }
+  }
+  gl.useProgram(figProg);
+  gl.uniform3fv(fu.uTunic, tunic);
+  gl.uniform3fv(fu.uHood, hood);
+  gl.useProgram(pinProg);
+  gl.uniform3fv(pu.uTunic, pinColours);
+  gl.uniform3f(pu.uHaze, look.haze[0] / 255, look.haze[1] / 255, look.haze[2] / 255);
+  gl.useProgram(null);
+
+  const meshVbo = createBuffer(gl, gl.ARRAY_BUFFER, new Uint8Array(MESH.vertices));
+  const meshIbo = createBuffer(gl, gl.ELEMENT_ARRAY_BUFFER, MESH.indices);
+  const quadVbo = createBuffer(gl, gl.ARRAY_BUFFER, QUAD);
+  const pinVbo = createBuffer(gl, gl.ARRAY_BUFFER, PIN_QUAD);
+  const quadIbo = createBuffer(gl, gl.ELEMENT_ARRAY_BUFFER, QUAD_INDICES);
+  const instances = gl.createBuffer();
+  let gpuBytes = 0;
+
+  /** Points the bound vertex array's instance attributes at the records from record `first`. */
+  function instanceAttrs(first = 0) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+    const base = first * RECORD_BYTES;
+    const attr = (loc, size, type, norm, offset) => {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, type, norm, RECORD_BYTES, base + offset);
+      gl.vertexAttribDivisor(loc, 1);
+    };
+    attr(4, 4, gl.FLOAT, false, 0);
+    attr(5, 4, gl.FLOAT, false, 16);
+    attr(6, 4, gl.UNSIGNED_BYTE, true, 32);
+  }
+
+  const figVao = gl.createVertexArray();
+  gl.bindVertexArray(figVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, meshVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, FIGURE_VERTEX_BYTES, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, FIGURE_VERTEX_BYTES, 12);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 1, gl.UNSIGNED_BYTE, false, FIGURE_VERTEX_BYTES, 15);
+  instanceAttrs();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshIbo);
+
+  const quadVao = (vbo) => {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    instanceAttrs();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIbo);
+    return vao;
+  };
+  const shadowVao = quadVao(quadVbo);
+  const pinVao = quadVao(pinVbo);
+  gl.bindVertexArray(null);
+
+  // Records for the graphics card. They are written in slot order with a size class each (0: a
+  // figure only, 1: figure and pin blending, 2: a pin only), then sorted into that order in a
+  // second buffer, so the figure and shadow draws cover only the first two classes and the pin
+  // draw only the last two.
+  const RECORD_WORDS = RECORD_BYTES / 4;
+  let capacity = 0, rf32 = null, ru8 = null, ru32 = null, sorted32 = null, sorted8 = null, sizeClass = null;
+  function growRecords(n) {
+    capacity = Math.max(256, n, capacity * 2);
+    const buf = new ArrayBuffer(capacity * RECORD_BYTES), out = new ArrayBuffer(capacity * RECORD_BYTES);
+    rf32 = new Float32Array(buf); ru8 = new Uint8Array(buf); ru32 = new Uint32Array(buf);
+    sorted32 = new Uint32Array(out); sorted8 = new Uint8Array(out);
+    sizeClass = new Uint8Array(capacity);
+  }
+  growRecords(256);
+  let figureCount = 0, pinFirst = 0, pinCount = 0, pinBound = 0;
+
+  // Draw each program once now, invisibly (a size of zero on screen). Browsers that translate
+  // WebGL to Direct3D finish compiling a shader only when it is first used, which costs a
+  // dropped frame; without this, that frame comes the first time a worker walks far enough off
+  // to become a pin.
+  gl.bindVertexArray(null);
+  gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+  gpuBytes = capacity * RECORD_BYTES;
+  gl.bufferData(gl.ARRAY_BUFFER, gpuBytes, gl.DYNAMIC_DRAW);
+  for (const [prog, u, vao, indexCount] of [[figProg, fu, figVao, MESH.indices.length], [shadowProg, su, shadowVao, 6], [pinProg, pu, pinVao, 6]]) {
+    gl.useProgram(prog);
+    gl.uniform1f(u.uPxPerUnit, 0);
+    if (u.uPinNdc) gl.uniform2f(u.uPinNdc, 0, 0);
+    gl.bindVertexArray(vao);
+    gl.drawElementsInstanced(gl.TRIANGLES, indexCount, gl.UNSIGNED_SHORT, 0, 1);
+  }
+  gl.bindVertexArray(null);
+  gl.useProgram(null);
+
+  // The smoothed drawing state of every worker slot.
+  let slots = 0;
+  let dx, dy, dz, turn, phase, gait, fall, drown, seen;
+  function growSlots(n) {
+    const grow = (Old, T) => { const a = new T(n); if (Old) a.set(Old); return a; };
+    dx = grow(dx, Float32Array); dy = grow(dy, Float32Array); dz = grow(dz, Float32Array);
+    turn = grow(turn, Float32Array); phase = grow(phase, Float32Array);
+    gait = grow(gait, Float32Array); fall = grow(fall, Float32Array); drown = grow(drown, Float32Array);
+    seen = grow(seen, Uint8Array);
+    slots = n;
+  }
+
+  const P = new Float64Array(3), G = new Float64Array(3);
+  let pxPerUnit = 1;
+  const stats = { drawn: 0, ms: 0 };
+
+  /** Forget a slot's drawing state: a new worker took it (it then appears where it is). */
+  function resetSlot(i) { if (i < slots) seen[i] = 0; }
+
+  /**
+   * Builds this frame's records. alpha: how far between this tick and the next (0 to 1); dt:
+   * seconds since the last frame; cssHeight: the canvas height in CSS pixels.
+   */
+  function update(cam, alpha, dt, cssHeight) {
+    const t0 = performance.now();
+    const ws = world.workers;
+    if (ws.capacity > slots) growSlots(ws.capacity);
+    if (ws.alive > capacity) growRecords(ws.alive);
+    if (dt > 0.25) dt = 0.25; else if (!(dt >= 0)) dt = 0;
+    const maxStep = MAX_SPEED * dt, zStep = Z_SPEED * dt;
+    const turnK = 1 - Math.exp(-TURN_RATE * dt), gaitK = 1 - Math.exp(-GAIT_RATE * dt);
+    const poseK = 1 - Math.exp(-POSE_RATE * dt);
+    const planes = cam.planes, e = cam.eye, fw = cam.forward;
+    const fogEnd = cam.fogEnd;
+    pxPerUnit = cam.proj[5] * cssHeight / 2;
+    // Distances at which a figure is PIN_FULL and PIN_ONLY pixels tall.
+    const nearFull = 0.95 * HEIGHT * pxPerUnit / PIN_FULL, farOnly = 1.05 * HEIGHT * pxPerUnit / PIN_ONLY;
+    const state = ws.state, cells = world.cells, W = world.width;
+    let n = 0;
+
+    for (let i = 0, end = ws.count; i < end; i++) {
+      const st = state[i];
+      if (st === W_NONE) { seen[i] = 0; continue; }
+      workerPosition(world, i, alpha, P);
+      const target = TURN_OF_DIR[ws.dir[i]];
+      let x = dx[i], y = dy[i];
+      const ox = P[0] - x, oy = P[1] - y, d2 = ox * ox + oy * oy;
+      let snapZ = false;
+      if (seen[i] === 0 || d2 > SNAP * SNAP) {
+        x = P[0]; y = P[1];
+        turn[i] = target; phase[i] = 0; gait[i] = 0;
+        fall[i] = st === W_FALL ? 1 : 0; drown[i] = st === W_DROWN ? 1 : 0;
+        seen[i] = 1; snapZ = true;
+      } else {
+        // Follow the true place at a capped speed: jumps become short glides.
+        let moved;
+        if (d2 > maxStep * maxStep) { const d = Math.sqrt(d2); x += ox * maxStep / d; y += oy * maxStep / d; moved = maxStep; }
+        else { x = P[0]; y = P[1]; moved = Math.sqrt(d2); }
+        let ph = phase[i] + moved * STRIDE;
+        if (ph > TWO_PI) ph -= TWO_PI;
+        phase[i] = ph;
+        // Turn the short way; a full about-turn goes left or right by the slot number.
+        let dt_ = target - turn[i];
+        dt_ -= TWO_PI * Math.round(dt_ / TWO_PI);
+        if (dt_ > Math.PI - 0.05 || dt_ < 0.05 - Math.PI) dt_ = (i & 1 ? 1 : -1) * Math.abs(dt_);
+        let tn = turn[i] + dt_ * turnK;
+        if (tn > Math.PI) tn -= TWO_PI; else if (tn < -Math.PI) tn += TWO_PI;
+        turn[i] = tn;
+        const walking = st === W_WALK && ws.moveTicks[i] > 0 ? 1 : 0;
+        gait[i] += (walking - gait[i]) * gaitK;
+        fall[i] += ((st === W_FALL ? 1 : 0) - fall[i]) * poseK;
+        drown[i] += ((st === W_DROWN ? 1 : 0) - drown[i]) * poseK;
+      }
+      dx[i] = x; dy[i] = y;
+
+      // In view? A sphere around the figure against the six planes, and not past the haze. The
+      // simulation's height is close enough for this (the drawn one is within a level of it),
+      // so the ground under workers out of view is never looked up.
+      const mz = P[2] + 0.85;
+      let visible = true;
+      for (let k = 0; k < 24; k += 4) {
+        if (planes[k] * x + planes[k + 1] * y + planes[k + 2] * mz + planes[k + 3] < -2.2) { visible = false; break; }
+      }
+      const depth = fw[0] * (x - e[0]) + fw[1] * (y - e[1]) + fw[2] * (mz - e[2]);
+      if (!visible || depth > fogEnd) {
+        dz[i] = NaN; // not known: taken as it is when the worker comes into view
+        continue;
+      }
+      // Its size class, with a little margin: the shader measures from the drawn height.
+      sizeClass[n] = depth < nearFull ? 0 : depth > farOnly ? 2 : 1;
+
+      // Height of the soles, and the ground for the shadow.
+      const cur = dz[i];
+      if (cur !== cur) snapZ = true;
+      let z, shadowZ, slopeX = 0, slopeY = 0;
+      if (st === W_FALL) {
+        floorBelow(world, x, y, P[2], G);
+        shadowZ = G[0]; slopeX = G[1]; slopeY = G[2];
+        z = P[2] < shadowZ ? shadowZ : P[2];
+      } else if (st === W_DROWN) {
+        // Low in the water: shoulders at the surface at first, sinking as the time runs out.
+        const tx = ws.x[i], ty = ws.y[i], b = (ty * W + tx) * LEVELS;
+        let wz = ws.z[i];
+        while (wz < LEVELS && cells[b + wz] === WATER) wz++;
+        const left = ws.timer[i] / DROWN_TICKS;
+        const zt = wz - 0.12 - 0.92 - 0.6 * (1 - left);
+        z = snapZ ? zt : cur + (zt - cur) * poseK;
+        shadowZ = -1000;
+      } else {
+        const zt = standHeight(world, x, y, P[2], G);
+        shadowZ = zt; slopeX = G[1]; slopeY = G[2];
+        const dzz = zt - cur;
+        if (snapZ || dzz > 1.5 || dzz < -1.5) z = zt;
+        else z = dzz > zStep ? cur + zStep : dzz < -zStep ? cur - zStep : zt;
+      }
+      dz[i] = z;
+
+      const o = n * RECORD_FLOATS, ob = n * RECORD_BYTES + 32;
+      rf32[o] = x; rf32[o + 1] = y; rf32[o + 2] = z; rf32[o + 3] = turn[i];
+      rf32[o + 4] = phase[i]; rf32[o + 5] = shadowZ; rf32[o + 6] = slopeX; rf32[o + 7] = slopeY;
+      ru8[ob] = (ws.owner[i] & 7) | (((i * 13) & 31) << 3);
+      ru8[ob + 1] = gait[i] * 255;
+      ru8[ob + 2] = fall[i] * 255;
+      ru8[ob + 3] = drown[i] * 255;
+      n++;
+    }
+    // Sort by size class (figures, blending, pins): a counting sort, copying whole records.
+    let c0 = 0, c1 = 0;
+    for (let r = 0; r < n; r++) { const c = sizeClass[r]; if (c === 0) c0++; else if (c === 1) c1++; }
+    let w0 = 0, w1 = c0, w2 = c0 + c1;
+    for (let r = 0; r < n; r++) {
+      const c = sizeClass[r];
+      const to = (c === 0 ? w0++ : c === 1 ? w1++ : w2++) * RECORD_WORDS, from = r * RECORD_WORDS;
+      for (let k = 0; k < RECORD_WORDS; k++) sorted32[to + k] = ru32[from + k];
+    }
+    figureCount = c0 + c1;
+    pinFirst = c0;
+    pinCount = n - c0;
+
+    if (n > 0) {
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+      const bytes = n * RECORD_BYTES;
+      if (bytes > gpuBytes) {
+        gpuBytes = capacity * RECORD_BYTES;
+        gl.bufferData(gl.ARRAY_BUFFER, gpuBytes, gl.DYNAMIC_DRAW);
+      }
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, sorted8, 0, bytes);
+    }
+    stats.drawn = n;
+    stats.ms = performance.now() - t0;
+  }
+
+  /** The figures themselves: opaque, with the ground's depth. */
+  function drawFigures(cam, time, rstats) {
+    if (figureCount === 0) return;
+    gl.useProgram(figProg);
+    gl.uniformMatrix4fv(fu.uViewProj, false, cam.viewProj);
+    gl.uniform1f(fu.uPxPerUnit, pxPerUnit);
+    gl.uniform1f(fu.uTime, time);
+    setLightUniforms(gl, fu, cam, look);
+    gl.bindVertexArray(figVao);
+    gl.drawElementsInstanced(gl.TRIANGLES, MESH.indices.length, gl.UNSIGNED_SHORT, 0, figureCount);
+    gl.bindVertexArray(null);
+    rstats.drawCalls++;
+    rstats.triangles += figureCount * MESH.triangles;
+  }
+
+  /** The blob shadows: blended, after everything opaque, without writing depth. */
+  function drawShadows(cam, rstats) {
+    if (figureCount === 0) return;
+    gl.useProgram(shadowProg);
+    gl.uniformMatrix4fv(su.uViewProj, false, cam.viewProj);
+    gl.uniform1f(su.uPxPerUnit, pxPerUnit);
+    gl.uniform3f(su.uEye, cam.eye[0], cam.eye[1], cam.eye[2]);
+    gl.uniform2f(su.uFog, cam.fogStart, cam.fogEnd);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(-1, -4);
+    gl.bindVertexArray(shadowVao);
+    gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, figureCount);
+    gl.bindVertexArray(null);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    rstats.drawCalls++;
+    rstats.triangles += figureCount * 2;
+  }
+
+  /** The pins of far-away workers: blended, on top of the water. */
+  function drawPins(cam, cssWidth, cssHeight, rstats) {
+    if (pinCount === 0) return;
+    gl.useProgram(pinProg);
+    gl.uniformMatrix4fv(pu.uViewProj, false, cam.viewProj);
+    gl.uniform1f(pu.uPxPerUnit, pxPerUnit);
+    gl.uniform2f(pu.uPinNdc, (2 * PIN_W) / cssWidth, (2 * PIN_H) / cssHeight);
+    gl.uniform3f(pu.uEye, cam.eye[0], cam.eye[1], cam.eye[2]);
+    gl.uniform2f(pu.uFog, cam.fogStart, cam.fogEnd);
+    gl.bindVertexArray(pinVao);
+    // WebGL 2 has no "first instance": the pins' attributes start at their first record instead.
+    if (pinBound !== pinFirst) { instanceAttrs(pinFirst); pinBound = pinFirst; }
+    gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, pinCount);
+    gl.bindVertexArray(null);
+    rstats.drawCalls++;
+    rstats.triangles += pinCount * 2;
+  }
+
+  return { update, drawFigures, drawShadows, drawPins, resetSlot, stats };
+}
+

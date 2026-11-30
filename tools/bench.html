@@ -47,6 +47,7 @@
       .row span { font-size: 12px; }
       .row b { font-size: 17px; }
       .row small { display: none; }
+      .results > .row { display: none; } /* the graphics row: the result line names it too */
       .line { margin: 6px 0; padding: 5px 8px; font-size: 10px; }
       .buttons button { padding: 5px 10px; }
     }
@@ -57,14 +58,17 @@
   <div id="hud">
     <section class="panel intro">
       <h1>Towers and Tunnels: drawing benchmark</h1>
-      <p>This page measures how fast this device draws the game's world. It builds the map, then
-        for 20 seconds flies over the whole map while turning, and blasts a crater once a second.
-        Please keep the page in front and do not touch the screen until the result appears.</p>
+      <p>This page measures how fast this device draws the game's world. It builds the map, lets
+        a crowd of workers out of the castles, then for 20 seconds flies over the whole map while
+        turning, and blasts a crater once a second. Please keep the page in front and do not
+        touch the screen until the result appears.</p>
       <p>Browsers show at most as many frames as the screen refreshes, usually 60 a second.
         So a result of 60 means "at least 60": the device may have room to spare.</p>
       <div class="buttons">
         <button type="button" data-size="160">Run the 160 map</button>
         <button type="button" data-size="512">Run the 512 map</button>
+        <button type="button" data-workers="200">200 workers</button>
+        <button type="button" data-workers="800">800 workers</button>
       </div>
     </section>
     <div class="panel status" id="status">Loading…</div>

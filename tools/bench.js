@@ -1,15 +1,19 @@
 // The drawing benchmark (tools/bench.html). Builds the map, then for 20 seconds flies the camera
 // along a fixed route across the whole map while turning, and blasts a crater at a fixed list
-// of places once a second. Every frame's time is recorded; the results are shown in large type
-// and left in window.__bench for automated runs.
-// URL options: size (160 or 512), seed (1), seconds (20), fixed=1 (keep the resolution at full
-// instead of letting it adapt).
+// of places once a second, while a crowd of workers walks out of the castle gates (the same feed
+// as the game page). Before the clock starts, the simulation is run ahead until the crowd is
+// complete. Every frame's time is recorded, and so is the simulation's time per tick; the
+// results are shown in large type and left in window.__bench for automated runs.
+// URL options: size (160 or 512), seed (1), seconds (20), workers (200; 0 for none), fixed=1
+// (keep the resolution at full instead of letting it adapt).
 
 import { generateMap } from '../src/sim/mapgen.js';
 import { blast } from '../src/sim/blast.js';
 import { createRenderer } from '../src/render/renderer.js';
 import { createCamera, placeCamera, updateCamera } from '../src/render/camera.js';
 import { versionText } from '../src/version.js';
+import { createTicker } from '../src/ticker.js';
+import { createCrowd } from '../src/crowd.js';
 
 const DEG = Math.PI / 180;
 const params = new URLSearchParams(location.search);
@@ -17,18 +21,27 @@ const size = (Number(params.get('size')) || 160) >= 400 ? 512 : 160;
 const seed = Number(params.get('seed')) || 1;
 const seconds = Math.max(5, Math.min(120, Number(params.get('seconds')) || 20));
 const fixed = params.get('fixed') === '1';
+const workerParam = params.get('workers');
+const workerCount = Math.max(0, Math.min(5000, workerParam === null ? 200 : Math.round(Number(workerParam)) || 0));
+const FILL_TICKS_PER_FRAME = 200; // how fast the crowd is run ahead before the clock starts
+const FILL_TICKS_MAX = 4000;
 
 const $ = (id) => document.getElementById(id);
 const status = $('status'), results = $('results');
 const canvas = $('view');
 
-for (const b of document.querySelectorAll('[data-size]')) {
-  b.addEventListener('click', () => {
-    const q = new URLSearchParams(location.search);
-    q.set('size', b.dataset.size);
-    location.search = q.toString();
-  });
+/** Buttons that restart the benchmark with another map size or crowd. */
+function wireButtons(root) {
+  for (const b of root.querySelectorAll('[data-size], [data-workers]')) {
+    b.addEventListener('click', () => {
+      const q = new URLSearchParams(location.search);
+      if (b.dataset.size) q.set('size', b.dataset.size);
+      if (b.dataset.workers) q.set('workers', b.dataset.workers);
+      location.search = q.toString();
+    });
+  }
 }
+wireButtons(document);
 
 window.__bench = { done: false };
 status.textContent = `Building the ${size} by ${size} map…`;
@@ -56,6 +69,9 @@ function start() {
     window.__bench = { done: true, error: err.message };
     return;
   }
+  const crowd = createCrowd(world, { total: workerCount, seed, onSpawn: (i) => renderer.figures.resetSlot(i) });
+  const ticker = createTicker(world, crowd.afterTick);
+  let filled = 0;
   const cam = createCamera(world);
   const p = { x: 0, y: 0, turn: 0 };
   route(0, p);
@@ -73,6 +89,7 @@ function start() {
   const frames = new Float32Array(maxFrames);
   let count = 0, runStart = 0, last = 0, nextBlast = 0, buildStart = performance.now();
   let triSum = 0, callSum = 0, cpuSum = 0, shown = -1, rebuilds0 = 0, rebuildMs0 = 0, buildMs = 0, warm = 0;
+  let aliveSum = 0, aliveMin = Infinity, figureMsSum = 0, figureMsMax = 0, figuresSum = 0;
 
   status.textContent = 'Building the ground meshes…';
 
@@ -81,12 +98,23 @@ function start() {
       // Draw while the first build finishes, then start the clock.
       renderer.draw(cam, now / 1000);
       if (renderer.ready && !buildMs) buildMs = performance.now() - buildStart;
-      // A second of drawing before the clock starts, so start-up work is not measured.
-      if (renderer.ready && ++warm > 60) {
+      // Run the simulation ahead until the crowd is complete (the feed lets workers out at a
+      // limited pace, and some die on the way).
+      if (workerCount > 0 && world.workers.alive < workerCount && filled < FILL_TICKS_MAX) {
+        ticker.runTicks(FILL_TICKS_PER_FRAME);
+        filled += FILL_TICKS_PER_FRAME;
+        status.textContent = `Letting the workers out: ${world.workers.alive} of ${workerCount}…`;
+        requestAnimationFrame(frame);
+        return;
+      }
+      // A second of drawing before the clock starts, so start-up work is not measured (two after
+      // running a crowd ahead, which leaves garbage for the browser to collect).
+      if (renderer.ready && ++warm > (filled ? 120 : 60)) {
         runStart = now;
         last = now;
         rebuilds0 = renderer.stats.rebuilds;
         rebuildMs0 = renderer.stats.rebuildMs;
+        ticker.resetTotals();
         status.textContent = `Running: ${seconds} s. Please do not touch the screen.`;
       }
       requestAnimationFrame(frame);
@@ -105,7 +133,14 @@ function start() {
       const [bx, by] = blasts[nextBlast++];
       if (bx >= 0 && by >= 0 && bx < size && by < size) blast(world, bx, by, world.top[by * size + bx], 4);
     }
-    renderer.draw(cam, now / 1000);
+    const alpha = ticker.frame(dt);
+    renderer.draw(cam, now / 1000, alpha, dt / 1000);
+    const alive = world.workers.alive;
+    aliveSum += alive;
+    if (alive < aliveMin) aliveMin = alive;
+    figureMsSum += renderer.stats.figureMs;
+    if (renderer.stats.figureMs > figureMsMax) figureMsMax = renderer.stats.figureMs;
+    figuresSum += renderer.stats.figures;
     triSum += renderer.stats.triangles;
     callSum += renderer.stats.drawCalls;
     cpuSum += renderer.stats.cpuMs;
@@ -136,10 +171,21 @@ function start() {
       canvas: `${canvas.width}x${canvas.height}`,
       device: s.device,
       mapMs, buildMs,
+      workers: workerCount,
+      workersAlive: Math.round(aliveSum / count),
+      workersMin: aliveMin === Infinity ? 0 : aliveMin,
+      figuresDrawn: Math.round(figuresSum / count),
+      figureMs: figureMsSum / count,
+      figureMaxMs: figureMsMax,
+      simTicks: ticker.stats.totalTicks,
+      simMs: ticker.stats.totalTicks ? ticker.stats.totalMs / ticker.stats.totalTicks : 0,
+      simWorstMs: ticker.stats.totalWorstMs,
     };
     r.line = `Towers and Tunnels bench ${r.version} | map ${size} | ${r.fps.toFixed(1)} fps | typical ${r.typicalMs.toFixed(1)} ms`
       + ` | worst 1% ${r.worst1Ms.toFixed(1)} ms | longest ${r.maxMs.toFixed(1)} ms | ${(r.triangles / 1000).toFixed(0)}k triangles`
       + ` | ${r.drawCalls} draw calls | cpu ${r.cpuMs.toFixed(2)} ms | ${rebuilds} rebuilds at ${r.rebuildAvgMs.toFixed(2)} ms | scale ${Math.round(r.scale * 100)}%`
+      + ` | ${r.workersAlive} workers (${r.figuresDrawn} drawn, figures ${r.figureMs.toFixed(2)} ms)`
+      + ` | sim ${r.simMs.toFixed(3)} ms per tick, worst ${r.simWorstMs.toFixed(2)} ms`
       + ` | ${r.canvas} | ${r.device}`;
     window.__bench = r;
     show(r);
@@ -152,7 +198,7 @@ function show(r) {
   status.textContent = 'Done.';
   const row = (label, value, note = '') => `<div class="row"><span>${label}</span><b>${value}</b>${note ? `<small>${note}</small>` : ''}</div>`;
   results.innerHTML = `
-    <h2>Result: ${r.size} by ${r.size} map</h2>
+    <h2>Result: ${r.size} by ${r.size} map, ${r.workers} workers</h2>
     <div class="grid">
     ${row('Frames per second', r.fps.toFixed(1), 'average over the run')}
     ${row('Typical frame', `${r.typicalMs.toFixed(1)} ms`, 'half the frames were quicker')}
@@ -163,6 +209,9 @@ function show(r) {
     ${row('Drawing work', `${r.cpuMs.toFixed(2)} ms`, 'main-thread time per frame to prepare and send the drawing')}
     ${row('Chunk rebuilds', `${r.rebuilds}`, `${r.rebuildAvgMs.toFixed(2)} ms each`)}
     ${row('Resolution scale', `${Math.round(r.scale * 100)} %`, `canvas ${r.canvas}`)}
+    ${row('Workers alive', `${r.workersAlive}`, `average over the run (fewest ${r.workersMin}); ${r.figuresDrawn} in view on average`)}
+    ${row('Figures', `${r.figureMs.toFixed(2)} ms`, `main-thread time per frame to place the workers' figures and send them (longest ${r.figureMaxMs.toFixed(2)} ms)`)}
+    ${row('Simulation per tick', `${r.simMs.toFixed(3)} ms`, `average over ${r.simTicks} ticks; slowest ${r.simWorstMs.toFixed(2)} ms`)}
     </div>
     ${row('Graphics', `<span class="device">${r.device}</span>`)}
     <p class="line" id="line">${r.line}</p>
@@ -170,17 +219,13 @@ function show(r) {
       <button type="button" id="copy">Copy result</button>
       <button type="button" data-size="160">Run the 160 map</button>
       <button type="button" data-size="512">Run the 512 map</button>
+      <button type="button" data-workers="200">200 workers</button>
+      <button type="button" data-workers="800">800 workers</button>
     </div>`;
   results.hidden = false;
   document.querySelector('.intro').hidden = true;
   status.hidden = true;
-  for (const b of results.querySelectorAll('[data-size]')) {
-    b.addEventListener('click', () => {
-      const q = new URLSearchParams(location.search);
-      q.set('size', b.dataset.size);
-      location.search = q.toString();
-    });
-  }
+  wireButtons(results);
   $('copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(r.line); $('copy').textContent = 'Copied'; } catch { /* select it instead */ }
     getSelection().selectAllChildren($('line'));

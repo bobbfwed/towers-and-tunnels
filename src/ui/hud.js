@@ -4,7 +4,7 @@
 
 const STATS_EVERY_MS = 250; // the panel is rewritten a few times a second, not every frame
 
-export function createHud(root, { cam, renderer, version, debug = false, touch = false }) {
+export function createHud(root, { cam, renderer, ticker = null, world = null, version, debug = false, touch = false }) {
   root.innerHTML = `
     <button class="panel compass" type="button" title="North up" aria-label="Turn the view north-up">
       <svg viewBox="-30 -30 60 60" aria-hidden="true">
@@ -68,6 +68,8 @@ export function createHud(root, { cam, renderer, version, debug = false, touch =
       `draw calls  ${s.drawCalls}`,
       `resolution  ${(s.scale * 100).toFixed(0)} %  ${s.width}×${s.height}`,
       `rebuilds    ${s.rebuilds}  (${s.rebuilds ? (s.rebuildMs / s.rebuilds).toFixed(2) : '0'} ms each)`,
+      ...(world ? [`workers     ${world.workers.alive}  (${s.figures} drawn, ${s.figureMs.toFixed(2)} ms)`] : []),
+      ...(ticker ? [`sim tick    ${ticker.stats.avgMs.toFixed(3)} ms  (worst ${ticker.stats.worstMs.toFixed(2)})`] : []),
     ].join('\n');
   }
 

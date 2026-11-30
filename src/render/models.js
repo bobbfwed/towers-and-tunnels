@@ -120,6 +120,74 @@ export const MODELS = {
   keep: keepParts(),
 };
 
+// The worker: the small hooded peasant of the approved character sheet, about ten flat-shaded
+// boxes. It is drawn by figures.js, not by boxes.js: every worker is a copy of one mesh built
+// from this table, and its limbs are swung on the graphics card, so a box here has eight
+// corners of its own (a tunic flared at the bottom, a hood point slanting back) rather than a
+// place, a size and a turn.
+//
+// Units before `scale`: x to the figure's left, y forward (the way it faces), z up from the
+// soles. `scale` brings the tip of the hood to about 1.7 levels, so it fits two cells of
+// headroom with room to spare.
+//   part:   which joint moves the box: body, head, legL, legR, armL, armR
+//   colour: a key of `colours`, or 'team' (tunic) or 'hood' (the team colour, lighter)
+//   band:   painted bands done by the fragment shader: 'boot' (the lowest part of a leg is a
+//           boot), 'hand' (the lowest part of an arm is a hand), 'face' (eyes painted on)
+//   min/max: the box; `top` [half x, half y] narrows its top face (a flared tunic)
+//   spike:  instead of a box, a four-sided point from `from` to `to`, `width` across its base
+//   faces:  which faces to keep; default all six. Faces nobody can see (inside the body, or
+//           underneath on a figure always seen from above) are left out to save triangles.
+export const FIGURE = {
+  scale: 0.895,
+  colours: {
+    skin: [242, 196, 154],
+    linen: [226, 206, 164],
+    legs: [110, 76, 52],
+    boot: [64, 44, 32],
+    belt: [78, 50, 30],
+    eye: [44, 30, 30],
+  },
+  // Joints, before scale: the legs turn at the hips, the arms at the shoulders, the head at the
+  // neck, the upper body leans about the middle of the hips.
+  joints: {
+    hip: [0, 0, 0.6], legL: [0.145, 0, 0.6], legR: [-0.145, 0, 0.6],
+    armL: [0.34, 0, 1.14], armR: [-0.34, 0, 1.14], neck: [0, 0, 1.2],
+  },
+  bands: { boot: 0.13, hand: 0.72, eyeX: 0.09, eyeHalf: 0.038, eyeLow: 1.42, eyeHigh: 1.51 },
+  boxes: [
+    { part: 'legL', colour: 'legs', band: 'boot', min: [0.03, -0.12, 0], max: [0.26, 0.12, 0.62] },
+    { part: 'legR', colour: 'legs', band: 'boot', min: [-0.26, -0.12, 0], max: [-0.03, 0.12, 0.62] },
+    { part: 'body', colour: 'team', min: [-0.33, -0.23, 0.52], max: [0.33, 0.23, 1.2], top: [0.27, 0.2],
+      faces: 'top front back left right' },                                       // tunic, flared
+    { part: 'body', colour: 'belt', min: [-0.325, -0.226, 0.72], max: [0.325, 0.226, 0.8],
+      faces: 'top front back left right' },
+    { part: 'body', colour: 'hood', min: [-0.33, -0.23, 1.11], max: [0.33, 0.23, 1.24],
+      faces: 'top front back left right' },                                       // hood collar
+    { part: 'armL', colour: 'linen', band: 'hand', min: [0.26, -0.085, 0.62], max: [0.42, 0.085, 1.18] },
+    { part: 'armR', colour: 'linen', band: 'hand', min: [-0.42, -0.085, 0.62], max: [-0.26, 0.085, 1.18] },
+    { part: 'head', colour: 'hood', min: [-0.25, -0.24, 1.2], max: [0.25, 0.24, 1.72],
+      faces: 'top front back left right' },                                       // head in the hood
+    { part: 'head', colour: 'hood', spike: { from: [0, -0.1, 1.6], to: [0, -0.66, 1.9], width: 0.42 } },
+    { part: 'head', colour: 'skin', min: [-0.05, 0.24, 1.34], max: [0.05, 0.31, 1.44],
+      faces: 'top bottom front left right' },                                      // nose
+    { part: 'head', colour: 'skin', band: 'face', min: [-0.19, 0.241, 1.2], max: [0.19, 0.243, 1.6],
+      faces: 'front' },                                                           // face
+  ],
+};
+
+// Team colours for figures, from the team colour of the banners: as on the character sheet, the
+// tunic a deeper shade and the hood a lighter one, so the two read apart. The far-away pin uses
+// the plain team colour.
+export function figureTeamColours(team) {
+  const c = TEAM_COLOURS[team % TEAM_COLOURS.length];
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return {
+    tunic: c.map((v) => clamp(v * 0.9 - 10)),
+    hood: c.map((v) => clamp(v * 1.1 + 22)),
+    pin: c,
+  };
+}
+
 // How each object type is shown. scale: size range; jitter: how far from the tile centre it may
 // stand; turn: 'free' (any angle), 'gate' (faces its castle's gate), or 'none'; vary: how much
 // its colours may vary from copy to copy (0 to 1).
