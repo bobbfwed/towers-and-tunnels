@@ -1,19 +1,22 @@
-// The drawing benchmark (tools/bench.html). Builds the map, then for 20 seconds flies the camera
-// along a fixed route across the whole map while turning, and blasts a crater at a fixed list
-// of places once a second, while a crowd of workers walks out of the castle gates (the same feed
-// as the game page). Before the clock starts, the simulation is run ahead until the crowd is
-// complete. Every frame's time is recorded, and so is the simulation's time per tick; the
+// The drawing benchmark (tools/bench.html). Starts a match as the game page does (src/match.js:
+// workers come out of the gates by the game's rule and follow the starter scrolls; the stand-in
+// bot turns the gate scroll of both players, so every job is in the crowd), then for 20 seconds
+// flies the camera along a fixed route across the whole map while turning, and blasts a crater
+// at a fixed list of places once a second. Before the clock starts, the simulation is run ahead
+// with a faster spawn until the crowd is complete. The markers are drawn for player 0, as on
+// the game page (with nobody selected: the "?" and "!" bubbles, the pills, the see-through pass). Every frame's time is recorded, and so is the simulation's time per tick; the
 // results are shown in large type and left in window.__bench for automated runs.
 // URL options: size (160 or 512), seed (1), seconds (20), workers (200; 0 for none), fixed=1
 // (keep the resolution at full instead of letting it adapt).
 
-import { generateMap } from '../src/sim/mapgen.js';
-import { blast } from '../src/sim/blast.js';
+import { applyCommand } from '../src/sim/commands.js';
+import { createMatch } from '../src/match.js';
+import { createDemoBot } from '../src/bots/demo.js';
 import { createRenderer } from '../src/render/renderer.js';
 import { createCamera, placeCamera, updateCamera } from '../src/render/camera.js';
 import { versionText } from '../src/version.js';
 import { createTicker } from '../src/ticker.js';
-import { createCrowd } from '../src/crowd.js';
+
 
 const DEG = Math.PI / 180;
 const params = new URLSearchParams(location.search);
@@ -59,7 +62,7 @@ function route(f, out) {
 
 function start() {
   const t0 = performance.now();
-  const world = generateMap({ seed, width: size, height: size });
+  const { world } = createMatch({ seed, size, workers: workerCount });
   const mapMs = performance.now() - t0;
   let renderer;
   try {
@@ -69,8 +72,13 @@ function start() {
     window.__bench = { done: true, error: err.message };
     return;
   }
-  const crowd = createCrowd(world, { total: workerCount, seed, onSpawn: (i) => renderer.figures.resetSlot(i) });
-  const ticker = createTicker(world, crowd.afterTick);
+  const issue = (command) => applyCommand(world, command);
+  const bots = world.castles.map((c) => createDemoBot({ world, player: c.owner, issue }));
+  const ticker = createTicker(world, () => { for (const b of bots) b.afterTick(); });
+  const overlay = { player: 0, selected: null, hover: -1 };
+  // While the crowd fills: a worker from every gate every tick.
+  const spawnTicks = world.rules.spawnTicks;
+  world.rules.spawnTicks = 1;
   let filled = 0;
   const cam = createCamera(world);
   const p = { x: 0, y: 0, turn: 0 };
@@ -89,17 +97,16 @@ function start() {
   const frames = new Float32Array(maxFrames);
   let count = 0, runStart = 0, last = 0, nextBlast = 0, buildStart = performance.now();
   let triSum = 0, callSum = 0, cpuSum = 0, shown = -1, rebuilds0 = 0, rebuildMs0 = 0, buildMs = 0, warm = 0;
-  let aliveSum = 0, aliveMin = Infinity, figureMsSum = 0, figureMsMax = 0, figuresSum = 0;
+  let aliveSum = 0, aliveMin = Infinity, figureMsSum = 0, figureMsMax = 0, figuresSum = 0, markerMsSum = 0;
 
   status.textContent = 'Building the ground meshes…';
 
   function frame(now) {
     if (!runStart) {
       // Draw while the first build finishes, then start the clock.
-      renderer.draw(cam, now / 1000);
+      renderer.draw(cam, now / 1000, 0, 1 / 60, overlay);
       if (renderer.ready && !buildMs) buildMs = performance.now() - buildStart;
-      // Run the simulation ahead until the crowd is complete (the feed lets workers out at a
-      // limited pace, and some die on the way).
+      // Run the simulation ahead until the crowd is complete (some die on the way).
       if (workerCount > 0 && world.workers.alive < workerCount && filled < FILL_TICKS_MAX) {
         ticker.runTicks(FILL_TICKS_PER_FRAME);
         filled += FILL_TICKS_PER_FRAME;
@@ -109,6 +116,7 @@ function start() {
       }
       // A second of drawing before the clock starts, so start-up work is not measured (two after
       // running a crowd ahead, which leaves garbage for the browser to collect).
+      world.rules.spawnTicks = spawnTicks; // the normal pace again for the run
       if (renderer.ready && ++warm > (filled ? 120 : 60)) {
         runStart = now;
         last = now;
@@ -131,10 +139,11 @@ function start() {
     updateCamera(cam, dt / 1000);
     while (nextBlast < blasts.length && elapsed >= nextBlast + 1) {
       const [bx, by] = blasts[nextBlast++];
-      if (bx >= 0 && by >= 0 && bx < size && by < size) blast(world, bx, by, world.top[by * size + bx], 4);
+      if (bx >= 0 && by >= 0 && bx < size && by < size) issue({ t: 'blast', x: bx, y: by, z: world.top[by * size + bx], radius: 4 });
     }
     const alpha = ticker.frame(dt);
-    renderer.draw(cam, now / 1000, alpha, dt / 1000);
+    renderer.draw(cam, now / 1000, alpha, dt / 1000, overlay);
+    markerMsSum += renderer.stats.markerMs;
     const alive = world.workers.alive;
     aliveSum += alive;
     if (alive < aliveMin) aliveMin = alive;
@@ -177,6 +186,7 @@ function start() {
       figuresDrawn: Math.round(figuresSum / count),
       figureMs: figureMsSum / count,
       figureMaxMs: figureMsMax,
+      markerMs: markerMsSum / count,
       simTicks: ticker.stats.totalTicks,
       simMs: ticker.stats.totalTicks ? ticker.stats.totalMs / ticker.stats.totalTicks : 0,
       simWorstMs: ticker.stats.totalWorstMs,
@@ -184,7 +194,7 @@ function start() {
     r.line = `Towers and Tunnels bench ${r.version} | map ${size} | ${r.fps.toFixed(1)} fps | typical ${r.typicalMs.toFixed(1)} ms`
       + ` | worst 1% ${r.worst1Ms.toFixed(1)} ms | longest ${r.maxMs.toFixed(1)} ms | ${(r.triangles / 1000).toFixed(0)}k triangles`
       + ` | ${r.drawCalls} draw calls | cpu ${r.cpuMs.toFixed(2)} ms | ${rebuilds} rebuilds at ${r.rebuildAvgMs.toFixed(2)} ms | scale ${Math.round(r.scale * 100)}%`
-      + ` | ${r.workersAlive} workers (${r.figuresDrawn} drawn, figures ${r.figureMs.toFixed(2)} ms)`
+      + ` | ${r.workersAlive} workers (${r.figuresDrawn} drawn, figures ${r.figureMs.toFixed(2)} ms, markers ${r.markerMs.toFixed(3)} ms)`
       + ` | sim ${r.simMs.toFixed(3)} ms per tick, worst ${r.simWorstMs.toFixed(2)} ms`
       + ` | ${r.canvas} | ${r.device}`;
     window.__bench = r;
@@ -211,6 +221,7 @@ function show(r) {
     ${row('Resolution scale', `${Math.round(r.scale * 100)} %`, `canvas ${r.canvas}`)}
     ${row('Workers alive', `${r.workersAlive}`, `average over the run (fewest ${r.workersMin}); ${r.figuresDrawn} in view on average`)}
     ${row('Figures', `${r.figureMs.toFixed(2)} ms`, `main-thread time per frame to place the workers' figures and send them (longest ${r.figureMaxMs.toFixed(2)} ms)`)}
+    ${row('Markers', `${r.markerMs.toFixed(3)} ms`, 'main-thread time per frame to place the markers around workers')}
     ${row('Simulation per tick', `${r.simMs.toFixed(3)} ms`, `average over ${r.simTicks} ticks; slowest ${r.simWorstMs.toFixed(2)} ms`)}
     </div>
     ${row('Graphics', `<span class="device">${r.device}</span>`)}

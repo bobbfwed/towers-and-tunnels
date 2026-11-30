@@ -1,42 +1,49 @@
-// The page: builds the map, runs the simulation at its fixed rate, draws it, and lets the player
-// look around, look underground (the "Underground" panel), and blast craters (which also kill
-// the workers caught in them).
-// URL options: seed (default 1), size (160 by default; 512 is the stress map), workers (how
-// many the page keeps walking out of the castle gates, 200 by default, 0 for none), diggers
-// (the mining crew among them, per castle, 6 by default, 0 for none), view (surface, cut or
-// xray: the view to start in), known=all (a development switch: every cell counts as
-// discovered), debug=1 (show the statistics panel). For automated checks it exposes
-// window.__tt (see the end). The player looking is player 0.
+// The page: starts a match (src/match.js), runs the simulation at its fixed rate, draws it, and
+// lets the player at this screen (player 0) look around, look underground (the "Underground"
+// panel), select his workers and give them the quick orders. Player 1 is the stand-in bot.
+//
+// Every player action is a command passed to issue() below, the one door into the world: the
+// interface never writes to the world itself. Online play will hook in there (send to the host
+// instead of applying here). Commands apply at once, also while the game is paused; the match
+// records them (world.commandLog), so a match can be replayed.
+//
+// URL options: seed (default 1), size (160 by default; 512 is the stress map), workers (in all,
+// half per castle; 30 per castle by default), view (surface, cut or xray: the view to start in),
+// known=all (every cell counts as discovered), debug=1 (the statistics panel), dev=1 (the
+// development tools: a "Blast" toggle; while it is on a tap blasts a crater). For automated checks
+// it exposes window.__tt (see the end).
 
-import { generateMap } from './sim/mapgen.js';
-import { blast } from './sim/blast.js';
-import { spawnWorker } from './sim/workers.js';
-import { W_NONE, W_DIG, DIG_NONE } from './sim/constants.js';
+import { applyCommand } from './sim/commands.js';
+import { W_NONE, W_DIG, DIG_NONE, BLAST_RADIUS_MAX } from './sim/constants.js';
+import { workerHandle, workerFromHandle } from './sim/workers.js';
 import { createTicker } from './ticker.js';
-import { createCrowd } from './crowd.js';
+import { createMatch } from './match.js';
+import { createDemoBot } from './bots/demo.js';
 import { createRenderer, VIEW_CUT } from './render/renderer.js';
 import { createCamera, placeCamera, updateCamera, screenRay } from './render/camera.js';
 import { pickCell, createPick } from './render/pick.js';
 import { createInput } from './ui/input.js';
 import { createHud } from './ui/hud.js';
 import { createUndergroundControl } from './ui/underground.js';
+import { createSelection, pickWorker, workersInBox, PICK_RADIUS_MOUSE, PICK_RADIUS_TOUCH } from './ui/select.js';
+import { createPanels } from './ui/panels.js';
 import { versionText } from './version.js';
 
-const BLAST_RADIUS = 4;
+const BLAST_RADIUS = Math.min(4, BLAST_RADIUS_MAX);
 const DEG = Math.PI / 180;
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed')) || 1;
 const size = Math.max(96, Math.min(1024, Math.round((Number(params.get('size')) || 160) / 16) * 16));
 const debug = params.get('debug') === '1';
+const dev = params.get('dev') === '1';
 const workerParam = params.get('workers');
-const workerCount = Math.max(0, Math.min(5000, workerParam === null ? 200 : Math.round(Number(workerParam)) || 0));
-const diggerParam = params.get('diggers');
-const diggerCount = Math.max(0, Math.min(50, diggerParam === null ? 6 : Math.round(Number(diggerParam)) || 0));
+const workers = workerParam === null ? null : Math.max(0, Math.min(5000, Math.round(Number(workerParam)) || 0));
 const allKnown = params.get('known') === 'all';
 const startView = params.get('view');
 const touch = matchMedia('(pointer: coarse)').matches;
 const PLAYER = 0; // the player at this screen
+const BOT = 1;
 
 const canvas = document.getElementById('view');
 const hudRoot = document.getElementById('hud');
@@ -47,11 +54,19 @@ function fail(message) {
 
 let world, renderer;
 try {
-  world = generateMap({ seed, width: size, height: size });
-  renderer = createRenderer(canvas, world, { onContextLost: () => hud.showLost() });
+  ({ world } = createMatch({ seed, size, workers }));
+  renderer = createRenderer(canvas, world, { onContextLost: () => hud.showLost(), markerScale: touch ? 1.15 : 1 });
 } catch (err) {
   fail(`This page cannot start here: ${err.message}`);
   throw err;
+}
+
+/**
+ * THE way the interface acts on the world: every player action is a command, validated and
+ * applied by the rules (and recorded). Returns whether it was accepted.
+ */
+function issue(command) {
+  return applyCommand(world, command);
 }
 
 const cam = createCamera(world);
@@ -59,25 +74,29 @@ const cam = createCamera(world);
 const home = world.castles[0] || { x: size / 2, y: size / 2 };
 placeCamera(cam, { x: home.x + 22, y: home.y + 6, distance: 92, turn: 0, tilt: 50 * DEG });
 
-const crowd = createCrowd(world, {
-  total: workerCount, seed, diggers: diggerCount, onSpawn: (i) => renderer.figures.resetSlot(i),
-});
-const ticker = createTicker(world, crowd.afterTick);
+const bot = createDemoBot({ world, player: BOT, issue });
+const ticker = createTicker(world, () => bot.afterTick());
 renderer.setView({ player: PLAYER, allKnown });
 
 const hud = createHud(hudRoot, { cam, renderer, ticker, world, version: versionText(), debug, touch });
+const selection = createSelection(world, PLAYER);
+const panels = createPanels(hudRoot, {
+  world, player: PLAYER, selection, issue, ticker, dev, touch,
+  sheet: { canvas: renderer.markers.sheet, cells: renderer.markers.cells },
+});
 
 /**
- * The worker of this player to put the cut through, nearest to (x, y): one digging now if any,
- * else one with a digging mode (on its way to dig), else none (-1).
+ * The worker of this player to put the cut through, nearest to (x, y): one of the selection if
+ * any is digging or about to, else one digging now, else one with a digging mode, else none (-1).
  */
 function findDigger(x, y) {
   const ws = world.workers;
-  let best = -1, bestD = Infinity, bestRank = 3;
+  let best = -1, bestD = Infinity, bestRank = 9;
   for (let i = 0; i < ws.count; i++) {
     if (ws.state[i] === W_NONE || ws.owner[i] !== PLAYER) continue;
-    const rank = ws.state[i] === W_DIG ? 0 : ws.dig[i] !== DIG_NONE ? 1 : 3;
+    let rank = ws.state[i] === W_DIG ? 0 : ws.dig[i] !== DIG_NONE ? 1 : 3;
     if (rank > 1) continue;
+    if (!selection.has(i)) rank += 2;
     const dx = ws.x[i] + 0.5 - x, dy = ws.y[i] + 0.5 - y, d = dx * dx + dy * dy;
     if (rank < bestRank || (rank === bestRank && d < bestD)) { best = i; bestD = d; bestRank = rank; }
   }
@@ -105,12 +124,62 @@ function pickAt(sx, sy) {
   return pickCell(world, o[0], o[1], o[2], d[0], d[1], d[2], hit);
 }
 
+/** The slot of this player's drawn worker at a screen point (within the pick radius), or -1. */
+function workerAt(sx, sy, isTouch) {
+  const screen = renderer.markers.screen;
+  const k = pickWorker(screen, sx, sy, isTouch ? PICK_RADIUS_TOUCH : PICK_RADIUS_MOUSE, world, PLAYER);
+  return k >= 0 ? screen.slot[k] : -1;
+}
+
+let hoverX = null, hoverY = null;
+const boxList = [];
 const input = createInput(canvas, cam, {
   heightAt: (sx, sy) => (pickAt(sx, sy) ? hit.z + 1 : null),
-  onTap: (sx, sy) => { if (pickAt(sx, sy)) blast(world, hit.x, hit.y, hit.z, BLAST_RADIUS); },
+  onTap(sx, sy, { shift, touch: isTouch }) {
+    if (panels.blast) {
+      // The development tool: a crater where the tap lands, as a command like any other.
+      if (pickAt(sx, sy)) issue({ t: 'blast', x: hit.x, y: hit.y, z: hit.z, radius: BLAST_RADIUS });
+      return;
+    }
+    const i = workerAt(sx, sy, isTouch);
+    if (i >= 0) { if (shift) selection.toggle(i); else selection.set([i]); }
+    else if (!shift) selection.clear();
+  },
+  onDoubleTap(sx, sy, { touch: isTouch }) {
+    if (panels.blast) return;
+    const i = workerAt(sx, sy, isTouch);
+    if (i >= 0) selection.sameScroll(i);
+  },
+  onBox(phase, x0, y0, x1, y1, { shift }) {
+    if (phase === 'arm') { panels.showHold(x0, y0); return; }
+    panels.endHold();
+    if (phase === 'move') { panels.showBox(x0, y0, x1, y1); return; }
+    panels.showBox(null);
+    if (phase !== 'end') return;
+    const screen = renderer.markers.screen;
+    const n = workersInBox(screen, x0, y0, x1, y1, boxList, world, PLAYER);
+    const slots = [];
+    for (let k = 0; k < n; k++) slots.push(screen.slot[boxList[k]]);
+    if (shift) selection.add(slots); else selection.set(slots);
+  },
+  onHover(sx, sy) { hoverX = sx; hoverY = sy; },
   onUserMove: () => underground.userMoved(),
 });
 
+// Keys for the selection and the clock. (The camera's keys are in input.js, the views' in
+// underground.js.)
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') && e.target.type !== 'range') return;
+  if (e.code === 'Escape') selection.clear();
+  else if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) panels.setPaused(!panels.paused); }
+  else if (e.repeat) return;
+  else if (e.code === 'KeyH') panels.quick('halt');
+  else if (e.code === 'KeyT') panels.quick('turn');
+  else if (e.code === 'KeyG') panels.quick('home');
+});
+
+const overlay = { player: PLAYER, selected: null, hover: -1 };
 let last = performance.now();
 function frame(now) {
   const ms = now - last;
@@ -120,19 +189,44 @@ function frame(now) {
   underground.update();
   updateCamera(cam, dt);
   const alpha = ticker.frame(ms);
-  renderer.draw(cam, now / 1000, alpha, dt);
+  selection.refresh();
+  overlay.selected = selection.slots;
+  overlay.hover = hoverX !== null && !touch ? workerAt(hoverX, hoverY, false) : -1;
+  renderer.draw(cam, now / 1000, alpha, dt, overlay);
   hud.update(now);
+  panels.update(now);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
 }
 
-// For automated checks (screenshots, the benchmark). Angles in degrees.
+/** This player's live workers, for automated checks: [{ slot, handle, x, y, z, ... }]. */
+function listWorkers(owner = PLAYER) {
+  const ws = world.workers, out = [];
+  for (let i = 0; i < ws.count; i++) {
+    if (ws.state[i] === W_NONE || ws.owner[i] !== owner) continue;
+    const s = ws.scroll[i];
+    out.push({
+      slot: i, handle: workerHandle(world, i), x: ws.x[i], y: ws.y[i], z: ws.z[i], state: ws.state[i],
+      scroll: s >= 0 ? world.scrolls[s].name : null, list: ws.list[i], step: ws.step[i],
+      stuck: ws.stuckTimer[i] > 0, halted: !!ws.halted[i], idle: !!ws.idle[i], dir: ws.dir[i],
+      load: ws.loadAmount[i], loadRes: ws.loadRes[i], dig: ws.dig[i],
+      under: world.top[ws.y[i] * world.width + ws.x[i]] > ws.z[i],
+    });
+  }
+  return out;
+}
+
+// For automated checks (screenshots, the benchmark, the control check). Angles in degrees.
 const api = {
   ready: false,
   stats: renderer.stats,
   renderer,
   world,
   camera: cam,
+  ticker,
+  selection,
+  panels,
+  issue,
   /** The solid cell under a CSS-pixel point of the canvas, or null. */
   pick(sx, sy) {
     return pickAt(sx, sy) ? { x: hit.x, y: hit.y, z: hit.z, face: hit.face } : null;
@@ -145,26 +239,53 @@ const api = {
     });
     return true;
   },
+  /** A crater at tile (x, y), through the blast command. */
   blastAt(x, y) {
     x |= 0; y |= 0;
-    if (x < 0 || y < 0 || x >= world.width || y >= world.height) return 0;
-    return blast(world, x, y, world.top[y * world.width + x], BLAST_RADIUS);
+    if (x < 0 || y < 0 || x >= world.width || y >= world.height) return false;
+    return issue({ t: 'blast', x, y, z: world.top[y * world.width + x], radius: BLAST_RADIUS });
   },
-  ticker,
-  crowd,
-  /** Runs n ticks at once (with the crowd feed), to show a later moment. */
+  /** Runs n ticks at once (with the bot), to show a later moment. */
   runTicks(n) { ticker.runTicks(n | 0); return world.workers.alive; },
-  /** Stops or restarts the simulation's clock (drawing goes on). */
-  pause(on = true) { ticker.paused = !!on; return ticker.paused; },
-  /** Changes how many workers the feed keeps alive (0: no more come out). */
-  setCrowd(n) { crowd.total = Math.max(0, n | 0); return crowd.total; },
-  /** Puts one worker on tile (x, y) facing dir (0 north, clockwise). Returns its slot. */
-  spawn(owner, x, y, dir) {
-    const i = spawnWorker(world, owner | 0, x | 0, y | 0, dir | 0);
-    if (i >= 0) { renderer.figures.resetSlot(i); crowd.release(i); }
-    return i;
-  },
+  /** Stops or restarts the game's clock, as the pause button does (drawing goes on). */
+  pause(on = true) { return panels.setPaused(on); },
   get workers() { return world.workers.alive; },
+  /** Player p's live workers (default this player), with what each is doing. */
+  list: listWorkers,
+  /** Selects these slots (this player's only). Returns the selection's size. */
+  select(slots) { selection.set(slots); selection.refresh(); return selection.size; },
+  /** Selects this player's workers for which filter(worker from list()) is true, at most max. */
+  selectWhere(filter, max = Infinity) {
+    const slots = listWorkers().filter(filter).slice(0, max).map((w) => w.slot);
+    return api.select(slots);
+  },
+  /** Selects the n workers of this player nearest to tile (x, y). */
+  selectNear(x, y, n = 1) {
+    const all = listWorkers().sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+    return api.select(all.slice(0, n).map((w) => w.slot));
+  },
+  get selected() { return selection.liveSlots(); },
+  /** A quick order to the selection, as the buttons give it ('halt', 'turn', 'home'). */
+  quick(order) { return panels.quick(order); },
+  /** Where worker `slot` was drawn last frame: { fx, fy, hx, hy } in CSS pixels, or null. */
+  screenOf(slot) {
+    const s = renderer.markers.screen;
+    for (let k = 0; k < s.n; k++) if (s.slot[k] === slot) return { fx: s.fx[k], fy: s.fy[k], hx: s.hx[k], hy: s.hy[k] };
+    return null;
+  },
+  slotOf(handle) { return workerFromHandle(world, handle); },
+  setBlast(on) { return panels.setBlast(on); },
+  get markerStats() { return { ...renderer.markers.stats }; },
+  /**
+   * The main program's time for the markers of one frame, in ms, averaged over n runs of the
+   * marker layer's update on the current frame (the browser's clock is too coarse for one).
+   */
+  timeMarkers(n = 300) {
+    const r = canvas.getBoundingClientRect();
+    const t0 = performance.now();
+    for (let k = 0; k < n; k++) renderer.markers.update(cam, r.width, r.height, renderer.figures, overlay, renderer.view);
+    return (performance.now() - t0) / n;
+  },
 
   // The underground views.
   /** 'surface', 'cut' or 'xray' (or 0, 1, 2). Returns the mode now. */
@@ -175,11 +296,6 @@ const api = {
   setCut(x, y) { underground.setCut(x, y); return true; },
   /** Puts the cut through the nearest digging worker and follows it. Returns whether one was found. */
   followDiggers(on = true) { return underground.setFollow(on); },
-  /** The mining crew: [{ slot, owner, digging, x, y, z, state }]. */
-  crew() {
-    const ws = world.workers;
-    return crowd.crew().map((c) => ({ ...c, x: ws.x[c.slot], y: ws.y[c.slot], z: ws.z[c.slot], state: ws.state[c.slot], top: world.top[ws.y[c.slot] * world.width + ws.x[c.slot]] }));
-  },
   get view() { return { mode: underground.mode, cut: underground.cut, following: underground.following, quarter: renderer.view.quarter }; },
   get undergroundStats() { return renderer.underground ? { ...renderer.underground.stats } : null; },
   /** A promise that resolves after n frames have been drawn (for automated pictures). */

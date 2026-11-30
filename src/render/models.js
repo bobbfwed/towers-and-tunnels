@@ -8,7 +8,7 @@
 //   a negative sizeZ hangs the part downward from dz. colour: a key of COLOURS, or 'team'.
 
 import {
-  OBJ_PINE, OBJ_LEAF_TREE, OBJ_STUMP, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, OBJ_KEEP,
+  OBJ_PINE, OBJ_LEAF_TREE, OBJ_STUMP, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, OBJ_KEEP, OBJ_PILE,
 } from '../sim/constants.js';
 
 const Q = Math.PI / 4;
@@ -30,7 +30,12 @@ export const COLOURS = {
   door: [96, 66, 42],
   slit: [52, 54, 62],
   pole: [90, 80, 70],
+  cut: [214, 178, 122],
 };
+
+// The colour of each resource (by index in RESOURCES: wood, stone, iron ore, food, sulfur): the
+// boxes a worker carries, piles on the ground, the icons of the resource bar.
+export const RESOURCE_COLOURS = [[206, 150, 86], [172, 174, 180], [118, 86, 78], [222, 72, 66], [242, 208, 60]];
 
 // Team colours by owner (the keep's variant): 0 blue, 1 red, then more for 8 players.
 export const TEAM_COLOURS = [
@@ -98,6 +103,29 @@ export const MODELS = {
   ],
   stump: [
     [0, 0, -0.1, 0.45, 0.45, 0.45, 0, 0.12, 'trunk'],
+    [0, 0, 0.35, 0.36, 0.36, 0.035, 0, 0, 'cut'],                // the light cut face
+  ],
+  // Piles of a dropped resource (colour 'res': the resource's colour), in three sizes: a couple
+  // of flat bundles crossed, then a low heap, then a heap with a second layer. Flat and crossed,
+  // so a pile does not read as a stump.
+  pile1: [
+    [-0.02, -0.08, -0.02, 0.5, 0.2, 0.14, 0.2, 0.05, 'res'],
+    [0.02, 0.1, -0.02, 0.46, 0.2, 0.14, -0.15, 0.05, 'res'],
+  ],
+  pile2: [
+    [-0.04, -0.14, -0.02, 0.52, 0.2, 0.15, 0.2, 0.05, 'res'],
+    [0.0, 0.06, -0.02, 0.5, 0.2, 0.15, -0.1, 0.05, 'res'],
+    [0.04, 0.24, -0.02, 0.44, 0.18, 0.14, 0.15, 0.05, 'res'],
+    [0.0, 0.04, 0.12, 0.2, 0.46, 0.14, 0.1, 0.05, 'res'],
+  ],
+  pile3: [
+    [-0.06, -0.24, -0.02, 0.56, 0.2, 0.16, 0.2, 0.05, 'res'],
+    [-0.02, -0.04, -0.02, 0.58, 0.2, 0.16, -0.1, 0.05, 'res'],
+    [0.02, 0.16, -0.02, 0.56, 0.2, 0.16, 0.12, 0.05, 'res'],
+    [0.04, 0.34, -0.02, 0.48, 0.18, 0.15, -0.2, 0.05, 'res'],
+    [-0.12, 0.04, 0.13, 0.2, 0.52, 0.15, 0.1, 0.05, 'res'],
+    [0.12, 0.06, 0.13, 0.2, 0.5, 0.15, -0.1, 0.05, 'res'],
+    [0.0, 0.04, 0.27, 0.44, 0.2, 0.14, 0.3, 0.08, 'res'],
   ],
   boulder: [
     [0, 0, -0.2, 1.2, 1.0, 0.85, 0, 0.38, 'rock'],
@@ -175,8 +203,11 @@ export const FIGURE = {
   ],
 };
 
-// The pick a digging worker holds: drawn as a second copy over the figures (PLAN 5.4: tools are a
-// second call), with the same per-worker records. Its boxes are on the right arm, so they swing
+// What a worker holds, drawn as a second copy over the figures (PLAN 5.4: tools and loads are a
+// second call), with the same per-worker records: the pick of a digger, and the box of a worker
+// carrying a load (colour 'load': the resource's colour; it hangs on the body in front of the
+// chest, where the carrying pose holds the hands, and shrinks to loadAnchor when nothing is
+// carried). Its boxes are on the right arm, so they swing
 // with it; the shader shrinks it to nothing when the worker is not digging. In the rest pose
 // (arms hanging) the handle points forward from the hands and the head stands upright at its
 // end, so a stroke brings the head down in front of the worker. Same units as FIGURE.
@@ -187,7 +218,9 @@ export const PICK = {
     { part: 'armR', colour: 'wood', min: [-0.235, -0.06, 0.63], max: [-0.165, 0.8, 0.7],
       faces: 'top bottom front left right' },                                       // handle
     { part: 'armR', colour: 'iron', min: [-0.25, 0.72, 0.38], max: [-0.15, 0.82, 0.98], top: [0.025, 0.03] }, // head
+    { part: 'body', colour: 'load', min: [-0.21, 0.27, 0.7], max: [0.21, 0.6, 1.0] },          // the load
   ],
+  loadAnchor: [0, 0.43, 0.85],
 };
 
 // Team colours for figures, from the team colour of the banners: as on the character sheet, the
@@ -214,4 +247,12 @@ export const OBJECT_LOOKS = {
   [OBJ_CROP]: { model: 'crop', scale: [0.95, 1.05], jitter: 0, turn: 'none', vary: 0.06 },
   [OBJ_BUSH]: { model: 'bush', scale: [0.85, 1.1], jitter: 0.12, turn: 'free', vary: 0.1 },
   [OBJ_KEEP]: { model: 'keep', scale: [1, 1], jitter: 0, turn: 'gate', vary: 0 },
+  // A pile: the model by its amount (bySize, see pileSize), coloured by its resource (the
+  // variant). A pile is not turned to its gate: 'res' parts take RESOURCE_COLOURS[variant].
+  [OBJ_PILE]: { model: 'pile1', bySize: ['pile1', 'pile2', 'pile3'], scale: [1.1, 1.25], jitter: 0.12, turn: 'free', vary: 0.1 },
 };
+
+/** Which of the three pile sizes a pile of `amount` units shows (0, 1 or 2): one load or less, up to three, more. */
+export function pileSize(amount) {
+  return amount <= 5 ? 0 : amount <= 15 ? 1 : 2;
+}

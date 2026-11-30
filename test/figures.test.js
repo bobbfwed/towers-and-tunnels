@@ -1,17 +1,15 @@
 // The drawing side of workers: where a drawn worker's feet go (on the drawn slope at the
-// surface, on the cell floor underground), the figure model's limits, the page's crowd feed and
-// its fixed-step clock.
+// surface, on the cell floor underground), the figure model's limits and the
+// page's fixed-step clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LEVELS, CHUNK, AIR, DIRT, ROCK, W_NONE, TICKS_PER_SECOND } from '../src/sim/constants.js';
+import { LEVELS, CHUNK, AIR, DIRT, ROCK } from '../src/sim/constants.js';
 import { createWorld, finishBulk, setCell } from '../src/sim/world.js';
 import { generateMap } from '../src/sim/mapgen.js';
-import { killWorker } from '../src/sim/workers.js';
 import { buildChunkMesh, createMeshOutput, QUAD_BYTES, VERTEX_BYTES, surfaceCorners, surfaceHeight } from '../src/render/mesher.js';
 import { standHeight, floorBelow } from '../src/render/standing.js';
 import { FIGURE } from '../src/render/models.js';
 import { buildFigureMesh, FIGURE_PARTS } from '../src/render/figure-mesh.js';
-import { createCrowd } from '../src/crowd.js';
 import { createTicker } from '../src/ticker.js';
 
 /** A world whose column (x, y) is solid from level 1 up to heightAt(x, y). */
@@ -120,31 +118,6 @@ test('the figure: at most 12 boxes, each with a part, about 1.7 tall and 0.6 wid
   assert.ok(mesh.triangles <= 150, `${mesh.triangles} triangles`);
   // Every index points at a vertex.
   for (const i of mesh.indices) assert.ok(i < mesh.vertexCount);
-});
-
-test('the crowd feed keeps the number of workers, half from each gate', () => {
-  const w = generateMap({ seed: 1, width: 128, height: 128 });
-  const spawned = [];
-  const crowd = createCrowd(w, { total: 40, seed: 5, onSpawn: (i) => spawned.push(i) });
-  const ticker = createTicker(w, crowd.afterTick);
-  ticker.runTicks(TICKS_PER_SECOND * 8);
-  const ws = w.workers;
-  const byOwner = [0, 0];
-  for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE) byOwner[ws.owner[i]]++;
-  assert.equal(ws.alive, 40);
-  assert.deepEqual(byOwner, [20, 20]);
-  assert.ok(spawned.length >= 40);
-  // Kill ten: within a few seconds they are replaced.
-  let killed = 0;
-  for (let i = 0; i < ws.count && killed < 10; i++) if (ws.state[i] !== W_NONE && killWorker(w, i)) killed++;
-  assert.equal(w.workers.alive, 30);
-  ticker.runTicks(TICKS_PER_SECOND * 3);
-  assert.equal(w.workers.alive, 40);
-  // Off: nobody comes out.
-  const w2 = generateMap({ seed: 1, width: 128, height: 128 });
-  const off = createCrowd(w2, { total: 0 });
-  createTicker(w2, off.afterTick).runTicks(100);
-  assert.equal(w2.workers.alive, 0);
 });
 
 test('the clock steps once per 50 ms of real time and drops a long backlog', () => {

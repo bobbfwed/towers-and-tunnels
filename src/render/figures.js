@@ -12,7 +12,16 @@
 // Record: x y z (the drawn soles), turn (radians, as in boxes.js), walk phase (radians),
 // shadow height, shadow slope east and south (float32 each); then four bytes: team | seed << 3,
 // gait (how much it walks, 0 to 255), fall pose, drown pose; then four more: dig pose,
-// underground (255 when the worker has a roof over its head, for the X-ray), two spare.
+// underground (255 when the worker has a roof over its head, for the X-ray), load (0 for none,
+// else the resource + 1), one spare.
+//
+// The second small mesh (PICK in models.js) holds what a worker has in its hands: the pick of a
+// digger and the box of a worker carrying a load, in the resource's colour. It is drawn only
+// when someone in view digs or carries, and each part shrinks to nothing on workers that do not.
+//
+// The see-through pass (drawSeeThrough): the player's own figures are drawn once more where
+// something stands in front of them (the depth test reversed), as a faint flat shape in the
+// team colour, so a worker behind the keep, a tree or a hill can still be found.
 //
 // The underground views: in the cutaway, figures, shadows and pins on the camera's side of the
 // cut are not drawn; in the X-ray, workers underground are drawn bright and on top of
@@ -30,17 +39,20 @@ import {
   createVariants, createBuffer, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms, VIEW_GLSL,
   setViewUniforms, VARIANT_PLAIN,
 } from './gl.js';
-import { FIGURE, PICK, figureTeamColours } from './models.js';
+import { FIGURE, PICK, figureTeamColours, RESOURCE_COLOURS } from './models.js';
 import { buildFigureMesh, FIGURE_VERTEX_BYTES } from './figure-mesh.js';
 import { standHeight, floorBelow } from './standing.js';
 
 export const RECORD_BYTES = 40;
+
 const RECORD_FLOATS = RECORD_BYTES / 4;
 
 const MESH = buildFigureMesh(FIGURE);
 const PICK_MESH = buildFigureMesh(PICK);
 export const FIGURE_TRIANGLES = MESH.triangles;
-const HEIGHT = MESH.max[2];
+/** The figure's height (soles to the tip of the hood), in levels. */
+export const FIGURE_HEIGHT = MESH.max[2];
+const HEIGHT = FIGURE_HEIGHT;
 
 // Figure to pin: a figure drawn PIN_FULL CSS pixels tall or more is all figure; one PIN_ONLY
 // pixels tall or less is all pin; in between the pin grows in over the figure while the figure
@@ -62,6 +74,7 @@ const TWO_PI = 2 * Math.PI;
 const TURN_OF_DIR = Float64Array.from(DIR_DX, (dx, d) => Math.atan2(-dx, DIR_DY[d]));
 
 const s = FIGURE.scale, J = FIGURE.joints, B = FIGURE.bands, C = FIGURE.colours;
+const LOAD_ANCHOR = PICK.loadAnchor;
 const v3 = (a) => `vec3(${(a[0] * s).toFixed(4)}, ${(a[1] * s).toFixed(4)}, ${(a[2] * s).toFixed(4)})`;
 const rgb = (c) => `vec3(${(c[0] / 255).toFixed(4)}, ${(c[1] / 255).toFixed(4)}, ${(c[2] / 255).toFixed(4)})`;
 const f = (x) => x.toFixed(4);
@@ -71,7 +84,7 @@ const INSTANCE_GLSL = `
 layout(location = 4) in vec4 iPlace;  // x y z turn
 layout(location = 5) in vec4 iMore;   // phase, shadow height, shadow slope x, y
 layout(location = 6) in vec4 iFlags;  // team and seed, gait, fall, drown
-layout(location = 7) in vec4 iPose;   // dig, underground, spare, spare
+layout(location = 7) in vec4 iPose;   // dig, underground, load (resource + 1), spare
 uniform mat4 uViewProj;
 uniform float uPxPerUnit;             // CSS pixels per world unit at distance 1
 // 1 when the figure is big enough on screen to draw, 0 when only its pin should show.
@@ -88,15 +101,20 @@ layout(location = 1) in vec4 aColour;
 layout(location = 2) in float aKind;
 ${INSTANCE_GLSL}
 uniform float uTime;
-uniform float uTool;    // 1 while drawing the picks over the figures (see PICK in models.js)
+uniform float uTool;    // 1 while drawing the picks and loads over the figures (see PICK in models.js)
+uniform float uSeeThrough; // 1 for the see-through pass (drawSeeThrough)
+uniform float uPlayer;  // whose figures the see-through pass shows
+uniform vec3 uEye;
 uniform vec3 uTunic[8];
 uniform vec3 uHood[8];
+uniform vec3 uLoad[5];
 out vec3 vWorld;
 out vec3 vLocal;
 flat out vec3 vColour;
 flat out float vBand;
 flat out float vDetail;
 flat out float vUnder;
+flat out vec3 vTeam;
 
 // Swing about the side axis through o: a positive angle moves what hangs below o forward.
 vec3 swing(vec3 p, vec3 o, float a) {
@@ -114,7 +132,15 @@ void main() {
   int part = kind & 7, role = (kind >> 3) & 3, band = kind >> 5;
   int tf = int(iFlags.x * 255.0 + 0.5);
   int team = tf & 7;
-  vColour = role == 1 ? uTunic[team] : role == 2 ? uHood[team] : aColour.rgb;
+  int loadRes = clamp(int(iPose.z * 255.0 + 0.5) - 1, 0, 4);
+  float carry = iPose.z > 0.002 ? 1.0 : 0.0;
+  vColour = role == 1 ? uTunic[team] : role == 2 ? uHood[team] : role == 3 ? uLoad[loadRes] : aColour.rgb;
+  vTeam = uHood[team];
+  if (uSeeThrough > 0.5 && (float(team) != uPlayer || iPose.y > 0.5)) {
+    // The see-through pass shows only the player's own workers above ground.
+    vWorld = vec3(0.0); vLocal = vec3(0.0); vBand = 0.0; vDetail = 0.0; vUnder = 0.0;
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
+  }
   vBand = float(band);
   vLocal = aPos;
   vec4 clipMid;
@@ -134,6 +160,11 @@ void main() {
   float armL = -0.42 * sw * gait, armR = -armL;
   float spread = 0.07, lean = 0.08 * gait, roll = 0.0, nod = 0.0;
   float dz = -${f(0.6 * s)} * (1.0 - cos(legL));
+
+  // Carrying: both arms held forward round the box, swinging only a little.
+  armL = mix(armL, 1.0 + 0.06 * sw * gait, carry);
+  armR = mix(armR, 1.0 - 0.06 * sw * gait, carry);
+  spread = mix(spread, 0.0, carry);
 
   // Digging: both hands together as if on a pick, raised slowly over the head and brought down
   // fast in front, about two strokes a second (quicker than a walking stride); the body bows
@@ -173,8 +204,12 @@ void main() {
   dz = mix(dz, 0.07 * sin(t * 4.5), drown);
 
   vec3 p = aPos;
-  // The pick shrinks into the shoulder when the worker is not digging.
-  if (uTool > 0.5) p = ${v3(J.armR)} + (p - ${v3(J.armR)}) * dig;
+  // The pick shrinks into the shoulder when the worker is not digging; the box into the chest
+  // when it carries nothing (or is digging, falling or drowning).
+  if (uTool > 0.5) {
+    if (role == 3) p = ${v3(LOAD_ANCHOR)} + (p - ${v3(LOAD_ANCHOR)}) * carry * (1.0 - max(dig, max(fall, drown)));
+    else p = ${v3(J.armR)} + (p - ${v3(J.armR)}) * dig;
+  }
   if (part == 2) p = swing(p, ${v3(J.legL)}, legL);
   else if (part == 3) p = swing(p, ${v3(J.legR)}, legR);
   else if (part == 4) p = swing(tip(p, ${v3(J.armL)}, spread), ${v3(J.armL)}, armL);
@@ -190,7 +225,11 @@ void main() {
   float c = cos(iPlace.w), s = sin(iPlace.w);
   vec3 world = iPlace.xyz + vec3(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
   vWorld = world;
-  gl_Position = uViewProj * vec4(world, 1.0);
+  // The see-through pass is pulled toward the eye along the line of sight (so it lands on the
+  // same pixels): the figure's own body and the ground at its feet then no longer count as
+  // standing in front of it, only things at least that far in front do.
+  vec3 drawn = uSeeThrough > 0.5 ? world + normalize(uEye - world) * 0.9 : world;
+  gl_Position = uViewProj * vec4(drawn, 1.0);
 }`;
 
 const FIGURE_FS = `#version 300 es
@@ -201,11 +240,14 @@ flat in vec3 vColour;
 flat in float vBand;
 flat in float vDetail;
 flat in float vUnder;
+flat in vec3 vTeam;
+uniform float uSeeThrough;
 out vec4 outColour;
 ${VIEW_GLSL}
 ${LIGHT_GLSL}
 void main() {
   CUT_AWAY(vWorld);
+  if (uSeeThrough > 0.5) { outColour = vec4(mix(vTeam, vec3(1.0), 0.3), 0.36); return; }
   vec3 col = vColour;
   int band = int(vBand + 0.5);
   if (band == 1) { if (vLocal.z < ${f(B.boot * s)}) col = ${rgb(C.boot)}; }
@@ -365,10 +407,12 @@ export function createFigureLayer(gl, world, look) {
   // The blob sits a little down-sun of the feet: the sun's direction laid flat on the ground.
   const sun = look.sunDirection, sunFlat = 0.12 / Math.max(0.2, Math.hypot(sun[0], sun[1]));
 
+  const loads = new Float32Array(RESOURCE_COLOURS.flat().map((v) => v / 255));
   const figProgs = createVariants(gl, FIGURE_VS, FIGURE_FS,
-    ['uViewProj', 'uPxPerUnit', 'uTime', 'uTool', 'uTunic', 'uHood', ...LIGHT_UNIFORMS], (p, u) => {
+    ['uViewProj', 'uPxPerUnit', 'uTime', 'uTool', 'uSeeThrough', 'uPlayer', 'uTunic', 'uHood', 'uLoad', ...LIGHT_UNIFORMS], (p, u) => {
       gl.uniform3fv(u.uTunic, tunic);
       gl.uniform3fv(u.uHood, hood);
+      gl.uniform3fv(u.uLoad, loads);
     });
   const shadowProgs = createVariants(gl, SHADOW_VS, SHADOW_FS,
     ['uViewProj', 'uPxPerUnit', 'uEye', 'uFog', 'uShadowShift'], (p, u) => {
@@ -463,7 +507,7 @@ export function createFigureLayer(gl, world, look) {
     sizeClass = new Uint8Array(capacity);
   }
   growRecords(256);
-  let figureCount = 0, pinFirst = 0, pinCount = 0, pinBound = 0, diggersInView = 0;
+  let figureCount = 0, pinFirst = 0, pinCount = 0, pinBound = 0, diggersInView = 0, carriersInView = 0;
 
   // Draw each program once now, invisibly (a size of zero on screen). Browsers that translate
   // WebGL to Direct3D finish compiling a shader only when it is first used, which costs a
@@ -485,7 +529,7 @@ export function createFigureLayer(gl, world, look) {
 
   // The smoothed drawing state of every worker slot.
   let slots = 0;
-  let dx, dy, dz, turn, phase, gait, fall, drown, digging, seen;
+  let dx, dy, dz, turn, phase, gait, fall, drown, digging, seen, genSeen;
   function growSlots(n) {
     const grow = (Old, T) => { const a = new T(n); if (Old) a.set(Old); return a; };
     dx = grow(dx, Float32Array); dy = grow(dy, Float32Array); dz = grow(dz, Float32Array);
@@ -493,6 +537,7 @@ export function createFigureLayer(gl, world, look) {
     gait = grow(gait, Float32Array); fall = grow(fall, Float32Array); drown = grow(drown, Float32Array);
     digging = grow(digging, Float32Array);
     seen = grow(seen, Uint8Array);
+    genSeen = grow(genSeen, Uint16Array);
     slots = n;
   }
 
@@ -522,11 +567,14 @@ export function createFigureLayer(gl, world, look) {
     // Distances at which a figure is PIN_FULL and PIN_ONLY pixels tall.
     const nearFull = 0.95 * HEIGHT * pxPerUnit / PIN_FULL, farOnly = 1.05 * HEIGHT * pxPerUnit / PIN_ONLY;
     const state = ws.state, cells = world.cells, W = world.width, top = world.top;
-    let n = 0, dig = 0;
+    let n = 0, dig = 0, carry = 0;
+    const gen = ws.gen, loadAmount = ws.loadAmount, loadRes = ws.loadRes;
 
     for (let i = 0, end = ws.count; i < end; i++) {
       const st = state[i];
       if (st === W_NONE) { seen[i] = 0; continue; }
+      // A new worker in the slot (it died and another came out between two frames): start afresh.
+      if (genSeen[i] !== gen[i]) { seen[i] = 0; genSeen[i] = gen[i]; }
       workerPosition(world, i, alpha, P);
       const target = TURN_OF_DIR[ws.dir[i]];
       let x = dx[i], y = dy[i];
@@ -614,6 +662,9 @@ export function createFigureLayer(gl, world, look) {
       if (digging[i] > 0.02 && sizeClass[n] !== 2) dig++;
       // Underground: a roof over its head (the column's top solid cell is above its feet).
       ru8[ob + 5] = top[ws.y[i] * W + ws.x[i]] > ws.z[i] ? 255 : 0;
+      const carried = loadAmount[i] > 0 ? loadRes[i] + 1 : 0;
+      ru8[ob + 6] = carried;
+      if (carried && sizeClass[n] !== 2) carry++;
       n++;
     }
     // Sort by size class (figures, blending, pins): a counting sort, copying whole records.
@@ -627,6 +678,7 @@ export function createFigureLayer(gl, world, look) {
     }
     figureCount = c0 + c1;
     diggersInView = dig;
+    carriersInView = carry;
     pinFirst = c0;
     pinCount = n - c0;
 
@@ -659,9 +711,9 @@ export function createFigureLayer(gl, world, look) {
     gl.bindVertexArray(null);
     rstats.drawCalls++;
     rstats.triangles += figureCount * MESH.triangles;
-    // The picks, only when someone in view is digging (so a frame without diggers costs what it
-    // always did). Workers not digging shrink theirs to nothing.
-    if (diggersInView > 0) {
+    // The picks and loads, only when someone in view digs or carries (so a frame without either
+    // costs what it always did). Workers not digging or carrying shrink theirs to nothing.
+    if (diggersInView > 0 || carriersInView > 0) {
       gl.useProgram(fp);
       gl.uniform1f(fu.uTool, 1);
       gl.bindVertexArray(pickVao);
@@ -671,6 +723,31 @@ export function createFigureLayer(gl, world, look) {
       rstats.drawCalls++;
       rstats.triangles += figureCount * PICK_MESH.triangles;
     }
+  }
+
+  /**
+   * The see-through pass: player `player`'s figures again, as a faint flat shape, only where
+   * something stands in front of them. The caller sets blending on and depth writes off; this
+   * reverses the depth test for its draw and puts it back.
+   */
+  function drawSeeThrough(cam, rstats, view, player) {
+    if (figureCount === 0) return;
+    const { program: fp, u: fu } = figProgs.get(view.variant);
+    gl.useProgram(fp);
+    gl.uniformMatrix4fv(fu.uViewProj, false, cam.viewProj);
+    gl.uniform1f(fu.uPxPerUnit, pxPerUnit);
+    gl.uniform1f(fu.uSeeThrough, 1);
+    gl.uniform1f(fu.uPlayer, player);
+    gl.uniform3f(fu.uEye, cam.eye[0], cam.eye[1], cam.eye[2]);
+    if (view.variant !== VARIANT_PLAIN) setViewUniforms(gl, fu, view);
+    gl.depthFunc(gl.GREATER);
+    gl.bindVertexArray(figVao);
+    gl.drawElementsInstanced(gl.TRIANGLES, MESH.indices.length, gl.UNSIGNED_SHORT, 0, figureCount);
+    gl.bindVertexArray(null);
+    gl.depthFunc(gl.LEQUAL);
+    gl.uniform1f(fu.uSeeThrough, 0);
+    rstats.drawCalls++;
+    rstats.triangles += figureCount * MESH.triangles;
   }
 
   /** The blob shadows: blended, after everything opaque, without writing depth. */
@@ -713,6 +790,14 @@ export function createFigureLayer(gl, world, look) {
     rstats.triangles += pinCount * 2;
   }
 
-  return { update, drawFigures, drawShadows, drawPins, resetSlot, stats };
+  return {
+    update, drawFigures, drawShadows, drawPins, drawSeeThrough, resetSlot, stats,
+    /**
+     * Where each worker slot was drawn this frame (smoothed): x, y and the height of the soles.
+     * z is NaN for a worker out of view. Read only; the arrays are replaced when they grow.
+     */
+    get drawnX() { return dx; }, get drawnY() { return dy; }, get drawnZ() { return dz; },
+    get pxPerUnit() { return pxPerUnit; },
+  };
 }
 

@@ -1,32 +1,53 @@
-// Turns mouse, touch and keys into camera moves, and a click or tap that did not move into a
-// "tapped here" callback. It knows nothing about the world beyond one helper it is given: the
-// height of the ground under a screen point, so a drag keeps that very point under the finger.
+// Turns mouse, touch and keys into camera moves and into a few gestures for the page: a tap (a
+// click or touch that did not move), a double tap, a selection box, and where the mouse hovers.
+// It knows nothing about the world beyond one helper it is given: the height of the ground under
+// a screen point, so a drag keeps that very point under the finger.
 //
 //   mouse: left-drag moves over the ground, wheel zooms toward the pointer, right-drag turns
-//          (sideways) and tilts (up and down)
-//   touch: one finger moves, two fingers pinch to zoom and twist to turn, two fingers dragged
-//          up or down together tilt
+//          (sideways) and tilts (up and down); Shift + left-drag draws a selection box; a click
+//          is a tap (with Shift: "add or take out"), a second click on the same spot soon after
+//          a double tap
+//   touch: one finger moves; press and hold a third of a second, then drag, draws a selection
+//          box; two fingers pinch to zoom and twist to turn, two fingers dragged up or down
+//          together tilt
 //   keys:  W A S D or arrows move, Q and E turn, R and F tilt, + and - zoom
 
 import { placeCamera, settleCamera, clampGoal, planePoint } from '../render/camera.js';
 
 const TAP_SLOP = 8;          // CSS pixels a tap may wander and still be a tap
 const TAP_MS = 700;
+export const HOLD_MS = 333;  // a finger held this long without moving starts a selection box
+const DOUBLE_MS = 380;       // a second tap this soon ...
+const DOUBLE_SLOP = 18;      // ... and this close to the first is a double tap
 const TURN_PER_PIXEL = 0.006;
 const TILT_PER_PIXEL = 0.005;
 
 /**
  * cam: the camera; heightAt(sx, sy): ground height under a CSS-pixel point of the canvas, or
- * null; onTap(sx, sy): called for a click or tap that did not move; onUserMove(): called when
- * the player moves the view over the ground by hand (a drag or the movement keys). It must not
- * be called onMove: that name belongs to the pointer handler below, and sharing it once made
- * every key press call the pointer handler with no event, which stopped the game.
+ * null. The page is told, all with CSS-pixel points of the canvas:
+ *   onTap(sx, sy, { shift, touch })        a click or tap that did not move
+ *   onDoubleTap(sx, sy, { shift, touch })  the second of two quick taps on the same spot
+ *   onBox(phase, x0, y0, x1, y1, { shift, touch })  the selection box: 'arm' (a finger held
+ *       long enough; only x0, y0), 'move', 'end' or 'cancel'
+ *   onHover(sx, sy)                        the mouse moved with no button down (null, null:
+ *       it left the canvas or a button went down)
+ *   onUserMove()                           the player moved the view over the ground by hand (a
+ *       drag or the movement keys). It must not be called onMove: that name belongs to the
+ *       pointer handler below, and sharing it once made every key press call the pointer
+ *       handler with no event, which stopped the game.
+ * now(): the clock in milliseconds (tests pass their own).
  */
-export function createInput(canvas, cam, { heightAt, onTap, onUserMove = null }) {
+export function createInput(canvas, cam, {
+  heightAt, onTap, onDoubleTap = null, onBox = null, onHover = null, onUserMove = null,
+  now = () => performance.now(),
+}) {
   const pointers = new Map();     // pointerId -> { x, y, startX, startY, startTime }
-  let mode = null;                // 'pan', 'turn' or 'pinch'
-  let panId = -1, planeZ = 0, tapId = -1;
+  let mode = null;                // 'pan', 'turn', 'pinch', 'hold' (a finger down, not yet
+                                  // moving or boxing), 'boxPending' (Shift down, not moved yet)
+                                  // or 'box'
+  let panId = -1, planeZ = 0, tapId = -1, boxId = -1, boxArmed = false, boxShift = false;
   let twoKind = null;             // with two fingers: null (not decided yet), 'tilt' or 'pinch'
+  let lastTap = null;             // { x, y, time } of the last single tap, for double taps
   const anchor = new Float64Array(3), p = new Float64Array(3), q = new Float64Array(3);
   const keys = new Set();
 
@@ -131,17 +152,39 @@ export function createInput(canvas, cam, { heightAt, onTap, onUserMove = null })
     g.turn += a;
   }
 
+  const info = (touch) => ({ shift: boxShift, touch });
+
+  /** Ends a selection box in progress (a second finger, a lost pointer). */
+  function cancelBox() {
+    if ((mode === 'box' || boxArmed) && onBox) onBox('cancel', 0, 0, 0, 0, info(true));
+    boxArmed = false;
+    boxId = -1;
+  }
+
+  /** A held finger has waited long enough: the next drag draws a box. */
+  function armHold(pt) {
+    if (mode !== 'hold' || boxArmed || now() - pt.startTime < HOLD_MS) return;
+    boxArmed = true;
+    if (onBox) onBox('arm', pt.startX, pt.startY, pt.startX, pt.startY, info(true));
+  }
+
   function onDown(e) {
     try { canvas.setPointerCapture(e.pointerId); } catch { /* a synthetic pointer (tests) cannot be captured */ }
     const [x, y] = local(e);
-    pointers.set(e.pointerId, { x, y, startX: x, startY: y, startTime: performance.now() });
+    pointers.set(e.pointerId, { x, y, startX: x, startY: y, startTime: now() });
+    if (onHover) onHover(null, null);
     if (e.pointerType === 'mouse') {
-      if (e.button === 0) { startPan(e.pointerId, x, y); tapId = e.pointerId; }
+      boxShift = !!e.shiftKey;
+      if (e.button === 0 && e.shiftKey) { mode = 'boxPending'; boxId = e.pointerId; tapId = e.pointerId; }
+      else if (e.button === 0) { startPan(e.pointerId, x, y); tapId = e.pointerId; }
       else { settleCamera(cam); mode = 'turn'; tapId = -1; }
     } else if (pointers.size === 1) {
-      startPan(e.pointerId, x, y);
+      // A finger: wait to see whether it moves (a pan), holds (a box) or lifts (a tap).
+      boxShift = false;
+      mode = 'hold'; boxArmed = false; boxId = e.pointerId; panId = e.pointerId;
       tapId = e.pointerId;
     } else if (pointers.size === 2) {
+      cancelBox();
       startPinch();
     }
     e.preventDefault();
@@ -149,11 +192,33 @@ export function createInput(canvas, cam, { heightAt, onTap, onUserMove = null })
 
   function onMove(e) {
     const pt = pointers.get(e.pointerId);
-    if (!pt) return;
+    if (!pt) {
+      if (e.pointerType === 'mouse' && pointers.size === 0 && onHover) { const [x, y] = local(e); onHover(x, y); }
+      return;
+    }
     const [x, y] = local(e);
     const ox = pt.x, oy = pt.y;
-    if (tapId === e.pointerId && Math.hypot(x - pt.startX, y - pt.startY) > TAP_SLOP) tapId = -1;
-    if (mode === 'pan' && e.pointerId === panId) {
+    const far = Math.hypot(x - pt.startX, y - pt.startY) > TAP_SLOP;
+    if (tapId === e.pointerId && far) tapId = -1;
+    if (mode === 'hold' && e.pointerId === boxId) {
+      pt.x = x; pt.y = y;
+      armHold(pt);
+      if (!far) return;
+      if (boxArmed) {
+        mode = 'box';
+        if (onBox) onBox('move', pt.startX, pt.startY, x, y, info(true));
+      } else {
+        // It moved before the hold time: a plain drag moves the camera, from where it went down.
+        startPan(e.pointerId, pt.startX, pt.startY);
+        if (mode === 'pan') pan(x, y);
+      }
+    } else if (mode === 'boxPending' && e.pointerId === boxId) {
+      pt.x = x; pt.y = y;
+      if (far) { mode = 'box'; if (onBox) onBox('move', pt.startX, pt.startY, x, y, info(false)); }
+    } else if (mode === 'box' && e.pointerId === boxId) {
+      pt.x = x; pt.y = y;
+      if (onBox) onBox('move', pt.startX, pt.startY, x, y, info(e.pointerType !== 'mouse'));
+    } else if (mode === 'pan' && e.pointerId === panId) {
       pt.x = x; pt.y = y;
       pan(x, y);
     } else if (mode === 'turn') {
@@ -176,8 +241,24 @@ export function createInput(canvas, cam, { heightAt, onTap, onUserMove = null })
     const pt = pointers.get(e.pointerId);
     if (!pt) return;
     pointers.delete(e.pointerId);
-    if (e.type === 'pointerup' && tapId === e.pointerId && performance.now() - pt.startTime < TAP_MS) {
-      onTap(pt.x, pt.y);
+    const touch = e.pointerType !== 'mouse';
+    if (mode === 'box' && e.pointerId === boxId) {
+      if (onBox) onBox(e.type === 'pointerup' ? 'end' : 'cancel', pt.startX, pt.startY, pt.x, pt.y, info(touch));
+      boxArmed = false; boxId = -1; tapId = -1;
+    } else if (boxArmed && e.pointerId === boxId) {
+      // Held, never dragged: no box after all (the lift still counts as a tap below).
+      if (onBox) onBox('cancel', 0, 0, 0, 0, info(touch));
+      boxArmed = false;
+    }
+    if (e.type === 'pointerup' && tapId === e.pointerId && now() - pt.startTime < TAP_MS) {
+      const t = now(), extra = { shift: boxShift, touch };
+      if (lastTap && t - lastTap.time < DOUBLE_MS && Math.hypot(pt.x - lastTap.x, pt.y - lastTap.y) < DOUBLE_SLOP && onDoubleTap) {
+        lastTap = null;
+        onDoubleTap(pt.x, pt.y, extra);
+      } else {
+        lastTap = { x: pt.x, y: pt.y, time: t };
+        onTap(pt.x, pt.y, extra);
+      }
     }
     if (tapId === e.pointerId) tapId = -1;
     if (pointers.size === 1 && mode === 'pinch') {
@@ -187,6 +268,7 @@ export function createInput(canvas, cam, { heightAt, onTap, onUserMove = null })
     } else if (pointers.size === 0) {
       mode = null;
       panId = -1;
+      boxId = -1;
     }
   }
 
@@ -213,11 +295,13 @@ export function createInput(canvas, cam, { heightAt, onTap, onUserMove = null })
   };
   const onKeyUp = (e) => keys.delete(e.code);
   const onBlur = () => keys.clear();
+  const onLeave = (e) => { if (e.pointerType === 'mouse' && onHover) onHover(null, null); };
 
   canvas.addEventListener('pointerdown', onDown);
   canvas.addEventListener('pointermove', onMove);
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', onUp);
+  canvas.addEventListener('pointerleave', onLeave);
   canvas.addEventListener('wheel', onWheel, { passive: false });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('keydown', onKeyDown);
@@ -226,6 +310,8 @@ export function createInput(canvas, cam, { heightAt, onTap, onUserMove = null })
 
   /** Applies held keys; call once per frame with the time since the last frame in seconds. */
   function update(dt) {
+    // A finger held still: arm the box once the hold time is up, without waiting for a move.
+    if (mode === 'hold' && !boxArmed) { const pt = pointers.get(boxId); if (pt) armHold(pt); }
     if (keys.size === 0) return;
     const g = cam.goal;
     const step = g.distance * 0.9 * dt;

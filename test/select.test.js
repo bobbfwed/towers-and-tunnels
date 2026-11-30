@@ -1,0 +1,179 @@
+// Selecting on the screen (src/ui/select.js) and what the markers show (src/render/markers.js):
+// picking the nearest drawn worker, the selection box, the selection itself, the grouping of
+// overlapping markers, and the step-to-icon table.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DIRECTIVES, D_MOVE, D_COLLECT, D_DIG, D_HOME, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
+import { RESOURCES, DIG_DOWN, DIG_LEVEL, DIG_UP, LIMIT_TICKS } from '../src/sim/constants.js';
+import { createWorld, finishBulk, addStore } from '../src/sim/world.js';
+import { spawnWorker, killWorker, workerHandle } from '../src/sim/workers.js';
+import { applyCommand } from '../src/sim/commands.js';
+import { pickWorker, workersInBox, createSelection, PICK_RADIUS_MOUSE, PICK_RADIUS_TOUCH } from '../src/ui/select.js';
+import { groupMarkers, createGroupScratch, stepIcon, ICON_BY_DIRECTIVE, BADGE_ICONS, workerIcon } from '../src/render/markers.js';
+
+/** A flat world with live workers of player 0 in slots 0 to 14 and one of player 1 in slot 15. */
+function crowdWorld() {
+  const w = createWorld(32, 32);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) for (let z = 1; z <= 10; z++) w.cells[(y * 32 + x) * 48 + z] = 2;
+  finishBulk(w);
+  for (let k = 0; k < 16; k++) spawnWorker(w, k === 15 ? 1 : 0, k, 3, 0);
+  return w;
+}
+const W0 = crowdWorld();
+const pick = (s, x, y, r) => pickWorker(s, x, y, r, W0, 0);
+const inBox = (s, x0, y0, x1, y1, out) => workersInBox(s, x0, y0, x1, y1, out, W0, 0);
+
+/** A screen list (as the marker layer fills it) from [slot, feetX, feetY, height, depth]. */
+function screenOf(rows) {
+  const n = rows.length;
+  const s = { n, slot: new Int32Array(n), fx: new Float32Array(n), fy: new Float32Array(n), hx: new Float32Array(n), hy: new Float32Array(n), depth: new Float32Array(n) };
+  rows.forEach(([slot, x, y, h, depth], k) => {
+    s.slot[k] = slot; s.fx[k] = x; s.fy[k] = y; s.hx[k] = x; s.hy[k] = y - h; s.depth[k] = depth;
+  });
+  return s;
+}
+
+test('picking: the nearest drawn worker within the radius', () => {
+  const s = screenOf([[10, 100, 100, 30, 50], [11, 200, 100, 30, 50], [12, 140, 100, 30, 50]]);
+  assert.equal(s.slot[pick(s, 102, 90, PICK_RADIUS_MOUSE)], 10, 'on its body');
+  assert.equal(s.slot[pick(s, 125, 90, PICK_RADIUS_MOUSE)], 12, 'nearer to the third than the first');
+  assert.equal(s.slot[pick(s, 185, 85, PICK_RADIUS_MOUSE)], 11, 'beside it, within 24 pixels');
+});
+
+test('picking: nothing outside the radius; a finger reaches further than the mouse', () => {
+  const s = screenOf([[3, 100, 100, 30, 50]]);
+  assert.equal(pick(s, 100, 150, PICK_RADIUS_MOUSE), -1, '50 pixels below the feet');
+  assert.equal(pick(s, 135, 85, PICK_RADIUS_MOUSE), -1, '35 pixels to the side, by mouse');
+  assert.equal(pick(s, 135, 85, PICK_RADIUS_TOUCH), 0, 'the same point, by finger');
+  assert.equal(pick(screenOf([]), 10, 10, PICK_RADIUS_TOUCH), -1, 'nobody drawn');
+});
+
+test('picking: where the point is on two workers, the one in front wins', () => {
+  // Two workers drawn at the same place, one nearer the camera (smaller depth).
+  const s = screenOf([[1, 300, 200, 40, 80], [2, 302, 205, 40, 30], [3, 298, 198, 40, 120]]);
+  assert.equal(s.slot[pick(s, 300, 185, PICK_RADIUS_MOUSE)], 2);
+});
+
+test('picking: other players\' workers are never picked, nor boxed, nor selected', () => {
+  // Slot 15 is player 1's: right under the point, and in front, it is passed over for player 0's.
+  const s = screenOf([[15, 100, 100, 30, 10], [4, 104, 100, 30, 60]]);
+  assert.equal(s.slot[pick(s, 100, 90, PICK_RADIUS_MOUSE)], 4);
+  assert.equal(pick(screenOf([[15, 100, 100, 30, 10]]), 100, 90, PICK_RADIUS_TOUCH), -1);
+  assert.equal(inBox(screenOf([[15, 100, 100, 30, 10]]), 0, 0, 200, 200, []), 0);
+  const w = createWorld(32, 32);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) for (let z = 1; z <= 10; z++) w.cells[(y * 32 + x) * 48 + z] = 2;
+  finishBulk(w);
+  const theirs = spawnWorker(w, 1, 5, 5, 0);
+  const sel = createSelection(w, 0);
+  sel.set([theirs]);
+  assert.equal(sel.size, 0, 'another player\'s worker cannot be selected');
+  sel.toggle(theirs);
+  assert.equal(sel.size, 0);
+});
+
+test('the box: workers whose drawn middle is inside the rectangle, corners in any order', () => {
+  const s = screenOf([[1, 100, 100, 20, 9], [2, 150, 100, 20, 9], [3, 300, 300, 20, 9], [4, 160, 85, 20, 9]]);
+  const out = [];
+  let n = inBox(s, 90, 80, 155, 110, out);
+  assert.deepEqual(out.slice(0, n).map((k) => s.slot[k]).sort(), [1, 2]);
+  n = inBox(s, 170, 120, 90, 60, out); // dragged up and to the left
+  assert.deepEqual(out.slice(0, n).map((k) => s.slot[k]).sort(), [1, 2, 4]);
+  assert.equal(inBox(s, 0, 0, 10, 10, out), 0);
+});
+
+test('the selection: set, toggle, same scroll, and dead workers drop out', () => {
+  const w = createWorld(32, 32);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) for (let z = 1; z <= 10; z++) w.cells[(y * 32 + x) * 48 + z] = 2;
+  finishBulk(w);
+  addStore(w, 0, 2, 2);
+  w.castles.push({ owner: 0, x: 1, y: 1, gateX: 2, gateY: 2 });
+  const a = spawnWorker(w, 0, 10, 10, 2), b = spawnWorker(w, 0, 12, 10, 2), c = spawnWorker(w, 0, 14, 10, 2);
+  assert.ok(applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'Wait', colour: 0, main: [[2, 0, 0, 0, LIMIT_TICKS, 100]] } }));
+  assert.ok(applyCommand(w, { t: 'assign', p: 0, id: w.lastScrollId, workers: [workerHandle(w, a), workerHandle(w, c)] }));
+  const sel = createSelection(w, 0);
+  sel.set([a]);
+  assert.deepEqual(sel.liveSlots(), [a]);
+  sel.toggle(b);
+  assert.deepEqual(sel.liveSlots().sort(), [a, b]);
+  sel.toggle(a);
+  assert.deepEqual(sel.liveSlots(), [b]);
+  sel.sameScroll(a);
+  assert.deepEqual(sel.liveSlots().sort(), [a, c], 'everyone on the scroll of a');
+  sel.refresh();
+  assert.ok(sel.has(a) && sel.has(c) && !sel.has(b));
+  const v = sel.version;
+  killWorker(w, c);
+  spawnWorker(w, 0, 20, 20, 0); // takes c's slot: its old handle must not select the newcomer
+  sel.refresh();
+  assert.deepEqual(sel.liveSlots(), [a]);
+  assert.ok(!sel.has(c));
+  assert.ok(sel.version > v, 'a dead worker leaving counts as a change');
+  sel.clear();
+  assert.equal(sel.size, 0);
+});
+
+test('marker grouping: overlapping markers share one, with the count; apart they stay apart', () => {
+  const scratch = createGroupScratch();
+  const xs = new Float32Array([100, 108, 300, 104, 500, 515]);
+  const ys = new Float32Array([100, 104, 100, 96, 100, 100]);
+  const leader = new Int32Array(6), count = new Int32Array(6);
+  const leaders = groupMarkers(6, xs, ys, 16, leader, count, scratch);
+  assert.equal(leaders, 3);
+  assert.deepEqual(Array.from(leader), [0, 0, 2, 0, 4, 4]);
+  assert.equal(count[0], 3);
+  assert.equal(count[2], 1);
+  assert.equal(count[4], 2);
+  // The first in the list leads its group (the caller puts the most important first).
+  const l2 = new Int32Array(2), c2 = new Int32Array(2);
+  groupMarkers(2, new Float32Array([5, 0]), new Float32Array([0, 0]), 16, l2, c2, scratch);
+  assert.deepEqual(Array.from(l2), [0, 0]);
+  // Exactly the radius apart is apart.
+  assert.equal(groupMarkers(2, new Float32Array([0, 16]), new Float32Array([0, 0]), 16, l2, c2, scratch), 2);
+  // Many markers: linear, and every one is in some group.
+  const n = 2000, bx = new Float32Array(n), by = new Float32Array(n), bl = new Int32Array(n), bc = new Int32Array(n);
+  for (let k = 0; k < n; k++) { bx[k] = (k * 37) % 1600; by[k] = (k * 91) % 900; }
+  const g = groupMarkers(n, bx, by, 18, bl, bc, scratch);
+  let total = 0;
+  for (let k = 0; k < n; k++) if (bl[k] === k) total += bc[k];
+  assert.equal(total, n);
+  assert.ok(g > 100 && g <= n);
+});
+
+test('the step-to-icon table covers every directive, and every icon is in the sheet', () => {
+  for (const row of DIRECTIVES) {
+    assert.ok(row.key in ICON_BY_DIRECTIVE, `no icon for ${row.name}`);
+    const args = row.args.map((a) => a.kind === 'step' ? 0 : a.min);
+    const icon = stepIcon(row.id, args[0] || 0, args[1] || 0);
+    assert.ok(BADGE_ICONS.includes(icon), `${row.name}: ${icon}`);
+  }
+  // Collect shows what it gathers, Dig which way it slopes.
+  const collect = RESOURCES.map((_, r) => stepIcon(D_COLLECT, r));
+  assert.equal(new Set(collect).size, RESOURCES.length);
+  assert.deepEqual([DIG_DOWN, DIG_LEVEL, DIG_UP].map((s) => stepIcon(D_DIG, 2, s)), ['pickDown', 'pickLevel', 'pickUp']);
+  assert.equal(stepIcon(D_MOVE, 3), 'arrow');
+  assert.equal(stepIcon(D_HOME), 'house');
+  assert.equal(stepIcon(D_DROP), 'give');
+  assert.equal(stepIcon(D_REPEAT), 'loop');
+});
+
+test('a worker\'s badge: its step, the house going home, the pause sign when halted, none idle', () => {
+  const w = createWorld(32, 32);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) for (let z = 1; z <= 10; z++) w.cells[(y * 32 + x) * 48 + z] = 2;
+  finishBulk(w);
+  addStore(w, 0, 2, 2);
+  w.castles.push({ owner: 0, x: 1, y: 1, gateX: 2, gateY: 2 });
+  const i = spawnWorker(w, 0, 20, 20, 2);
+  assert.equal(workerIcon(w, i), -1, 'a worker with no brain has no badge');
+  applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'Wood', colour: 0, main: [[D_COLLECT, 0, 0, 0, 0, 0]] } });
+  const h = workerHandle(w, i);
+  applyCommand(w, { t: 'assign', p: 0, id: w.lastScrollId, workers: [h] });
+  assert.equal(BADGE_ICONS[workerIcon(w, i)], 'axe');
+  applyCommand(w, { t: 'quick', p: 0, workers: [h], order: 'halt' });
+  assert.equal(BADGE_ICONS[workerIcon(w, i)], 'pause');
+  applyCommand(w, { t: 'quick', p: 0, workers: [h], order: 'home' });
+  assert.equal(BADGE_ICONS[workerIcon(w, i)], 'house');
+  applyCommand(w, { t: 'assign', p: 0, id: -1, workers: [h] });
+  assert.equal(BADGE_ICONS[workerIcon(w, i)], 'house', 'no scroll: on its way home');
+  w.workers.homeward[i] = 0; w.workers.idle[i] = 1; // (as the rules leave it once home)
+  assert.equal(workerIcon(w, i), -1, 'idle at home: no badge');
+});

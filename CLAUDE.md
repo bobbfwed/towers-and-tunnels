@@ -80,8 +80,8 @@ the owner's and may be used here too.
   from a double-clicked file).
   Add `--lan` to let a phone on the same Wi-Fi open it; the server prints the address.
   Page options: `?seed=N`, `?size=512` (the stress map), `?debug=1` (statistics panel),
-  `?workers=N` (the crowd let out of the gates; 200 by default, 0 for none).
-  `?diggers=N` (a mining crew per castle; 6 by default), `?view=cut` or `?view=xray`,
+  `?workers=N` (workers in all, half per castle; 60 by default), `?dev=1` (a Blast toggle),
+  `?view=cut` or `?view=xray`,
   `?known=all` (development: treat every cell as discovered). If `localhost:5173` shows
   something else, another program has that address: use `http://127.0.0.1:5173/`.
 - Screenshot a page: `node tools/realshot.mjs <url> <out.png> [waitMs] [width] [height] [--touch] [--dpr=N] [--gpu] [--eval=<js>]`

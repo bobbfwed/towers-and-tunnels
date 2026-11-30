@@ -10,7 +10,8 @@
 // Triangles are wound counter-clockwise seen from outside, like the ground mesh.
 
 export const FIGURE_PARTS = ['body', 'head', 'legL', 'legR', 'armL', 'armR'];
-export const COLOUR_ROLES = { fixed: 0, team: 1, hood: 2 };
+// 'load': the colour of the resource carried (the box in a carrier's arms).
+export const COLOUR_ROLES = { fixed: 0, team: 1, hood: 2, load: 3 };
 export const BANDS = { none: 0, boot: 1, hand: 2, face: 3 };
 export const FIGURE_VERTEX_BYTES = 16;
 

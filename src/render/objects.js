@@ -1,4 +1,4 @@
-// Things standing on tiles (trees, boulders, crops, the keeps), drawn as copies of the solids in
+// Things standing on tiles (trees, stumps, boulders, crops, piles, the keeps), drawn as copies of the solids in
 // boxes.js using the models in models.js. The map is cut into regions of 4 by 4 chunks; each
 // region has one batch of copies, rebuilt when a version of any chunk in it changes (a blast
 // removes trees, or moves the ground they stand on). So the whole 160 map costs about nine
@@ -6,7 +6,7 @@
 
 import { CHUNK, OBJECT_TYPES } from '../sim/constants.js';
 import { createBoxes, addCopy, clearBatch } from './boxes.js';
-import { MODELS, COLOURS, TEAM_COLOURS, OBJECT_LOOKS } from './models.js';
+import { MODELS, COLOURS, TEAM_COLOURS, OBJECT_LOOKS, RESOURCE_COLOURS, pileSize } from './models.js';
 import { surfaceCorners } from './mesher.js';
 import { boxVisible, boxDistance } from './mat.js';
 
@@ -21,7 +21,8 @@ for (const [name, parts] of Object.entries(MODELS)) {
   const a = new Float32Array(parts.length * 11);
   parts.forEach((p, i) => {
     a.set(p.slice(0, 8), i * 11);
-    const c = p[8] === 'team' ? [-1, -1, -1] : COLOURS[p[8]];
+    // Negative colours are filled in per copy: -1 the team colour, -2 the resource colour.
+    const c = p[8] === 'team' ? [-1, -1, -1] : p[8] === 'res' ? [-2, -2, -2] : COLOURS[p[8]];
     a.set(c, i * 11 + 8);
   });
   COMPILED[name] = a;
@@ -61,7 +62,7 @@ export function createObjectLayer(gl, world, look) {
     const x1 = Math.min(x0 + REGION, world.width), y1 = Math.min(y0 + REGION, world.height);
     const W = world.width, atTile = world.objectAtTile;
     // Read the object arrays fresh: they are replaced by bigger ones when they fill up.
-    const type = world.objects.type, variant = world.objects.variant;
+    const type = world.objects.type, variant = world.objects.variant, amount = world.objects.amount;
     let top = 0;
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
@@ -73,16 +74,16 @@ export function createObjectLayer(gl, world, look) {
         // Stand on the lowest corner of the tile, so nothing floats on a slope.
         const z = Math.min(corners[0], corners[1], corners[2], corners[3]);
         if (z > top) top = z;
-        addModel(batch, lk, x, y, z, variant[slot]);
+        addModel(batch, lk, x, y, z, variant[slot], amount[slot]);
       }
     }
     maxZ[r] = top + MODEL_HEIGHT;
     boxes.upload(batch);
   }
 
-  function addModel(batch, lk, x, y, z, v) {
+  function addModel(batch, lk, x, y, z, v, amount) {
     const h = hash(x, y, 77);
-    const parts = COMPILED[lk.model];
+    const parts = COMPILED[lk.bySize ? lk.bySize[pileSize(amount)] : lk.model];
     const scale = lk.scale[0] + (lk.scale[1] - lk.scale[0]) * ((h & 255) / 255);
     let turn = 0;
     if (lk.turn === 'free') turn = ((h >>> 8) & 1023) / 1024 * Math.PI * 2;
@@ -91,11 +92,11 @@ export function createObjectLayer(gl, world, look) {
     const cx = x + 0.5 + jx, cy = y + 0.5 + jy;
     const c = Math.cos(turn), s = Math.sin(turn);
     const shade = 1 + lk.vary * ((((h >>> 4) & 15) - 7.5) / 7.5);
-    const team = TEAM_COLOURS[v % TEAM_COLOURS.length];
+    const team = TEAM_COLOURS[v % TEAM_COLOURS.length], res = RESOURCE_COLOURS[v % RESOURCE_COLOURS.length];
     for (let i = 0; i < parts.length; i += 11) {
       const dx = parts[i] * scale, dy = parts[i + 1] * scale;
       let r = parts[i + 8], g = parts[i + 9], b = parts[i + 10];
-      if (r < 0) { r = team[0]; g = team[1]; b = team[2]; } else { r = Math.min(255, r * shade); g = Math.min(255, g * shade); b = Math.min(255, b * shade); }
+      if (r === -1) { r = team[0]; g = team[1]; b = team[2]; } else if (r === -2) { r = Math.min(255, res[0] * shade); g = Math.min(255, res[1] * shade); b = Math.min(255, res[2] * shade); } else { r = Math.min(255, r * shade); g = Math.min(255, g * shade); b = Math.min(255, b * shade); }
       addCopy(batch, cx + c * dx - s * dy, cy + s * dx + c * dy, z + parts[i + 2] * scale,
         parts[i + 3] * scale, parts[i + 4] * scale, parts[i + 5] * scale,
         turn + parts[i + 6], r, g, b, parts[i + 7]);

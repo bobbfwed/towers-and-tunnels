@@ -21,8 +21,8 @@ export function createHud(root, { cam, renderer, ticker = null, world = null, ve
     </button>
     <pre class="panel stats" hidden></pre>
     <div class="panel help">${touch
-      ? 'Drag to move · pinch to zoom · twist to turn · two fingers up or down to tilt · tap to blast'
-      : 'Drag to move · wheel to zoom · right-drag to turn and tilt · click to blast · W A S D, Q E, R F · 1 2 3 underground'}</div>
+      ? 'Tap: select · hold, then drag: box · double tap: same scroll · drag, pinch, twist: look'
+      : 'Click: select · Shift-drag: box · double-click: same scroll · H T G: orders · Space: pause · drag, wheel, right-drag: look · 1 2 3: underground'}</div>
     <div class="version">${version}</div>
     <div class="panel lost" hidden>
       <p>The picture stopped working: the browser took back the graphics card. Reload the page to carry on.</p>
@@ -69,6 +69,7 @@ export function createHud(root, { cam, renderer, ticker = null, world = null, ve
       `resolution  ${(s.scale * 100).toFixed(0)} %  ${s.width}×${s.height}`,
       `rebuilds    ${s.rebuilds}  (${s.rebuilds ? (s.rebuildMs / s.rebuilds).toFixed(2) : '0'} ms each)`,
       ...(world ? [`workers     ${world.workers.alive}  (${s.figures} drawn, ${s.figureMs.toFixed(2)} ms)`] : []),
+      `markers     ${s.markerQuads} quads  (${s.markerMs.toFixed(3)} ms)`,
       ...(ticker ? [`sim tick    ${ticker.stats.avgMs.toFixed(3)} ms  (worst ${ticker.stats.worstMs.toFixed(2)})`] : []),
       ...undergroundLines(renderer),
     ].join('\n');

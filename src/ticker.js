@@ -16,7 +16,7 @@ const MAX_TICKS_PER_FRAME = 4;
 const WINDOW_MS = 1000;
 
 /**
- * world: the simulation; afterTick(): called after every tick (the crowd feed). Returns
+ * world: the simulation; afterTick(): called after every tick (the stand-in bot). Returns
  * { frame(dtMs) -> alpha, runTicks(n), paused, stats, resetTotals() }.
  */
 export function createTicker(world, afterTick = null) {

@@ -1,5 +1,6 @@
 // Ties the drawing together: ground, objects and worker figures, then the blended layers (blob
-// shadows, water, far-away worker pins). Keeps the counters
+// shadows, water, the player's workers seen through what hides them, far-away worker pins, and
+// the markers around workers last, over everything). Keeps the counters
 // shown in the statistics panel and the benchmark, and adapts the resolution to the frame time:
 // the canvas is drawn at min(devicePixelRatio, 2) times a scale between 0.5 and 1 that goes down
 // when frames run slow and creeps back up when there is room. The panels stay sharp because
@@ -8,6 +9,7 @@
 import { createTerrain } from './terrain.js';
 import { createObjectLayer } from './objects.js';
 import { createFigureLayer } from './figures.js';
+import { createMarkerLayer } from './markers.js';
 import { createUnderground } from './underground.js';
 import { setAspect } from './camera.js';
 import { deviceName, VARIANT_PLAIN, VARIANT_CUT, VARIANT_GHOST } from './gl.js';
@@ -24,7 +26,11 @@ const WINDOW = 30;            // frames per judgement of the frame time
 const REBUILD_BUDGET_MS = 3;  // chunk rebuilds per frame, once the world is drawn
 const START_BUDGET_MS = 12;   // while the first build is still going
 
-export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = null } = {}) {
+/**
+ * fixedScale: keep the resolution scale (0: adapt); onContextLost(): the graphics card was taken
+ * back; markerScale: size factor of the markers (a little bigger on touch screens).
+ */
+export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = null, markerScale = 1 } = {}) {
   const gl = canvas.getContext('webgl2', {
     antialias: true, alpha: false, depth: true, stencil: false,
     powerPreference: 'high-performance', preserveDrawingBuffer: false,
@@ -42,6 +48,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   const terrain = createTerrain(gl, world, look);
   const objects = createObjectLayer(gl, world, look);
   const figures = createFigureLayer(gl, world, look);
+  const markers = createMarkerLayer(gl, world, { scale: markerScale });
   let underground = null; // made the first time a view needs it
   const haze = look.haze;
 
@@ -49,7 +56,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     fps: 0, frameMs: 0, cpuMs: 0, chunksDrawn: 0, triangles: 0, drawCalls: 0,
     rebuilds: 0, rebuildMs: 0, objectRebuilds: 0, scale: fixedScale || 1,
     width: 0, height: 0, device: deviceName(gl), chunks: terrain.chunkCount,
-    figures: 0, figureMs: 0,
+    figures: 0, figureMs: 0, markerMs: 0, markerQuads: 0,
   };
 
   // The view, as the page sets it (setView), and what each frame works out from it: the
@@ -134,9 +141,11 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   /**
    * Draws one frame. time in seconds (the water's ripple, the figures' flailing); alpha: how far
    * the simulation is between its last tick and the next (0 to 1); dt: seconds since the last
-   * frame (for the figures' smoothing).
+   * frame (for the figures' smoothing). overlay: what the markers show, or null for none:
+   * { player, selected (Uint8Array by worker slot, 1 = selected, or null), hover (a slot or -1) };
+   * with an overlay the player's hidden workers also show through what hides them.
    */
-  function draw(cam, time, alpha = 0, dt = 1 / 60) {
+  function draw(cam, time, alpha = 0, dt = 1 / 60, overlay = null) {
     if (lost) return;
     const now = performance.now();
     // The first build makes slow frames on purpose: judge the frame time only after it.
@@ -151,6 +160,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     figures.update(cam, alpha, dt, canvas.clientHeight || 1);
     stats.figures = figures.stats.drawn;
     stats.figureMs = figures.stats.ms;
+    const cssW = canvas.clientWidth || 1, cssH = canvas.clientHeight || 1;
 
     const mode = view.mode;
     if (mode === VIEW_CUT) {
@@ -160,6 +170,9 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
       cutFor(view.quarter, view.cutX, view.cutY, world, view.cut);
       view.plane.set(view.cut.plane);
     }
+    if (overlay) markers.update(cam, cssW, cssH, figures, overlay, view);
+    stats.markerMs = overlay ? markers.stats.ms : 0;
+    stats.markerQuads = overlay ? markers.stats.quads : 0;
 
     gl.viewport(0, 0, canvas.width, canvas.height);
     const bg = mode === VIEW_XRAY ? xrayBg : haze;
@@ -188,6 +201,18 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     if (mode !== VIEW_XRAY) {
       // Figure faces are wound like the ground's.
       gl.enable(gl.CULL_FACE);
+      if (overlay) {
+        // The player's workers behind a wall, a tree or a hill: a faint shape through it. Drawn
+        // before the figures, so only the ground and the objects can hide a worker (one worker
+        // standing behind another does not count), and the figures then cover it wherever they
+        // are seen.
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        figures.drawSeeThrough(cam, stats, view, overlay.player);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
       figures.drawFigures(cam, time, stats, view);
       gl.disable(gl.CULL_FACE);
     }
@@ -216,7 +241,8 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
       gl.enable(gl.BLEND);
       gl.depthMask(false);
     }
-    figures.drawPins(cam, canvas.clientWidth || 1, canvas.clientHeight || 1, stats, view);
+    figures.drawPins(cam, cssW, cssH, stats, view);
+    if (overlay) markers.draw(cam, cssW, cssH, stats);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
 
@@ -226,7 +252,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   }
 
   return {
-    gl, stats, draw, figures, setView, view,
+    gl, stats, draw, figures, markers, setView, view,
     get underground() { return underground; },
     get ready() { return terrain.ready && objects.ready; },
     get lost() { return lost; },
