@@ -8,9 +8,16 @@
 import { createTerrain } from './terrain.js';
 import { createObjectLayer } from './objects.js';
 import { createFigureLayer } from './figures.js';
+import { createUnderground } from './underground.js';
 import { setAspect } from './camera.js';
-import { deviceName } from './gl.js';
+import { deviceName, VARIANT_PLAIN, VARIANT_CUT, VARIANT_GHOST } from './gl.js';
+import { quarterForTurn, cutFor, createCut } from './cut.js';
 import { LOOK } from './palette.js';
+
+// How the world is seen (setView): the surface, the cutaway, the overhead X-ray.
+export const VIEW_SURFACE = 0, VIEW_CUT = 1, VIEW_XRAY = 2;
+const XRAY_BUDGET_MS = 3;      // X-ray layer rebuilds per frame
+const XRAY_START_BUDGET_MS = 12; // the first frame after switching it on
 
 const SCALE_MIN = 0.5, SCALE_MAX = 1;
 const WINDOW = 30;            // frames per judgement of the frame time
@@ -35,6 +42,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   const terrain = createTerrain(gl, world, look);
   const objects = createObjectLayer(gl, world, look);
   const figures = createFigureLayer(gl, world, look);
+  let underground = null; // made the first time a view needs it
   const haze = look.haze;
 
   const stats = {
@@ -43,6 +51,37 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     width: 0, height: 0, device: deviceName(gl), chunks: terrain.chunkCount,
     figures: 0, figureMs: 0,
   };
+
+  // The view, as the page sets it (setView), and what each frame works out from it: the
+  // program variant, the cut (it follows the camera's turn) and the ghost colours.
+  const view = {
+    mode: VIEW_SURFACE, variant: VARIANT_PLAIN,
+    cutX: 0, cutY: 0,          // the tile the cut goes through
+    depthLimit: 255,           // X-ray: show down to this many levels below the surface
+    player: 0, allKnown: false,
+    quarter: -1, cut: createCut(), plane: new Float32Array([0, 0, 0, 1]),
+    ghost: new Float32Array(look.xray.ghost.map((v) => v / 255)), ghostMix: look.xray.ghostShare,
+    xrayFresh: false,
+  };
+  const xrayBg = look.xray.background, cutBg = look.cut.background;
+
+  /** Changes the view; fields left out stay as they are. */
+  function setView({ mode, cutX, cutY, depthLimit, player, allKnown } = {}) {
+    if (mode !== undefined && mode !== view.mode) {
+      view.mode = mode;
+      view.variant = mode === VIEW_CUT ? VARIANT_CUT : mode === VIEW_XRAY ? VARIANT_GHOST : VARIANT_PLAIN;
+      if (mode === VIEW_XRAY) view.xrayFresh = true;
+      if (mode !== VIEW_SURFACE && !underground) underground = createUnderground(gl, world, look, terrain);
+    }
+    if (cutX !== undefined) view.cutX = Math.max(0, Math.min(world.width - 1, cutX | 0));
+    if (cutY !== undefined) view.cutY = Math.max(0, Math.min(world.height - 1, cutY | 0));
+    if (depthLimit !== undefined) view.depthLimit = depthLimit;
+    if ((player !== undefined && player !== view.player) || (allKnown !== undefined && allKnown !== view.allKnown)) {
+      if (player !== undefined) view.player = player;
+      if (allKnown !== undefined) view.allKnown = allKnown;
+      if (underground) underground.invalidate();
+    }
+  }
 
   // Resolution scale state.
   let scale = fixedScale || 1;
@@ -113,9 +152,22 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     stats.figures = figures.stats.drawn;
     stats.figureMs = figures.stats.ms;
 
+    const mode = view.mode;
+    if (mode === VIEW_CUT) {
+      // The cut faces the camera: its direction follows the turn (with a little hysteresis), and
+      // it stays through the same tile of the map.
+      view.quarter = quarterForTurn(cam.turn, view.quarter);
+      cutFor(view.quarter, view.cutX, view.cutY, world, view.cut);
+      view.plane.set(view.cut.plane);
+    }
+
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(haze[0] / 255, haze[1] / 255, haze[2] / 255, 1);
+    const bg = mode === VIEW_XRAY ? xrayBg : haze;
+    gl.clearColor(bg[0] / 255, bg[1] / 255, bg[2] / 255, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    // The cutaway leaves an empty space where the land was taken away: dark at the bottom of
+    // the screen, so the cut face stands out, fading into the haze at the top.
+    if (mode === VIEW_CUT) underground.drawBackground(haze, cutBg, 0.2, 0.75);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
@@ -126,25 +178,45 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     gl.enable(gl.CULL_FACE);
     gl.frontFace(gl.CW);
     gl.cullFace(gl.BACK);
-    terrain.cull(cam);
-    terrain.drawGround(cam, stats);
+    terrain.cull(cam, mode === VIEW_CUT ? view.plane : null);
+    terrain.drawGround(cam, stats, view);
 
     gl.disable(gl.CULL_FACE); // models may hang parts upside down
-    objects.draw(cam, stats);
+    objects.draw(cam, stats, view);
+    if (mode === VIEW_CUT) underground.drawCutFace(cam, stats, view);
 
-    // Figure faces are wound like the ground's.
-    gl.enable(gl.CULL_FACE);
-    figures.drawFigures(cam, time, stats);
-    gl.disable(gl.CULL_FACE);
+    if (mode !== VIEW_XRAY) {
+      // Figure faces are wound like the ground's.
+      gl.enable(gl.CULL_FACE);
+      figures.drawFigures(cam, time, stats, view);
+      gl.disable(gl.CULL_FACE);
+    }
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
-    figures.drawShadows(cam, stats);
+    if (mode !== VIEW_XRAY) figures.drawShadows(cam, stats, view);
     gl.enable(gl.CULL_FACE);
-    terrain.drawWater(cam, time, stats);
+    terrain.drawWater(cam, time, stats, view);
     gl.disable(gl.CULL_FACE);
-    figures.drawPins(cam, canvas.clientWidth || 1, canvas.clientHeight || 1, stats);
+    if (mode === VIEW_XRAY) {
+      // The plan of what is known underground, over the ghost; then the workers on top of
+      // everything (bright underground, faint on the surface), so the depth starts afresh.
+      gl.disable(gl.DEPTH_TEST);
+      underground.drawXray(cam, stats, view, view.xrayFresh ? XRAY_START_BUDGET_MS : XRAY_BUDGET_MS);
+      view.xrayFresh = false;
+      figures.drawShadows(cam, stats, view); // in the X-ray: a glow under workers underground
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.CULL_FACE);
+      figures.drawFigures(cam, time, stats, view);
+      gl.disable(gl.CULL_FACE);
+      gl.enable(gl.BLEND);
+      gl.depthMask(false);
+    }
+    figures.drawPins(cam, canvas.clientWidth || 1, canvas.clientHeight || 1, stats, view);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
 
@@ -154,7 +226,8 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   }
 
   return {
-    gl, stats, draw, figures,
+    gl, stats, draw, figures, setView, view,
+    get underground() { return underground; },
     get ready() { return terrain.ready && objects.ready; },
     get lost() { return lost; },
     get scale() { return scale; },

@@ -122,15 +122,18 @@ export function createObjectLayer(gl, world, look) {
     }
   }
 
-  function draw(cam, stats) {
-    boxes.begin(cam);
+  /** view: the frame's view (renderer.js), or nothing for the surface view. */
+  function draw(cam, stats, view = null) {
+    boxes.begin(cam, view);
     const e = cam.eye;
+    const plane = view && view.variant === 1 ? view.plane : null;
     for (let r = 0; r < n; r++) {
       if (batches[r].count === 0) continue;
       const x0 = (r % rx) * REGION - MARGIN, y0 = Math.floor(r / rx) * REGION - MARGIN;
       const x1 = x0 + REGION + 2 * MARGIN, y1 = y0 + REGION + 2 * MARGIN;
       if (!boxVisible(cam.planes, x0, y0, 0, x1, y1, maxZ[r])) continue;
       if (boxDistance(e[0], e[1], e[2], x0, y0, 0, x1, y1, maxZ[r]) > cam.fogEnd) continue;
+      if (plane && (plane[0] >= 0 ? plane[0] * x0 : plane[0] * x1) + (plane[1] >= 0 ? plane[1] * y0 : plane[1] * y1) > plane[3]) continue;
       boxes.draw(batches[r], stats);
     }
   }

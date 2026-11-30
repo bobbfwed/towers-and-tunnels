@@ -8,7 +8,7 @@
 // seen from above as on the map), then r g b and taper as bytes. A negative height turns the
 // solid upside down (a pyramid hanging from z); faces are drawn from both sides for that.
 
-import { createProgram, createBuffer, uniformLocations, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms } from './gl.js';
+import { createVariants, createBuffer, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms, VIEW_GLSL, setViewUniforms } from './gl.js';
 
 export const COPY_BYTES = 32;
 const COPY_FLOATS = COPY_BYTES / 4;
@@ -41,12 +41,14 @@ in vec3 vWorld;
 flat in vec3 vColour;
 in float vFoot;
 out vec4 outColour;
+${VIEW_GLSL}
 ${LIGHT_GLSL}
 void main() {
+  CUT_AWAY(vWorld);
   vec3 n = flatNormal(vWorld);
   // A little darker toward the foot of each piece: reads as contact shadow.
   vec3 c = lit(vColour, n) * (0.8 + 0.2 * vFoot);
-  outColour = vec4(hazed(c, vWorld), 1.0);
+  outColour = vec4(ghost(hazed(c, vWorld)), 1.0);
 }`;
 
 // The unit solid: x and y from -0.5 to 0.5, z from 0 to 1. 8 corners, 12 triangles.
@@ -65,8 +67,8 @@ const INDICES = new Uint16Array([
 export const TRIANGLES_PER_COPY = INDICES.length / 3;
 
 export function createBoxes(gl, look) {
-  const program = createProgram(gl, VS, FS);
-  const u = uniformLocations(gl, program, ['uViewProj', ...LIGHT_UNIFORMS]);
+  const programs = createVariants(gl, VS, FS, ['uViewProj', ...LIGHT_UNIFORMS]);
+  programs.get(0);
   const cornerBuffer = createBuffer(gl, gl.ARRAY_BUFFER, CORNERS);
   const indexBuffer = createBuffer(gl, gl.ELEMENT_ARRAY_BUFFER, INDICES);
 
@@ -107,11 +109,13 @@ export function createBoxes(gl, look) {
     if (bytes > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, batch.u8, 0, bytes);
   }
 
-  /** Sets up the program for a run of draw() calls this frame. */
-  function begin(cam) {
+  /** Sets up the program for a run of draw() calls this frame (view: see renderer.js). */
+  function begin(cam, view) {
+    const { program, u } = programs.get(view ? view.variant : 0);
     gl.useProgram(program);
     gl.uniformMatrix4fv(u.uViewProj, false, cam.viewProj);
     setLightUniforms(gl, u, cam, look);
+    if (view && view.variant !== 0) setViewUniforms(gl, u, view);
   }
 
   function draw(batch, stats) {

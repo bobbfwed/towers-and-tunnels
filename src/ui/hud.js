@@ -22,7 +22,7 @@ export function createHud(root, { cam, renderer, ticker = null, world = null, ve
     <pre class="panel stats" hidden></pre>
     <div class="panel help">${touch
       ? 'Drag to move · pinch to zoom · twist to turn · two fingers up or down to tilt · tap to blast'
-      : 'Drag to move · wheel to zoom · right-drag to turn and tilt · click to blast · W A S D, Q E, R F'}</div>
+      : 'Drag to move · wheel to zoom · right-drag to turn and tilt · click to blast · W A S D, Q E, R F · 1 2 3 underground'}</div>
     <div class="version">${version}</div>
     <div class="panel lost" hidden>
       <p>The picture stopped working: the browser took back the graphics card. Reload the page to carry on.</p>
@@ -70,6 +70,7 @@ export function createHud(root, { cam, renderer, ticker = null, world = null, ve
       `rebuilds    ${s.rebuilds}  (${s.rebuilds ? (s.rebuildMs / s.rebuilds).toFixed(2) : '0'} ms each)`,
       ...(world ? [`workers     ${world.workers.alive}  (${s.figures} drawn, ${s.figureMs.toFixed(2)} ms)`] : []),
       ...(ticker ? [`sim tick    ${ticker.stats.avgMs.toFixed(3)} ms  (worst ${ticker.stats.worstMs.toFixed(2)})`] : []),
+      ...undergroundLines(renderer),
     ].join('\n');
   }
 
@@ -77,4 +78,15 @@ export function createHud(root, { cam, renderer, ticker = null, world = null, ve
     update,
     showLost() { lost.hidden = false; },
   };
+}
+
+/** Statistics lines for the underground views, once one has been used. */
+function undergroundLines(renderer) {
+  const u = renderer.underground;
+  if (!u) return [];
+  const s = u.stats;
+  return [
+    `cut face    ${s.cutQuads} quads, ${s.cutRebuilds} builds (last ${s.cutLastMs.toFixed(2)} ms)`,
+    `x-ray       ${s.xrayQuads} quads, ${s.xrayRebuilds} chunk builds (${s.xrayRebuilds ? (s.xrayMs / s.xrayRebuilds).toFixed(2) : '0'} ms each)`,
+  ];
 }

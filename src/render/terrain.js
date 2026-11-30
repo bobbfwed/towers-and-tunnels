@@ -5,7 +5,10 @@
 
 import { CHUNK } from '../sim/constants.js';
 import { buildChunkMesh, createMeshOutput, VERTEX_BYTES } from './mesher.js';
-import { createProgram, uniformLocations, quadIndices, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms } from './gl.js';
+import {
+  createVariants, quadIndices, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms, VIEW_GLSL,
+  setViewUniforms, VARIANT_CUT,
+} from './gl.js';
 import { boxVisible, boxDistance } from './mat.js';
 
 const SMALL_QUADS = 16384; // a chunk with at most this many quads uses 16-bit indices
@@ -27,18 +30,40 @@ void main() {
   gl_Position = uViewProj * vec4(world, 1.0);
 }`;
 
-// vWorld stays available here: the cutaway will discard fragments by world position.
+// In the cutaway, faces under a roof (the walls, floors and ceilings of tunnels and caverns) get
+// a soft warm light instead of the sun, strongest near the cut and fading behind it, as if
+// lanterns hung in the tunnels: without it the inside of a tunnel is a dark hole. "Under a roof"
+// is read from a small texture of every column's top level; the face is looked up in the
+// column on its open side (its normal points into the air), so a cliff wall, whose open side is
+// the low ground in front of it, stays in sunlight.
 const GROUND_FS = `#version 300 es
 precision highp float;
 in vec3 vWorld;
 in float vDark;
 flat in vec3 vColour;
 out vec4 outColour;
+${VIEW_GLSL}
 ${LIGHT_GLSL}
+#ifdef CUT
+uniform highp sampler2D uTop;  // R8: each column's top level, / 255
+uniform vec2 uMapSize;
+uniform vec3 uLantern;
+#endif
 void main() {
+  CUT_AWAY(vWorld);
   vec3 n = flatNormal(vWorld);
   vec3 c = lit(vColour, n) * (1.0 - vDark);
-  outColour = vec4(hazed(c, vWorld), 1.0);
+#ifdef CUT
+  vec2 tile = floor(vWorld.xy + n.xy * 0.05);
+  float top = texture(uTop, (tile + 0.5) / uMapSize).r * 255.0;
+  if (vWorld.z < top + 0.25) {
+    float behind = max(uCut.w - dot(vWorld, uCut.xyz), 0.0);
+    float lamp = 1.0 / (1.0 + behind * behind * 0.03);
+    float facing = 0.75 + 0.25 * abs(n.z); // floors and ceilings a touch brighter than walls
+    c = vColour * (vec3(0.22, 0.2, 0.24) + uLantern * (0.3 + 0.65 * lamp) * facing) * (1.0 - 0.6 * vDark);
+  }
+#endif
+  outColour = vec4(ghost(hazed(c, vWorld)), 1.0);
 }`;
 
 const WATER_VS = `#version 300 es
@@ -69,23 +94,31 @@ in float vDepth;
 in vec3 vColour;
 uniform float uAlpha;
 out vec4 outColour;
+${VIEW_GLSL}
 ${LIGHT_GLSL}
 void main() {
+  CUT_AWAY(vWorld);
   vec3 n = flatNormal(vWorld);
   vec3 toEye = normalize(uEye - vWorld);
   // A soft highlight where the sun glints toward the eye, and more cover at grazing angles.
   float glint = pow(max(dot(reflect(-uSun, n), toEye), 0.0), 24.0);
   vec3 c = lit(vColour, n) + vec3(0.35) * glint;
   float a = mix(uAlpha, 1.0, (1.0 - abs(dot(n, toEye))) * 0.5 + vDepth * 0.15);
-  outColour = vec4(hazed(c, vWorld), min(a, 1.0));
+  outColour = vec4(ghost(hazed(c, vWorld)), min(a, 1.0));
 }`;
 
 export function createTerrain(gl, world, look) {
   const n = world.chunksX * world.chunksY;
-  const ground = createProgram(gl, GROUND_VS, GROUND_FS);
-  const gu = uniformLocations(gl, ground, ['uViewProj', 'uOrigin', ...LIGHT_UNIFORMS]);
-  const water = createProgram(gl, WATER_VS, WATER_FS);
-  const wu = uniformLocations(gl, water, ['uViewProj', 'uOrigin', 'uTime', 'uAlpha', ...LIGHT_UNIFORMS]);
+  const grounds = createVariants(gl, GROUND_VS, GROUND_FS,
+    ['uViewProj', 'uOrigin', 'uTop', 'uMapSize', 'uLantern', ...LIGHT_UNIFORMS]);
+  const waters = createVariants(gl, WATER_VS, WATER_FS, ['uViewProj', 'uOrigin', 'uTime', 'uAlpha', ...LIGHT_UNIFORMS]);
+  grounds.get(0); waters.get(0); // the surface view's programs, made now as before
+
+  // Every column's top level, for the cutaway's lantern light. Made and kept up to date only
+  // while the cutaway is on (syncTops), a chunk at a time.
+  let topTex = null;
+  const topVersion = new Uint32Array(n), topScratch = new Uint8Array(CHUNK * CHUNK);
+  let topsMade = false;
 
   // One shared index list for all chunks: 16-bit for ordinary chunks, 32-bit (grown as
   // needed) for the rare chunk blasted into a sponge.
@@ -190,8 +223,11 @@ export function createTerrain(gl, world, look) {
     return count;
   }
 
-  /** Picks the chunks to draw: inside the view and nearer than the end of the haze. */
-  function cull(cam) {
+  /**
+   * Picks the chunks to draw: inside the view and nearer than the end of the haze. With a cut
+   * plane (a Float32Array(4), see cut.js), chunks wholly on the removed side are left out too.
+   */
+  function cull(cam, plane = null) {
     visibleCount = 0;
     const cxs = world.chunksX, e = cam.eye;
     for (let i = 0; i < n; i++) {
@@ -200,15 +236,56 @@ export function createTerrain(gl, world, look) {
       const x0 = cx * CHUNK, y0 = cy * CHUNK, x1 = x0 + CHUNK, y1 = y0 + CHUNK;
       if (!boxVisible(cam.planes, x0, y0, minZ[i], x1, y1, maxZ[i])) continue;
       if (boxDistance(e[0], e[1], e[2], x0, y0, minZ[i], x1, y1, maxZ[i]) > cam.fogEnd) continue;
+      if (plane) {
+        // The box corner least on the removed side: if even that is removed, all of it is.
+        const a = plane[0], b = plane[1];
+        if ((a >= 0 ? a * x0 : a * x1) + (b >= 0 ? b * y0 : b * y1) > plane[3]) continue;
+      }
       visible[visibleCount++] = i;
     }
     return visibleCount;
   }
 
-  function drawGround(cam, stats) {
-    gl.useProgram(ground);
+  /** Brings the column-top texture up to date with the built meshes (cutaway only). */
+  function syncTops() {
+    const W = world.width, top = world.top, cxs = world.chunksX;
+    if (!topTex) {
+      topTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, topTex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, W, world.height);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, topTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    for (let i = 0; i < n; i++) {
+      if (topsMade && topVersion[i] === builtVersion[i]) continue;
+      const cx = i % cxs, cy = (i - cx) / cxs, x0 = cx * CHUNK, y0 = cy * CHUNK;
+      for (let j = 0; j < CHUNK; j++) topScratch.set(top.subarray((y0 + j) * W + x0, (y0 + j) * W + x0 + CHUNK), j * CHUNK);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, CHUNK, CHUNK, gl.RED, gl.UNSIGNED_BYTE, topScratch);
+      topVersion[i] = builtVersion[i];
+    }
+    topsMade = true;
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  }
+
+  /** view: the frame's view (renderer.js): which variant, the cut plane, the ghost colours. */
+  function drawGround(cam, stats, view) {
+    const { program, u: gu } = grounds.get(view.variant);
+    gl.useProgram(program);
     gl.uniformMatrix4fv(gu.uViewProj, false, cam.viewProj);
     setLightUniforms(gl, gu, cam, look);
+    if (view.variant !== 0) setViewUniforms(gl, gu, view);
+    if (view.variant === VARIANT_CUT) {
+      syncTops();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, topTex);
+      gl.uniform1i(gu.uTop, 0);
+      gl.uniform2f(gu.uMapSize, world.width, world.height);
+      gl.uniform3fv(gu.uLantern, look.cut.lantern);
+    }
     const cxs = world.chunksX;
     for (let k = 0; k < visibleCount; k++) {
       const i = visible[k], q = groundQuads[i];
@@ -224,12 +301,14 @@ export function createTerrain(gl, world, look) {
     gl.bindVertexArray(null);
   }
 
-  function drawWater(cam, time, stats) {
-    gl.useProgram(water);
+  function drawWater(cam, time, stats, view) {
+    const { program, u: wu } = waters.get(view.variant);
+    gl.useProgram(program);
     gl.uniformMatrix4fv(wu.uViewProj, false, cam.viewProj);
     gl.uniform1f(wu.uTime, time);
     gl.uniform1f(wu.uAlpha, look.water.alpha);
     setLightUniforms(gl, wu, cam, look);
+    if (view.variant !== 0) setViewUniforms(gl, wu, view);
     const cxs = world.chunksX;
     for (let k = 0; k < visibleCount; k++) {
       const i = visible[k], q = waterQuads[i];
@@ -246,6 +325,8 @@ export function createTerrain(gl, world, look) {
 
   return {
     update, cull, drawGround, drawWater,
+    get visibleCount() { return visibleCount; },
+    visible,
     get ready() { return builtCount === n && !dirtyAny(); },
     get builtCount() { return builtCount; },
     chunkCount: n,

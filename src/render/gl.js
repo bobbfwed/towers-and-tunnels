@@ -91,6 +91,77 @@ vec3 hazed(vec3 colour, vec3 world) {
 }
 `;
 
+// Variants of one program for the three ways the world is seen. The plain variant is the
+// surface view, exactly as before: no cut test in it at all, because a shader that can discard
+// fragments may lose the graphics card's early depth test, and surface mode must cost what it
+// always cost. The others are made only when first needed.
+//   VARIANT_PLAIN  the surface view
+//   VARIANT_CUT    the cutaway: fragments on the camera's side of the cut plane are dropped
+//   VARIANT_GHOST  the overhead X-ray: the surface is drawn as a faint ghost
+export const VARIANT_PLAIN = 0, VARIANT_CUT = 1, VARIANT_GHOST = 2;
+const VARIANT_DEFINES = ['', '#define CUT 1\n', '#define GHOST 1\n'];
+
+// Shared by every shader that takes part in the views. CUT_AWAY(p) drops the fragment if world
+// point p is on the removed side; ghost(c) turns a colour into its X-ray ghost.
+export const VIEW_GLSL = `
+#ifdef CUT
+uniform vec4 uCut; // (a, b, c, d): removed where dot(p, abc) > d
+#define CUT_AWAY(p) if (dot((p), uCut.xyz) > uCut.w) discard
+#define IS_CUT_AWAY(p) (dot((p), uCut.xyz) > uCut.w)
+#else
+#define CUT_AWAY(p)
+#define IS_CUT_AWAY(p) false
+#endif
+#ifdef GHOST
+uniform vec3 uGhost;      // the dark the ghost fades into
+uniform float uGhostMix;  // how much of the real colour still shows
+// Mostly the brightness, with a little of the hue, so roads, water and walls still show as
+// shapes but nothing competes with the plan drawn over it.
+vec3 ghost(vec3 c) {
+  float l = dot(c, vec3(0.3, 0.59, 0.11));
+  return mix(uGhost, mix(vec3(l), c, 0.35), uGhostMix);
+}
+#else
+vec3 ghost(vec3 c) { return c; }
+#endif
+`;
+export const VIEW_UNIFORMS = ['uCut', 'uGhost', 'uGhostMix'];
+
+/**
+ * A set of lazily compiled variants of one program. get(v) returns { program, u } with u the
+ * locations of `names` and of the view uniforms. init(program, u), if given, runs once for each
+ * variant when it is made (for uniforms that never change), with the program in use.
+ */
+export function createVariants(gl, vertexSource, fragmentSource, names, init = null) {
+  const made = [null, null, null];
+  const inject = (src, d) => (d ? src.replace('#version 300 es\n', `#version 300 es\n${d}`) : src);
+  return {
+    get(v) {
+      if (!made[v]) {
+        const d = VARIANT_DEFINES[v];
+        const program = createProgram(gl, inject(vertexSource, d), inject(fragmentSource, d));
+        made[v] = { program, u: uniformLocations(gl, program, [...names, ...VIEW_UNIFORMS]) };
+        if (init) {
+          const current = gl.getParameter(gl.CURRENT_PROGRAM);
+          gl.useProgram(program);
+          init(program, made[v].u);
+          gl.useProgram(current);
+        }
+      }
+      return made[v];
+    },
+  };
+}
+
+/**
+ * Sets the view uniforms of a variant from the frame's view (see renderer.js): the cut plane for
+ * VARIANT_CUT, the ghost colours for VARIANT_GHOST.
+ */
+export function setViewUniforms(gl, u, view) {
+  if (u.uCut) gl.uniform4fv(u.uCut, view.plane);
+  if (u.uGhost) { gl.uniform3fv(u.uGhost, view.ghost); gl.uniform1f(u.uGhostMix, view.ghostMix); }
+}
+
 /** Sets the uniforms of LIGHT_GLSL from the camera and the look. */
 export function setLightUniforms(gl, u, camera, look) {
   const s = look.sunDirection, len = Math.hypot(s[0], s[1], s[2]);

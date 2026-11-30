@@ -175,6 +175,21 @@ export const FIGURE = {
   ],
 };
 
+// The pick a digging worker holds: drawn as a second copy over the figures (PLAN 5.4: tools are a
+// second call), with the same per-worker records. Its boxes are on the right arm, so they swing
+// with it; the shader shrinks it to nothing when the worker is not digging. In the rest pose
+// (arms hanging) the handle points forward from the hands and the head stands upright at its
+// end, so a stroke brings the head down in front of the worker. Same units as FIGURE.
+export const PICK = {
+  scale: FIGURE.scale,
+  colours: { wood: [150, 104, 62], iron: [132, 136, 146] },
+  boxes: [
+    { part: 'armR', colour: 'wood', min: [-0.235, -0.06, 0.63], max: [-0.165, 0.8, 0.7],
+      faces: 'top bottom front left right' },                                       // handle
+    { part: 'armR', colour: 'iron', min: [-0.25, 0.72, 0.38], max: [-0.15, 0.82, 0.98], top: [0.025, 0.03] }, // head
+  ],
+};
+
 // Team colours for figures, from the team colour of the banners: as on the character sheet, the
 // tunic a deeper shade and the hood a lighter one, so the two read apart. The far-away pin uses
 // the plain team colour.

@@ -38,6 +38,30 @@ export const DAY_LOOK = {
   darkMax: 0.26,
 
   water: { shallow: [96, 186, 238], deep: [40, 118, 206], alpha: 0.82 },
+
+  // The cutaway (cutface.js and underground.js). The cut face shows materials in their side
+  // colours, except these.
+  cut: {
+    topsoil: [150, 98, 58],       // topsoil in section: a darker earth under the grass rim
+    unknown: [46, 49, 60],        // cells the player has not discovered
+    water: [64, 142, 222],
+    background: [34, 37, 47],     // the bottom of the empty space in front of the cut
+    lantern: [1.0, 0.7, 0.4],     // the warm light inside tunnels behind the cut
+  },
+  // The overhead X-ray (xray.js and underground.js).
+  xray: {
+    ghost: [36, 39, 49],          // the dark the surface fades into
+    ghostShare: 0.2,              // how much of the surface's own colour still shows
+    background: [30, 33, 42],
+    // The depth ramp of hollows, from just under the surface to deep: [depth, r, g, b].
+    ramp: [[0, 236, 200, 140], [7, 214, 156, 150], [14, 150, 128, 206], [22, 86, 108, 214], [32, 52, 66, 170]],
+    explored: [150, 146, 170, 0.16],      // r g b alpha: the slight tint of explored ground
+    stone: [178, 182, 190],
+    ore: [92, 64, 60], oreFleck: [236, 128, 48],
+    sulfur: [222, 190, 64],
+    water: [76, 156, 236],
+    edge: [255, 244, 220],        // the outline around hollows
+  },
   haze: [224, 233, 238],          // the far distance and the background
   sunDirection: [-0.42, 0.5, 0.76], // toward the sun: from the south-west, high (y grows south)
   sunColour: [1.0, 0.97, 0.9],

@@ -24,6 +24,8 @@ export function createCamera(world) {
     goal: { x: world.width / 2, y: world.height / 2, distance: 80, turn: 0, tilt: TILT_DEFAULT },
     distanceMax: Math.max(world.width, world.height) * 1.5,
     fov: FOV, aspect: 1, near: 1, far: 1000, fogStart: 200, fogEnd: 400,
+    // The allowed tilt; the overhead X-ray holds the camera at straight down by narrowing it.
+    tiltMin: TILT_MIN, tiltMax: TILT_MAX,
     eye: new Float64Array(3), forward: new Float64Array(3), right: new Float64Array(3), up: new Float64Array(3),
     view: new Float32Array(16), proj: new Float32Array(16), viewProj: new Float32Array(16),
     planes: new Float32Array(24),
@@ -57,8 +59,11 @@ export function clampGoal(cam) {
   g.x = Math.min(Math.max(g.x, 0), w.width);
   g.y = Math.min(Math.max(g.y, 0), w.height);
   g.distance = Math.min(Math.max(g.distance, DISTANCE_MIN), cam.distanceMax);
-  g.tilt = Math.min(Math.max(g.tilt, TILT_MIN), TILT_MAX);
+  g.tilt = Math.min(Math.max(g.tilt, cam.tiltMin), cam.tiltMax);
 }
+
+/** Straight down: the tilt the overhead X-ray holds. */
+export const TILT_OVERHEAD = 90 * DEG;
 
 /** Stops easing: the goal becomes where the camera is now (before a drag takes over). */
 export function settleCamera(cam) {

@@ -11,7 +11,12 @@
 //
 // Record: x y z (the drawn soles), turn (radians, as in boxes.js), walk phase (radians),
 // shadow height, shadow slope east and south (float32 each); then four bytes: team | seed << 3,
-// gait (how much it walks, 0 to 255), fall pose, drown pose.
+// gait (how much it walks, 0 to 255), fall pose, drown pose; then four more: dig pose,
+// underground (255 when the worker has a roof over its head, for the X-ray), two spare.
+//
+// The underground views: in the cutaway, figures, shadows and pins on the camera's side of the
+// cut are not drawn; in the X-ray, workers underground are drawn bright and on top of
+// everything, and workers on the surface faint (renderer.js clears the depth for that).
 //
 // What is smoothed here, on the drawing side only: the simulation moves a worker in whole
 // steps and sometimes jumps (a step starts a tenth of a tile in, a worker whose floor vanished
@@ -19,17 +24,21 @@
 // at a capped speed a little above the walking pace, so jumps become short glides; the facing
 // turns over a few frames; the poses fade in and out.
 
-import { W_NONE, W_WALK, W_FALL, W_DROWN, DIR_DX, DIR_DY, DROWN_TICKS, LEVELS, WATER } from '../sim/constants.js';
+import { W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIR_DX, DIR_DY, DROWN_TICKS, LEVELS, WATER } from '../sim/constants.js';
 import { workerPosition } from '../sim/workers.js';
-import { createProgram, createBuffer, uniformLocations, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms } from './gl.js';
-import { FIGURE, figureTeamColours } from './models.js';
+import {
+  createVariants, createBuffer, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms, VIEW_GLSL,
+  setViewUniforms, VARIANT_PLAIN,
+} from './gl.js';
+import { FIGURE, PICK, figureTeamColours } from './models.js';
 import { buildFigureMesh, FIGURE_VERTEX_BYTES } from './figure-mesh.js';
 import { standHeight, floorBelow } from './standing.js';
 
-export const RECORD_BYTES = 36;
+export const RECORD_BYTES = 40;
 const RECORD_FLOATS = RECORD_BYTES / 4;
 
 const MESH = buildFigureMesh(FIGURE);
+const PICK_MESH = buildFigureMesh(PICK);
 export const FIGURE_TRIANGLES = MESH.triangles;
 const HEIGHT = MESH.max[2];
 
@@ -62,6 +71,7 @@ const INSTANCE_GLSL = `
 layout(location = 4) in vec4 iPlace;  // x y z turn
 layout(location = 5) in vec4 iMore;   // phase, shadow height, shadow slope x, y
 layout(location = 6) in vec4 iFlags;  // team and seed, gait, fall, drown
+layout(location = 7) in vec4 iPose;   // dig, underground, spare, spare
 uniform mat4 uViewProj;
 uniform float uPxPerUnit;             // CSS pixels per world unit at distance 1
 // 1 when the figure is big enough on screen to draw, 0 when only its pin should show.
@@ -78,6 +88,7 @@ layout(location = 1) in vec4 aColour;
 layout(location = 2) in float aKind;
 ${INSTANCE_GLSL}
 uniform float uTime;
+uniform float uTool;    // 1 while drawing the picks over the figures (see PICK in models.js)
 uniform vec3 uTunic[8];
 uniform vec3 uHood[8];
 out vec3 vWorld;
@@ -85,6 +96,7 @@ out vec3 vLocal;
 flat out vec3 vColour;
 flat out float vBand;
 flat out float vDetail;
+flat out float vUnder;
 
 // Swing about the side axis through o: a positive angle moves what hangs below o forward.
 vec3 swing(vec3 p, vec3 o, float a) {
@@ -108,10 +120,11 @@ void main() {
   vec4 clipMid;
   float k = figureShare(clipMid);
   vDetail = ${f(HEIGHT)} * uPxPerUnit / max(clipMid.w, 0.001);
+  vUnder = iPose.y;
   if (k <= 0.0) { vWorld = vec3(0.0); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
 
   float seed = float(tf >> 3) / 31.0;
-  float gait = iFlags.y, fall = iFlags.z, drown = iFlags.w;
+  float gait = iFlags.y, fall = iFlags.z, drown = iFlags.w, dig = iPose.x;
   float t = uTime + seed * 9.0;
 
   // Walking: legs and arms swing opposite; the body dips as the legs spread, so the feet stay
@@ -121,6 +134,20 @@ void main() {
   float armL = -0.42 * sw * gait, armR = -armL;
   float spread = 0.07, lean = 0.08 * gait, roll = 0.0, nod = 0.0;
   float dz = -${f(0.6 * s)} * (1.0 - cos(legL));
+
+  // Digging: both hands together as if on a pick, raised slowly over the head and brought down
+  // fast in front, about two strokes a second (quicker than a walking stride); the body bows
+  // into each stroke, legs planted apart. It faces the place it digs (its walking direction).
+  float stroke = fract(t * 1.9);
+  float up = stroke < 0.7 ? smoothstep(0.0, 0.7, stroke) : 1.0 - smoothstep(0.7, 0.86, stroke);
+  float armDig = mix(0.25, 2.85, up);
+  legL = mix(legL, 0.2, dig);
+  legR = mix(legR, -0.24, dig);
+  armL = mix(armL, armDig, dig);
+  armR = mix(armR, armDig, dig);
+  spread = mix(spread, -0.04, dig);
+  lean = mix(lean, 0.34 - 0.3 * up, dig);
+  dz = mix(dz, -0.04, dig);
 
   // Falling: arms thrown up and flailing, legs kicking, leaning back.
   float fl = sin(t * 15.0), fl2 = sin(t * 13.0 + 1.7);
@@ -146,6 +173,8 @@ void main() {
   dz = mix(dz, 0.07 * sin(t * 4.5), drown);
 
   vec3 p = aPos;
+  // The pick shrinks into the shoulder when the worker is not digging.
+  if (uTool > 0.5) p = ${v3(J.armR)} + (p - ${v3(J.armR)}) * dig;
   if (part == 2) p = swing(p, ${v3(J.legL)}, legL);
   else if (part == 3) p = swing(p, ${v3(J.legR)}, legR);
   else if (part == 4) p = swing(tip(p, ${v3(J.armL)}, spread), ${v3(J.armL)}, armL);
@@ -171,9 +200,12 @@ in vec3 vLocal;
 flat in vec3 vColour;
 flat in float vBand;
 flat in float vDetail;
+flat in float vUnder;
 out vec4 outColour;
+${VIEW_GLSL}
 ${LIGHT_GLSL}
 void main() {
+  CUT_AWAY(vWorld);
   vec3 col = vColour;
   int band = int(vBand + 0.5);
   if (band == 1) { if (vLocal.z < ${f(B.boot * s)}) col = ${rgb(C.boot)}; }
@@ -186,7 +218,14 @@ void main() {
   vec3 n = flatNormal(vWorld);
   // A touch brighter than the world, so the small figures read against the ground.
   vec3 c = lit(col, n) * 1.06 + 0.015;
+#ifdef GHOST
+  // X-ray: a worker underground glows a little, so it stands out over the plan; one on the
+  // surface is a faint shape like the rest of the surface.
+  c = vUnder > 0.5 ? c * 1.2 + vec3(0.07, 0.06, 0.03) : mix(uGhost, c, 0.4);
+  outColour = vec4(c, 1.0);
+#else
   outColour = vec4(hazed(c, vWorld), 1.0);
+#endif
 }`;
 
 const SHADOW_VS = `#version 300 es
@@ -196,9 +235,20 @@ uniform vec2 uShadowShift;
 out vec2 vUv;
 out float vAlpha;
 out vec3 vWorld;
+${VIEW_GLSL}
 void main() {
   vec4 clipMid;
   float k = figureShare(clipMid);
+#ifdef GHOST
+  // X-ray: no shadows; instead a soft glow under each worker underground, so it is easy to
+  // find from above.
+  vUv = aCorner;
+  vAlpha = 0.55 * iPose.y;
+  if (vAlpha < 0.01) { vWorld = vec3(0.0); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vWorld = vec3(iPlace.xy + aCorner * 0.95, iPlace.z);
+  gl_Position = uViewProj * vec4(vWorld, 1.0);
+  return;
+#endif
   // Fainter and wider the higher the worker is above it; none in the water.
   float h = max(iPlace.z - iMore.y, 0.0);
   float a = 0.42 / (1.0 + 0.3 * h) * k * (1.0 - iFlags.w);
@@ -221,12 +271,18 @@ in vec3 vWorld;
 uniform vec3 uEye;
 uniform vec2 uFog;
 out vec4 outColour;
+${VIEW_GLSL}
 void main() {
+  CUT_AWAY(vWorld);
   float d = dot(vUv, vUv);
   if (d >= 1.0) discard;
   float soft = 1.0 - smoothstep(0.3, 1.0, d); // a dark core with a soft rim
+#ifdef GHOST
+  outColour = vec4(1.0, 0.93, 0.75, vAlpha * (1.0 - smoothstep(0.0, 1.0, d)));
+#else
   float fog = smoothstep(uFog.x, uFog.y, length(uEye - vWorld));
   outColour = vec4(0.08, 0.1, 0.06, vAlpha * soft * (1.0 - fog));
+#endif
 }`;
 
 const PIN_VS = `#version 300 es
@@ -240,6 +296,7 @@ uniform vec3 uHaze;
 out vec2 vPx;          // position inside the pin in CSS pixels, 0 at its point
 flat out vec3 vColour;
 out float vAlpha;
+${VIEW_GLSL}
 void main() {
   vec4 clipMid;
   float k = figureShare(clipMid);
@@ -252,10 +309,14 @@ void main() {
   // transparent pin over grass would read as a different colour.
   float pin = 1.0 - k;
   vAlpha = clamp(pin * 3.0, 0.0, 1.0);
+#ifdef GHOST
+  // X-ray: pins of workers on the surface are faint, those underground bright.
+  if (iPose.y < 0.5) { vColour = mix(uGhost, vColour, 0.45); vAlpha *= 0.6; }
+#endif
   float grow = 0.5 + 0.5 * pin;
   vPx = vec2(aCorner.x * ${f(PIN_W)}, aCorner.y * ${f(PIN_H)});
   vec4 feet = uViewProj * vec4(iPlace.xyz, 1.0);
-  if (pin <= 0.0 || feet.w <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  if (pin <= 0.0 || feet.w <= 0.0 || IS_CUT_AWAY(iPlace.xyz + vec3(0.0, 0.0, 0.85))) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   // The point sits on the feet; the depth is that of the middle of the figure, so the ground
   // it stands on does not cut the pin.
   vec2 ndc = feet.xy / feet.w + aCorner * uPinNdc * grow;
@@ -291,17 +352,6 @@ const PIN_QUAD = new Float32Array([-0.5, 0, 0.5, 0, 0.5, 1, -0.5, 1]);
 const QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
 export function createFigureLayer(gl, world, look) {
-  const figProg = createProgram(gl, FIGURE_VS, FIGURE_FS);
-  const fu = uniformLocations(gl, figProg, ['uViewProj', 'uPxPerUnit', 'uTime', 'uTunic', 'uHood', ...LIGHT_UNIFORMS]);
-  const shadowProg = createProgram(gl, SHADOW_VS, SHADOW_FS);
-  const su = uniformLocations(gl, shadowProg, ['uViewProj', 'uPxPerUnit', 'uEye', 'uFog', 'uShadowShift']);
-  // The blob sits a little down-sun of the feet: the sun's direction laid flat on the ground.
-  const sun = look.sunDirection, sunFlat = 0.12 / Math.max(0.2, Math.hypot(sun[0], sun[1]));
-  gl.useProgram(shadowProg);
-  gl.uniform2f(su.uShadowShift, -sun[0] * sunFlat, -sun[1] * sunFlat);
-  const pinProg = createProgram(gl, PIN_VS, PIN_FS);
-  const pu = uniformLocations(gl, pinProg, ['uViewProj', 'uPxPerUnit', 'uPinNdc', 'uTunic', 'uEye', 'uFog', 'uHaze']);
-
   // Team colours as flat arrays for the uniforms.
   const tunic = new Float32Array(24), hood = new Float32Array(24), pinColours = new Float32Array(24);
   for (let t = 0; t < 8; t++) {
@@ -312,13 +362,26 @@ export function createFigureLayer(gl, world, look) {
       pinColours[t * 3 + k] = tc.pin[k] / 255;
     }
   }
-  gl.useProgram(figProg);
-  gl.uniform3fv(fu.uTunic, tunic);
-  gl.uniform3fv(fu.uHood, hood);
-  gl.useProgram(pinProg);
-  gl.uniform3fv(pu.uTunic, pinColours);
-  gl.uniform3f(pu.uHaze, look.haze[0] / 255, look.haze[1] / 255, look.haze[2] / 255);
-  gl.useProgram(null);
+  // The blob sits a little down-sun of the feet: the sun's direction laid flat on the ground.
+  const sun = look.sunDirection, sunFlat = 0.12 / Math.max(0.2, Math.hypot(sun[0], sun[1]));
+
+  const figProgs = createVariants(gl, FIGURE_VS, FIGURE_FS,
+    ['uViewProj', 'uPxPerUnit', 'uTime', 'uTool', 'uTunic', 'uHood', ...LIGHT_UNIFORMS], (p, u) => {
+      gl.uniform3fv(u.uTunic, tunic);
+      gl.uniform3fv(u.uHood, hood);
+    });
+  const shadowProgs = createVariants(gl, SHADOW_VS, SHADOW_FS,
+    ['uViewProj', 'uPxPerUnit', 'uEye', 'uFog', 'uShadowShift'], (p, u) => {
+      gl.uniform2f(u.uShadowShift, -sun[0] * sunFlat, -sun[1] * sunFlat);
+    });
+  const pinProgs = createVariants(gl, PIN_VS, PIN_FS,
+    ['uViewProj', 'uPxPerUnit', 'uPinNdc', 'uTunic', 'uEye', 'uFog', 'uHaze'], (p, u) => {
+      gl.uniform3fv(u.uTunic, pinColours);
+      gl.uniform3f(u.uHaze, look.haze[0] / 255, look.haze[1] / 255, look.haze[2] / 255);
+    });
+  const { program: figProg, u: fu } = figProgs.get(VARIANT_PLAIN);
+  const { program: shadowProg, u: su } = shadowProgs.get(VARIANT_PLAIN);
+  const { program: pinProg, u: pu } = pinProgs.get(VARIANT_PLAIN);
 
   const meshVbo = createBuffer(gl, gl.ARRAY_BUFFER, new Uint8Array(MESH.vertices));
   const meshIbo = createBuffer(gl, gl.ELEMENT_ARRAY_BUFFER, MESH.indices);
@@ -340,6 +403,7 @@ export function createFigureLayer(gl, world, look) {
     attr(4, 4, gl.FLOAT, false, 0);
     attr(5, 4, gl.FLOAT, false, 16);
     attr(6, 4, gl.UNSIGNED_BYTE, true, 32);
+    attr(7, 4, gl.UNSIGNED_BYTE, true, 36);
   }
 
   const figVao = gl.createVertexArray();
@@ -353,6 +417,23 @@ export function createFigureLayer(gl, world, look) {
   gl.vertexAttribPointer(2, 1, gl.UNSIGNED_BYTE, false, FIGURE_VERTEX_BYTES, 15);
   instanceAttrs();
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshIbo);
+
+  // The picks: the same per-worker records, a second small mesh. (Unbind first: making an index
+  // buffer while a vertex array is bound would hand it to that vertex array.)
+  gl.bindVertexArray(null);
+  const pickVbo = createBuffer(gl, gl.ARRAY_BUFFER, new Uint8Array(PICK_MESH.vertices));
+  const pickIbo = createBuffer(gl, gl.ELEMENT_ARRAY_BUFFER, PICK_MESH.indices);
+  const pickVao = gl.createVertexArray();
+  gl.bindVertexArray(pickVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pickVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, FIGURE_VERTEX_BYTES, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, FIGURE_VERTEX_BYTES, 12);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 1, gl.UNSIGNED_BYTE, false, FIGURE_VERTEX_BYTES, 15);
+  instanceAttrs();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pickIbo);
 
   const quadVao = (vbo) => {
     const vao = gl.createVertexArray();
@@ -382,7 +463,7 @@ export function createFigureLayer(gl, world, look) {
     sizeClass = new Uint8Array(capacity);
   }
   growRecords(256);
-  let figureCount = 0, pinFirst = 0, pinCount = 0, pinBound = 0;
+  let figureCount = 0, pinFirst = 0, pinCount = 0, pinBound = 0, diggersInView = 0;
 
   // Draw each program once now, invisibly (a size of zero on screen). Browsers that translate
   // WebGL to Direct3D finish compiling a shader only when it is first used, which costs a
@@ -404,12 +485,13 @@ export function createFigureLayer(gl, world, look) {
 
   // The smoothed drawing state of every worker slot.
   let slots = 0;
-  let dx, dy, dz, turn, phase, gait, fall, drown, seen;
+  let dx, dy, dz, turn, phase, gait, fall, drown, digging, seen;
   function growSlots(n) {
     const grow = (Old, T) => { const a = new T(n); if (Old) a.set(Old); return a; };
     dx = grow(dx, Float32Array); dy = grow(dy, Float32Array); dz = grow(dz, Float32Array);
     turn = grow(turn, Float32Array); phase = grow(phase, Float32Array);
     gait = grow(gait, Float32Array); fall = grow(fall, Float32Array); drown = grow(drown, Float32Array);
+    digging = grow(digging, Float32Array);
     seen = grow(seen, Uint8Array);
     slots = n;
   }
@@ -439,8 +521,8 @@ export function createFigureLayer(gl, world, look) {
     pxPerUnit = cam.proj[5] * cssHeight / 2;
     // Distances at which a figure is PIN_FULL and PIN_ONLY pixels tall.
     const nearFull = 0.95 * HEIGHT * pxPerUnit / PIN_FULL, farOnly = 1.05 * HEIGHT * pxPerUnit / PIN_ONLY;
-    const state = ws.state, cells = world.cells, W = world.width;
-    let n = 0;
+    const state = ws.state, cells = world.cells, W = world.width, top = world.top;
+    let n = 0, dig = 0;
 
     for (let i = 0, end = ws.count; i < end; i++) {
       const st = state[i];
@@ -454,6 +536,7 @@ export function createFigureLayer(gl, world, look) {
         x = P[0]; y = P[1];
         turn[i] = target; phase[i] = 0; gait[i] = 0;
         fall[i] = st === W_FALL ? 1 : 0; drown[i] = st === W_DROWN ? 1 : 0;
+        digging[i] = st === W_DIG ? 1 : 0;
         seen[i] = 1; snapZ = true;
       } else {
         // Follow the true place at a capped speed: jumps become short glides.
@@ -474,6 +557,7 @@ export function createFigureLayer(gl, world, look) {
         gait[i] += (walking - gait[i]) * gaitK;
         fall[i] += ((st === W_FALL ? 1 : 0) - fall[i]) * poseK;
         drown[i] += ((st === W_DROWN ? 1 : 0) - drown[i]) * poseK;
+        digging[i] += ((st === W_DIG ? 1 : 0) - digging[i]) * poseK;
       }
       dx[i] = x; dy[i] = y;
 
@@ -526,6 +610,10 @@ export function createFigureLayer(gl, world, look) {
       ru8[ob + 1] = gait[i] * 255;
       ru8[ob + 2] = fall[i] * 255;
       ru8[ob + 3] = drown[i] * 255;
+      ru8[ob + 4] = digging[i] * 255;
+      if (digging[i] > 0.02 && sizeClass[n] !== 2) dig++;
+      // Underground: a roof over its head (the column's top solid cell is above its feet).
+      ru8[ob + 5] = top[ws.y[i] * W + ws.x[i]] > ws.z[i] ? 255 : 0;
       n++;
     }
     // Sort by size class (figures, blending, pins): a counting sort, copying whole records.
@@ -538,6 +626,7 @@ export function createFigureLayer(gl, world, look) {
       for (let k = 0; k < RECORD_WORDS; k++) sorted32[to + k] = ru32[from + k];
     }
     figureCount = c0 + c1;
+    diggersInView = dig;
     pinFirst = c0;
     pinCount = n - c0;
 
@@ -555,25 +644,41 @@ export function createFigureLayer(gl, world, look) {
     stats.ms = performance.now() - t0;
   }
 
-  /** The figures themselves: opaque, with the ground's depth. */
-  function drawFigures(cam, time, rstats) {
+  /** The figures themselves: opaque, with the ground's depth. view: see renderer.js. */
+  function drawFigures(cam, time, rstats, view = null) {
     if (figureCount === 0) return;
-    gl.useProgram(figProg);
+    const { program: fp, u: fu } = view ? figProgs.get(view.variant) : figProgs.get(VARIANT_PLAIN);
+    gl.useProgram(fp);
     gl.uniformMatrix4fv(fu.uViewProj, false, cam.viewProj);
     gl.uniform1f(fu.uPxPerUnit, pxPerUnit);
     gl.uniform1f(fu.uTime, time);
     setLightUniforms(gl, fu, cam, look);
+    if (view && view.variant !== VARIANT_PLAIN) setViewUniforms(gl, fu, view);
     gl.bindVertexArray(figVao);
     gl.drawElementsInstanced(gl.TRIANGLES, MESH.indices.length, gl.UNSIGNED_SHORT, 0, figureCount);
     gl.bindVertexArray(null);
     rstats.drawCalls++;
     rstats.triangles += figureCount * MESH.triangles;
+    // The picks, only when someone in view is digging (so a frame without diggers costs what it
+    // always did). Workers not digging shrink theirs to nothing.
+    if (diggersInView > 0) {
+      gl.useProgram(fp);
+      gl.uniform1f(fu.uTool, 1);
+      gl.bindVertexArray(pickVao);
+      gl.drawElementsInstanced(gl.TRIANGLES, PICK_MESH.indices.length, gl.UNSIGNED_SHORT, 0, figureCount);
+      gl.bindVertexArray(null);
+      gl.uniform1f(fu.uTool, 0);
+      rstats.drawCalls++;
+      rstats.triangles += figureCount * PICK_MESH.triangles;
+    }
   }
 
   /** The blob shadows: blended, after everything opaque, without writing depth. */
-  function drawShadows(cam, rstats) {
+  function drawShadows(cam, rstats, view = null) {
     if (figureCount === 0) return;
-    gl.useProgram(shadowProg);
+    const { program: sp, u: su } = view ? shadowProgs.get(view.variant) : shadowProgs.get(VARIANT_PLAIN);
+    gl.useProgram(sp);
+    if (view && view.variant !== VARIANT_PLAIN) setViewUniforms(gl, su, view);
     gl.uniformMatrix4fv(su.uViewProj, false, cam.viewProj);
     gl.uniform1f(su.uPxPerUnit, pxPerUnit);
     gl.uniform3f(su.uEye, cam.eye[0], cam.eye[1], cam.eye[2]);
@@ -589,9 +694,11 @@ export function createFigureLayer(gl, world, look) {
   }
 
   /** The pins of far-away workers: blended, on top of the water. */
-  function drawPins(cam, cssWidth, cssHeight, rstats) {
+  function drawPins(cam, cssWidth, cssHeight, rstats, view = null) {
     if (pinCount === 0) return;
-    gl.useProgram(pinProg);
+    const { program: pp, u: pu } = view ? pinProgs.get(view.variant) : pinProgs.get(VARIANT_PLAIN);
+    gl.useProgram(pp);
+    if (view && view.variant !== VARIANT_PLAIN) setViewUniforms(gl, pu, view);
     gl.uniformMatrix4fv(pu.uViewProj, false, cam.viewProj);
     gl.uniform1f(pu.uPxPerUnit, pxPerUnit);
     gl.uniform2f(pu.uPinNdc, (2 * PIN_W) / cssWidth, (2 * PIN_H) / cssHeight);

@@ -81,11 +81,14 @@ the owner's and may be used here too.
   Add `--lan` to let a phone on the same Wi-Fi open it; the server prints the address.
   Page options: `?seed=N`, `?size=512` (the stress map), `?debug=1` (statistics panel),
   `?workers=N` (the crowd let out of the gates; 200 by default, 0 for none).
+  `?diggers=N` (a mining crew per castle; 6 by default), `?view=cut` or `?view=xray`,
+  `?known=all` (development: treat every cell as discovered). If `localhost:5173` shows
+  something else, another program has that address: use `http://127.0.0.1:5173/`.
 - Screenshot a page: `node tools/realshot.mjs <url> <out.png> [waitMs] [width] [height] [--touch] [--dpr=N] [--gpu] [--eval=<js>]`
   (drives headless Edge; prints "No page errors." or the errors). Phone, landscape:
   `... 844 390 --touch --dpr=2`. Without `--gpu` WebGL is drawn by a slow software stand-in:
   fine for pictures, useless for frame rates. The page exposes `window.__tt` (`ready`, `stats`,
-  `setCamera`, `blastAt`) for `--eval`. Do not start PowerShell with `-ExecutionPolicy Bypass`.
+  `setCamera`, `blastAt`, `runTicks`, `setView`, `setSlider`, `followDiggers`) for `--eval`. Do not start PowerShell with `-ExecutionPolicy Bypass`.
 - Benchmarks: `node tools/perf/sim-bench.mjs` (the rules), `node tools/perf/mesh-bench.mjs`
   (building ground meshes), and the page `tools/bench.html?size=160&workers=200` (sizes 160
   or 512, workers up to 800), which also
