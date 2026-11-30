@@ -1,0 +1,104 @@
+// The directives a step can hold, as data. The interface builds its palette and option chips
+// from this table, and validation of a scroll (scrolls.js) is one loop over it. What each
+// directive does is one function per row in directives.js, found by the row's `key`.
+// Adding a directive: add a row here (with the next id) and its function there.
+//
+// A step is [directive, a, b, c, limitKind, limit]: `args` names what a, b and c mean (unused
+// ones must be 0), `limits` lists the limit kinds the step may carry (LIMIT_NONE, LIMIT_TICKS,
+// LIMIT_TILES), and `limitRequired` says it must carry one.
+//
+// Argument kinds, so the interface knows which chips to show:
+//   'direction' 0..7 (DIR_N clockwise), 'flag' 0 or 1, 'resource' an index in RESOURCES,
+//   'slope' DIG_DOWN, DIG_LEVEL or DIG_UP, 'material' a material id (0: none),
+//   'step' an earlier step of the same list (0 to the step's own index - 1), 'count' a number,
+//   'place' DROP_AT_STORE (0) or DROP_HERE (1, a pile on the ground).
+
+import {
+  MATERIALS, RESOURCES, DIG_DOWN, DIG_UP, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX,
+  LIMIT_TILES_MAX, REPEAT_TIMES_MAX,
+} from './constants.js';
+
+export const D_MOVE = 0, D_HOME = 1, D_WAIT = 2, D_COLLECT = 3, D_DIG = 4, D_TAKE = 5, D_DROP = 6,
+  D_REPEAT = 7;
+export const DROP_AT_STORE = 0, DROP_HERE = 1;
+
+const ARG_DIRECTION = { name: 'direction', kind: 'direction', min: 0, max: 7 };
+const ARG_RESOURCE = { name: 'resource', kind: 'resource', min: 0, max: RESOURCES.length - 1 };
+
+export const DIRECTIVES = [
+  {
+    id: D_MOVE, key: 'move', name: 'Move', category: 'move',
+    args: [ARG_DIRECTION, { name: 'follow path', kind: 'flag', min: 0, max: 1 }],
+    limits: [LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES], limitRequired: false,
+  },
+  {
+    id: D_HOME, key: 'home', name: 'Go home', category: 'move',
+    args: [], limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_WAIT, key: 'wait', name: 'Wait', category: 'move',
+    args: [], limits: [LIMIT_TICKS], limitRequired: true,
+  },
+  {
+    id: D_COLLECT, key: 'collect', name: 'Collect', category: 'gather',
+    args: [ARG_RESOURCE], limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_DIG, key: 'dig', name: 'Dig', category: 'dig',
+    args: [
+      ARG_DIRECTION,
+      { name: 'slope', kind: 'slope', min: DIG_DOWN, max: DIG_UP },
+      { name: 'until found', kind: 'material', min: 0, max: MATERIALS.length - 1 },
+    ],
+    limits: [LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES], limitRequired: false,
+  },
+  {
+    id: D_TAKE, key: 'take', name: 'Take', category: 'carry',
+    args: [ARG_RESOURCE], limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_DROP, key: 'drop', name: 'Drop', category: 'carry',
+    args: [{ name: 'where', kind: 'place', min: DROP_AT_STORE, max: DROP_HERE }],
+    limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_REPEAT, key: 'repeat', name: 'Repeat', category: 'flow',
+    args: [
+      { name: 'first step', kind: 'step', min: 0, max: 0 }, // max: the step's own index - 1
+      { name: 'times', kind: 'count', min: 0, max: REPEAT_TIMES_MAX },  // 0 = for ever
+    ],
+    limits: [LIMIT_NONE], limitRequired: false,
+  },
+];
+
+/** Allowed range of a limit, by kind. */
+export const LIMIT_RANGES = [
+  { min: 0, max: 0 },                     // LIMIT_NONE: the limit must be 0
+  { min: 1, max: LIMIT_TICKS_MAX },       // LIMIT_TICKS
+  { min: 1, max: LIMIT_TILES_MAX },       // LIMIT_TILES
+];
+
+const isInt = (v) => typeof v === 'number' && Number.isInteger(v);
+
+/**
+ * Checks one step at position `index` of its list. Returns true if it is valid: a known
+ * directive, every argument in range, unused arguments 0, an allowed limit kind with a limit in
+ * range, and for Repeat a first step that comes before it.
+ */
+export function validStep(step, index) {
+  if (!Array.isArray(step) || step.length !== 6) return false;
+  for (let k = 0; k < 6; k++) if (!isInt(step[k])) return false;
+  const row = DIRECTIVES[step[0]];
+  if (!row || step[0] < 0) return false;
+  for (let k = 0; k < 3; k++) {
+    const v = step[1 + k];
+    const arg = row.args[k];
+    if (!arg) { if (v !== 0) return false; continue; }
+    const max = arg.kind === 'step' ? index - 1 : arg.max;
+    if (v < arg.min || v > max) return false;
+  }
+  const kind = step[4], limit = step[5];
+  if (!row.limits.includes(kind)) return false;
+  const range = LIMIT_RANGES[kind];
+  return limit >= range.min && limit <= range.max;
+}

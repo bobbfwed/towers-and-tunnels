@@ -9,10 +9,12 @@
 // adding the new value and taking away the old one.
 
 import {
-  LEVELS, CHUNK, CHUNK_SHIFT, AIR, BEDROCK, MATERIALS, OBJECT_TYPES,
+  LEVELS, CHUNK, CHUNK_SHIFT, AIR, BEDROCK, MATERIALS, OBJECT_TYPES, MAX_PLAYERS, RESOURCES,
+  DEFAULT_RULES,
 } from './constants.js';
 import { hash32 } from './rng.js';
 import { createWorkers, cloneWorkers } from './workers.js';
+import { cloneScrolls } from './scrolls.js';
 
 // Lookup tables built once from MATERIALS, so the per-cell functions read a byte instead of
 // an object property.
@@ -52,6 +54,24 @@ export function createWorld(width, height) {
     known: new Uint8Array(tiles * LEVELS),
     knownVersion: new Uint32Array(chunksX * chunksY),
     knownSum: 0,
+    // The players' side (scrolls.js, commands.js): one stock counter per player per resource
+    // (at p * RESOURCES.length + resource; a player's only store is his castle gate for now),
+    // the scrolls, the next scroll id per player, the scroll each gate gives new workers (an id,
+    // -1 for none) and the id the last accepted createScroll handed out.
+    stock: new Int32Array(MAX_PLAYERS * RESOURCES.length),
+    // Each player's stores, as [{ owner, x, y }]: the tiles where workers take from and put into
+    // his stock. For now one per castle, its gate tile (mapgen adds them; see addStore). Storage
+    // buildings will add more.
+    stores: [],
+    scrolls: [],
+    nextScrollId: new Int32Array(MAX_PLAYERS).fill(1),
+    gateScroll: new Int32Array(MAX_PLAYERS).fill(-1),
+    lastScrollId: -1,
+    // Set by whoever creates the match; workerCap 0 switches spawning off (step.js).
+    rules: { ...DEFAULT_RULES },
+    // When recording is true, every accepted command is appended as { tick, command }.
+    recording: false,
+    commandLog: [],
   };
   for (let t = 0; t < tiles; t++) world.cells[t * LEVELS] = BEDROCK;
   world.checksum = fullChecksum(world);
@@ -254,6 +274,26 @@ export function setObjectAmount(world, i, amount) {
   return true;
 }
 
+/**
+ * Turns the object in slot i into another type (a used-up tree becomes a stump), keeping its
+ * place, amount and variant. Returns true if it changed.
+ */
+export function setObjectType(world, i, type) {
+  const objects = world.objects;
+  if (i < 0 || i >= objects.count || objects.type[i] === 0 || objects.type[i] === type) return false;
+  if (!(type > 0 && type < OBJECT_TYPES.length)) return false;
+  world.checksum = (world.checksum - mixObject(objects, i)) >>> 0;
+  objects.type[i] = type;
+  world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
+  bumpChunk(world, objects.x[i], objects.y[i]);
+  return true;
+}
+
+/** Makes tile (x, y) a store of player `owner` (where his workers take and drop loads). */
+export function addStore(world, owner, x, y) {
+  world.stores.push({ owner, x, y });
+}
+
 /** Slot of the object on tile (x, y), or -1 for none (or outside the map). */
 export function objectAt(world, x, y) {
   if (x < 0 || y < 0 || x >= world.width || y >= world.height) return -1;
@@ -301,5 +341,13 @@ export function cloneWorld(world) {
     knownVersion: world.knownVersion.slice(),
     castles: world.castles.map((c) => ({ ...c })),
     mapInfo: world.mapInfo ? { ...world.mapInfo } : undefined,
+    stock: world.stock.slice(),
+    stores: world.stores.map((s) => ({ ...s })),
+    scrolls: cloneScrolls(world.scrolls),
+    nextScrollId: world.nextScrollId.slice(),
+    gateScroll: world.gateScroll.slice(),
+    rules: { ...world.rules },
+    // Log entries are never changed once written, so the copy may share them.
+    commandLog: world.commandLog.slice(),
   };
 }

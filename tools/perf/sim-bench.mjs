@@ -12,7 +12,13 @@ import { spawnWorker, setWorkerDig } from '../../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../../src/sim/step.js';
 import { markKnown } from '../../src/sim/known.js';
 import { createRng, rngInt } from '../../src/sim/rng.js';
-import { LEVELS, AIR, DIRT, ROCK, DIG_DOWN, W_DIG } from '../../src/sim/constants.js';
+import {
+  LEVELS, AIR, DIRT, ROCK, DIG_DOWN, DIG_LEVEL, W_DIG, IRON_ORE, OBJ_PINE, OBJ_LEAF_TREE, RES_WOOD,
+  RES_IRON_ORE, RESOURCES, LIMIT_TILES,
+} from '../../src/sim/constants.js';
+import { applyCommand } from '../../src/sim/commands.js';
+import { compassDir } from '../../src/sim/directives.js';
+import { D_MOVE, D_HOME, D_COLLECT, D_DIG, D_DROP, D_REPEAT } from '../../src/sim/directive-table.js';
 
 /** Runs fn `runs` times (after one warm-up) and returns the best time and the last result. */
 function best(runs, fn) {
@@ -130,6 +136,59 @@ for (const [map, count, every] of [[gen160.result, 200, 0], [gen160.result, 800,
       `knowledge marks per tick: ${res.marks.toFixed(1)}`);
   }
 }
+
+// Workers with brains: the 160 map with the gates letting workers out (cap 400 per castle), and
+// two scrolls per player handed out by commands: a wood round (Move toward the forest following
+// the road, Collect wood, Go home, Drop, Repeat) and a mining list (Dig down 12 tiles, Dig level
+// until iron ore, Collect iron ore, Go home, Drop, Repeat). The gate scroll alternates between
+// the two at every spawn, so about half the workers do each. Only stepWorld is timed. Run once
+// with the default spawning rate (every 40 ticks: about 75 workers per castle after 3,000
+// ticks) and once letting one out every 4 ticks (the cap of 400 per castle is reached).
+const BRAIN_TICKS = 3000;
+function forestDir(world, c) {
+  let sx = 0, sy = 0, n = 0;
+  const o = world.objects;
+  for (let k = 0; k < o.count; k++) {
+    if (o.type[k] !== OBJ_PINE && o.type[k] !== OBJ_LEAF_TREE) continue;
+    const dx = o.x[k] - c.gateX, dy = o.y[k] - c.gateY;
+    if (dx * dx + dy * dy < 900) { sx += dx; sy += dy; n++; }
+  }
+  return compassDir(0, 0, Math.round(sx / n), Math.round(sy / n), 0);
+}
+function brainRun(map, spawnTicks) {
+  const world = cloneWorld(map);
+  world.rules = { spawnTicks, workerCap: 400 };
+  const ids = [];
+  for (const c of world.castles) {
+    const away = compassDir(c.x, c.y, c.gateX, c.gateY, 2);
+    applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name: 'Wood round', colour: 1, main: [
+      [D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0],
+      [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } });
+    const wood = world.lastScrollId;
+    applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name: 'Iron mine', colour: 3, main: [
+      [D_DIG, away, DIG_DOWN, 0, LIMIT_TILES, 12], [D_DIG, away, DIG_LEVEL, IRON_ORE, LIMIT_TILES, 30],
+      [D_COLLECT, RES_IRON_ORE, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0],
+      [D_REPEAT, 0, 0, 0, 0, 0]] } });
+    ids.push([c.owner, wood, world.lastScrollId]);
+  }
+  let total = 0, worst = 0;
+  for (let t = 1; t <= BRAIN_TICKS; t++) {
+    if (t % spawnTicks === 0) {
+      for (const [p, wood, iron] of ids) applyCommand(world, { t: 'gate', p, id: (t / spawnTicks) % 2 ? wood : iron });
+    }
+    const t0 = performance.now();
+    stepWorld(world);
+    const dt = performance.now() - t0;
+    total += dt;
+    if (dt > worst) worst = dt;
+  }
+  const stock = (p) => RESOURCES.map((r, k) => `${r.name} ${world.stock[p * RESOURCES.length + k]}`).join(', ');
+  console.log(`${`stepWorld, brains, spawn every ${spawnTicks}`.padEnd(34)} ${ms3(total / BRAIN_TICKS)} ms average, worst ${worst.toFixed(3)} ms, ` +
+    `${world.workers.alive} workers at the end, state checksum ${stateChecksum(world)}`);
+  console.log(`  final stock: player 0: ${stock(0)}; player 1: ${stock(1)}`);
+}
+brainRun(gen160.result, 40);
+brainRun(gen160.result, 4);
 
 // The knowledge marking alone: 100,000 calls of markKnown at seeded places on the 160 map, first
 // on a fresh copy (every bit new: the most a call can cost) and again on the same places (every

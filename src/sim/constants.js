@@ -59,18 +59,39 @@ export const FLAG_PATH = 1; // bit in world.flags: this tile is road
 // ---------------------------------------------------------------------------------------------
 
 export const OBJ_PINE = 1, OBJ_LEAF_TREE = 2, OBJ_STUMP = 3, OBJ_BOULDER = 4, OBJ_CROP = 5,
-  OBJ_BUSH = 6, OBJ_KEEP = 7;
+  OBJ_BUSH = 6, OBJ_KEEP = 7, OBJ_PILE = 8;
 
+// `usedUp`: what the object becomes when a worker has taken its last unit (0: it is removed).
 export const OBJECT_TYPES = [
-  { name: 'none', resource: null, amount: 0 },        // type 0 marks an empty (removed) slot
-  { name: 'pine', resource: 'wood', amount: 30 },
-  { name: 'leaf tree', resource: 'wood', amount: 40 },
-  { name: 'stump', resource: null, amount: 0 },
-  { name: 'boulder', resource: 'stone', amount: 40 },
-  { name: 'crop', resource: 'food', amount: 15 },
-  { name: 'bush', resource: 'food', amount: 8 },
-  { name: 'keep', resource: null, amount: 0 },         // variant = owner
+  { name: 'none', resource: null, amount: 0, usedUp: 0 },  // type 0 marks an empty (removed) slot
+  { name: 'pine', resource: 'wood', amount: 30, usedUp: OBJ_STUMP },
+  { name: 'leaf tree', resource: 'wood', amount: 40, usedUp: OBJ_STUMP },
+  { name: 'stump', resource: null, amount: 0, usedUp: 0 },
+  { name: 'boulder', resource: 'stone', amount: 40, usedUp: 0 },
+  { name: 'crop', resource: 'food', amount: 15, usedUp: 0 },
+  { name: 'bush', resource: 'food', amount: 8, usedUp: 0 },
+  { name: 'keep', resource: null, amount: 0, usedUp: 0 },   // variant = owner
+  // A load a worker put down on the ground ("Drop here"): variant = the resource, amount = units.
+  // Collect takes from piles before natural sources. Removed when emptied.
+  { name: 'pile', resource: null, amount: 0, usedUp: 0 },
 ];
+
+// ---------------------------------------------------------------------------------------------
+// Resources. The id is the index. Each lists where a worker gets it: objects (their amount goes
+// down one unit per gathering) and cells (a whole load at once, then the cell is gone).
+// world.stock holds one counter per player per resource, at p * RESOURCES.length + id.
+// ---------------------------------------------------------------------------------------------
+
+export const RES_WOOD = 0, RES_STONE = 1, RES_IRON_ORE = 2, RES_FOOD = 3, RES_SULFUR = 4;
+export const RESOURCES = [
+  { name: 'wood', objects: [OBJ_PINE, OBJ_LEAF_TREE], cells: [] },
+  { name: 'stone', objects: [OBJ_BOULDER], cells: [STONE] },
+  { name: 'iron ore', objects: [], cells: [IRON_ORE] },
+  { name: 'food', objects: [OBJ_CROP, OBJ_BUSH], cells: [] },
+  { name: 'sulfur', objects: [], cells: [SULFUR] },
+];
+
+export const MAX_PLAYERS = 8;   // players 0..7 (also the bits of world.known)
 
 // ---------------------------------------------------------------------------------------------
 // Map generator. Sizes are in tiles, heights in levels. "Per side" counts are for one castle's
@@ -243,3 +264,39 @@ export const DIG_NONE = 0, DIG_DOWN = 1, DIG_LEVEL = 2, DIG_UP = 3;
 // three directions (a block of 5 by 5 by 5 with 2): the walls of its tunnels a couple of cells
 // deep, and the ground just under where it walks.
 export const KNOW_RADIUS = 2;
+
+// ---------------------------------------------------------------------------------------------
+// Scrolls, directives, loads and stores (the workers' brains: directives.js, scrolls.js)
+// ---------------------------------------------------------------------------------------------
+
+export const LOAD_MAX = 5;          // units a worker carries, all of one resource
+export const GATHER_TICKS = 20;     // ticks to gather one unit
+// Ticks to take a load from a store or a pile, or to put one into a store or on the ground.
+export const HANDOVER_TICKS = 10;
+// A worker is at a store (world.stores; for now the castle gate tile) when it is within
+// STORE_REACH tiles of the store's tile in both directions and its feet are at most STORE_REACH
+// levels above or below that tile's ground. "Home" is the castle gate, reached the same way.
+export const STORE_REACH = 2;
+export const STUCK_SHOW = 100;      // ticks a worker stays marked as stuck after its last trouble
+export const MAX_STEPS = 16;        // steps per list; also the most steps that may end in one tick
+export const MAX_SCROLLS = 32;      // named scrolls per player
+export const MAX_CUSTOM_SCROLLS = 256; // one-off scrolls per player (they vanish with their last follower)
+export const NAME_MAX = 24;         // characters in a scroll's name (after trimming)
+export const SCROLL_COLOURS = 8;    // colour numbers 0..7
+export const LIMIT_TICKS_MAX = 36000; // the longest time limit a step may carry (30 minutes)
+export const LIMIT_TILES_MAX = 1000;  // the longest tile limit
+export const REPEAT_TIMES_MAX = 999;  // Repeat's "times" (0 = for ever)
+export const ASSIGN_MAX = 4096;       // most worker handles in one command
+export const BLAST_RADIUS_MAX = 8;    // the development blast, as a command
+
+// The three lists of a scroll.
+export const LIST_MAIN = 0, LIST_STUCK = 1, LIST_DONE = 2;
+export const LISTS = 3;
+
+// A step is STEP_SIZE whole numbers: [directive, a, b, c, limitKind, limit].
+export const STEP_SIZE = 6;
+export const LIMIT_NONE = 0, LIMIT_TICKS = 1, LIMIT_TILES = 2;
+
+// New workers (step.js): every spawnTicks ticks each castle whose owner has fewer than
+// workerCap live workers lets one out at its gate. workerCap 0 switches this off (the default).
+export const DEFAULT_RULES = { spawnTicks: 40, workerCap: 0 };

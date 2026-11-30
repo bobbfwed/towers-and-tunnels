@@ -15,6 +15,18 @@
 // interrupt a digger exactly as they interrupt a walker.
 // Whenever a worker comes to be in a new cell (a step done, a landing, a push-up, a dig done),
 // its owner learns the cells around it (known.js).
+//
+// Workers with a brain (all but SCROLL_RAW ones, and raw ones halted or sent home:
+// directives.js) are driven through a few fields, set by think() at the moment the body decides
+// the next move:
+//   - moving = 0: it stands still (a standing action, waiting, idle, halted);
+//   - followPath (or homing): on a road tile it follows the road (roadStep below);
+//   - pacing: it neither digs nor follows roads; homing: it never digs;
+//   - where a brainless worker would turn around (wall, cliff, map edge, bedrock in a digger's
+//     way), a brained one raises `blocked` and stands, and its brain decides what to do.
+// A worker without a brain walks in its direction and turns around when blocked, as before.
+//
+// After the workers, new workers come out of the gates when world.rules switch that on.
 // Workers are stepped in slot order and look at nothing but the world, so every device that
 // runs the same ticks from the same state reaches the same state. Whole numbers only, and
 // nothing is created per tick.
@@ -22,12 +34,16 @@
 import {
   LEVELS, MATERIALS, AIR, BODY, W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIG_NONE, DIG_NEVER,
   DIR_DX, DIR_DY, DIR_OPPOSITE, WALK_TICKS, WALK_TICKS_DIAGONAL, SAFE_FALL,
-  FALL_TICKS_PER_LEVEL, DROWN_DEPTH, DROWN_TICKS, PUSH_UP_LEVELS,
+  FALL_TICKS_PER_LEVEL, DROWN_DEPTH, DROWN_TICKS, PUSH_UP_LEVELS, FLAG_PATH, MAX_PLAYERS,
+  RESOURCES,
 } from './constants.js';
 import { setCell } from './world.js';
-import { killWorker } from './workers.js';
+import { killWorker, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_RAW } from './workers.js';
 import { markKnownByWorker } from './known.js';
 import { hash32 } from './rng.js';
+import { think, stepTimeUp } from './directives.js';
+import { spawnFromGates } from './spawn.js';
+import { scrollsChecksum } from './scrolls.js';
 
 // Lookup tables built once, so the rules read a byte instead of an object property.
 const SOLID = new Uint8Array(256);
@@ -46,6 +62,7 @@ const OPPOSITE = Uint8Array.from(DIR_OPPOSITE);
 // Even directions are side steps, odd ones diagonals.
 const STEP_TICKS = Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7],
   (d) => ((d & 1) === 0 ? WALK_TICKS : WALK_TICKS_DIAGONAL));
+const STEP_TICKS_MAX = 0xffffffff;
 
 /** Advances the whole simulation by one tick. */
 export function stepWorld(world) {
@@ -54,11 +71,26 @@ export function stepWorld(world) {
   // ws.count can shrink during the loop (a worker dies); reading it each time is right.
   for (let i = 0; i < ws.count; i++) {
     const s = ws.state[i];
+    if (s === W_NONE) continue;
+    // The brain's clocks: the stuck mark fades; the time in the current step runs (not while
+    // halted or sent home, when the step is put aside, nor once the list has finished).
+    if (ws.stuckTimer[i] !== 0) ws.stuckTimer[i]--;
+    if (ws.scroll[i] >= 0 && ws.halted[i] === 0 && ws.idle[i] === 0 && ws.homeward[i] === 0 &&
+      ws.homing[i] !== HOME_ORDER && ws.stepTicks[i] !== STEP_TICKS_MAX) ws.stepTicks[i]++;
     if (s === W_WALK) stepWalker(world, ws, i);
     else if (s === W_FALL) stepFaller(world, ws, i);
     else if (s === W_DROWN) stepDrowner(world, ws, i);
     else if (s === W_DIG) stepDigger(world, ws, i);
   }
+  const rules = world.rules;
+  if (rules.workerCap > 0 && rules.spawnTicks > 0 && world.tick % rules.spawnTicks === 0) {
+    spawnFromGates(world);
+  }
+}
+
+/** Does worker i have a brain (directives.js) that decides its moves? */
+function hasBrain(ws, i) {
+  return ws.scroll[i] !== SCROLL_RAW || ws.halted[i] !== 0 || ws.homing[i] !== 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -202,21 +234,31 @@ function mayWalk(world, ws, i) {
  * A digger first digs out the place it wants to stand in, if that holds solid cells.
  */
 function decide(world, ws, i, advance) {
-  const d = ws.dir[i];
+  const brain = hasBrain(ws, i);
+  if (brain) think(world, i);
+  if (ws.moving[i] === 0) { stopMove(ws, i); return; }
+  const pacing = ws.pacing[i] !== 0, homing = ws.homing[i] !== 0;
+  // A pacing worker walks straight to and fro; one going home never digs.
+  const mode = pacing || homing ? DIG_NONE : ws.dig[i];
+  let d = ws.dir[i];
+  if (!pacing && mode === DIG_NONE && (ws.followPath[i] !== 0 || homing) &&
+    (world.flags[ws.y[i] * world.width + ws.x[i]] & FLAG_PATH) !== 0) {
+    d = roadStep(world, ws, i, d);
+  }
   const nx = ws.x[i] + DX[d], ny = ws.y[i] + DY[d];
   const z = ws.z[i];
   let f = -1;
   if (nx >= 0 && ny >= 0 && nx < world.width && ny < world.height) {
     const cells = world.cells;
     const b = (ny * world.width + nx) * LEVELS;
-    const mode = ws.dig[i];
     if (mode !== DIG_NONE) {
       // The place it wants: feet one lower, level or one higher. Only its two cells count; with
       // nothing solid in them it simply walks by the rules below, like anyone else.
       const g = z + DIG_RISE[mode];
       const work = digWork(cells, b, g);
       if (work === DIG_NEVER) {
-        ws.dir[i] = OPPOSITE[d];
+        if (brain) ws.blocked[i] = 1;
+        else ws.dir[i] = OPPOSITE[d];
         stopMove(ws, i);
         return;
       }
@@ -238,14 +280,59 @@ function decide(world, ws, i, advance) {
   }
   if (f < 0) {
     // A wall, a cliff, too little headroom, bedrock in a digger's way or the map edge: turn
-    // around, try again next tick.
-    ws.dir[i] = OPPOSITE[d];
+    // around, try again next tick. A worker with a brain stands and reports it instead.
+    if (brain) ws.blocked[i] = 1;
+    else ws.dir[i] = OPPOSITE[d];
     stopMove(ws, i);
     return;
   }
   ws.tx[i] = nx; ws.ty[i] = ny; ws.tz[i] = f;
   ws.moveTicks[i] = STEP_TICKS[d];
   ws.moveDone[i] = advance ? 1 : 0;
+  ws.lastStep[i] = d;
+}
+
+/**
+ * Following a road, for a worker standing on a road tile: among the 8 tiles around it, leaving
+ * out the one it just came from, the road tiles it can step to (level, one down or one up), the
+ * one whose direction is closest to the way it faces. When two are equally close (45 degrees or
+ * 90 degrees either side), the one where the road goes on (the tile one more step the same way is
+ * road too) wins, so a worker gets round a bend of a two-wide road instead of stepping onto the
+ * lane's last tile; if that does not decide, the one first found going clockwise from the facing.
+ * Nothing within 90 degrees: straight on (off the road). Returns the direction of the step to
+ * take; the facing itself does not change.
+ */
+function roadStep(world, ws, i, d) {
+  const last = ws.lastStep[i];
+  const back = last === NO_STEP ? NO_STEP : OPPOSITE[last];
+  if (roadCandidate(world, ws, i, d, back)) return d;
+  for (let k = 1; k <= 2; k++) {
+    const cw = (d + k) & 7, ccw = (d - k) & 7;  // clockwise first
+    const a = roadCandidate(world, ws, i, cw, back);
+    const b = roadCandidate(world, ws, i, ccw, back);
+    if (a && b) return roadGoesOn(world, ws, i, ccw) && !roadGoesOn(world, ws, i, cw) ? ccw : cw;
+    if (a) return cw;
+    if (b) return ccw;
+  }
+  return d;
+}
+
+/** Is the tile in direction s a road tile worker i can step to (and not the one it came from)? */
+function roadCandidate(world, ws, i, s, back) {
+  if (s === back) return false;
+  const nx = ws.x[i] + DX[s], ny = ws.y[i] + DY[s];
+  if (nx < 0 || ny < 0 || nx >= world.width || ny >= world.height) return false;
+  const t = ny * world.width + nx;
+  if ((world.flags[t] & FLAG_PATH) === 0) return false;
+  const b = t * LEVELS, z = ws.z[i], cells = world.cells;
+  return standable(cells, b, z) || standable(cells, b, z - 1) || standable(cells, b, z + 1);
+}
+
+/** Is the tile two steps from worker i in direction s road (the road goes on that way)? */
+function roadGoesOn(world, ws, i, s) {
+  const nx = ws.x[i] + 2 * DX[s], ny = ws.y[i] + 2 * DY[s];
+  if (nx < 0 || ny < 0 || nx >= world.width || ny >= world.height) return false;
+  return (world.flags[ny * world.width + nx] & FLAG_PATH) !== 0;
 }
 
 /** A falling worker has come to rest: it drowns, dies of the height, or walks on. */
@@ -276,6 +363,8 @@ function stepWalker(world, ws, i) {
   // decides its next step in the same tick, so it walks on without a pause.
   ws.x[i] = ws.tx[i]; ws.y[i] = ws.ty[i]; ws.z[i] = ws.tz[i];
   stopMove(ws, i);
+  // The brain counts the tiles walked in its step (for tile limits); pacing does not count.
+  if (ws.pacing[i] === 0 && ws.scroll[i] >= 0 && ws.stepTiles[i] < 65535) ws.stepTiles[i]++;
   markKnownByWorker(world, i);
   if (!unstick(world, ws, i)) return;
   if (!mayWalk(world, ws, i)) return;
@@ -287,6 +376,12 @@ function stepDigger(world, ws, i) {
   // falls), deep water (it drowns). Falling and drowning forget the dig.
   if (!unstick(world, ws, i)) return;
   if (!mayWalk(world, ws, i)) return;
+  // A step's time limit ends it whatever the worker was doing, also in the middle of a dig.
+  if (ws.scroll[i] >= 0 && stepTimeUp(world, i)) {
+    abandonDig(ws, i);
+    decide(world, ws, i, true);
+    return;
+  }
   if (ws.state[i] !== W_DIG || ws.dir[i] !== ws.digDir[i]) {
     // Pushed up, or turned around while digging: the dig is abandoned, and it decides again as
     // a walker standing still would.
@@ -377,14 +472,31 @@ function mixWorker(ws, i) {
   h = hash32(h ^ (ws.tx[i] | (ws.ty[i] << 16)));
   h = hash32(h ^ (ws.tz[i] | (ws.moveTicks[i] << 8) | (ws.moveDone[i] << 16) | (ws.fallen[i] << 24)));
   h = hash32(h ^ (ws.timer[i] | (ws.digTotal[i] << 16)));
-  return hash32(h ^ (ws.dig[i] | (ws.digDir[i] << 8) | (ws.digZ[i] << 16)));
+  h = hash32(h ^ (ws.dig[i] | (ws.digDir[i] << 8) | (ws.digZ[i] << 16)));
+  // The body's new fields and the brain's.
+  h = hash32(h ^ (ws.gen[i] | (ws.moving[i] << 16) | (ws.followPath[i] << 17) |
+    (ws.homing[i] << 18) | (ws.blocked[i] << 20) | (ws.lastStep[i] << 21) | (ws.action[i] << 25)));
+  h = hash32(h ^ (ws.actTimer[i] | (ws.loadRes[i] << 16) | (ws.loadAmount[i] << 24)));
+  h = hash32((h + ws.actTarget[i]) | 0);
+  h = hash32((h + ws.scroll[i]) | 0);
+  h = hash32(h ^ (ws.list[i] | (ws.step[i] << 8) | (ws.stepBegun[i] << 16) | (ws.resumeStep[i] << 24)));
+  h = hash32((h + ws.stepTicks[i]) | 0);
+  h = hash32(h ^ (ws.stepTiles[i] | (ws.stuckTimer[i] << 16)));
+  h = hash32(h ^ (ws.halted[i] | (ws.idle[i] << 8) | (ws.pacing[i] << 16) | (ws.homeward[i] << 24)));
+  const base = i * REPEAT_SLOTS;
+  for (let r = 0; r < REPEAT_SLOTS; r++) {
+    const v = ws.repeat[base + r];
+    if (v !== 0) h = hash32(h ^ (r | (v << 8)));
+  }
+  return h;
 }
 
 /**
  * One unsigned 32-bit number over everything that must be equal on every device: the cells and
  * objects (world.checksum covers both), what each player knows (world.knownSum), the tiles'
- * flags, the tick, and every live worker, including the order free slots will be reused in.
- * Computed on demand, not kept running (except the parts named, which are).
+ * flags, the tick, every live worker, the order free slots will be reused in and the
+ * generation of every slot, the stock, the scrolls (names included), the gate scrolls and the
+ * rules. Computed on demand, not kept running (except the parts named, which are).
  */
 export function stateChecksum(world) {
   let h = hash32((world.checksum ^ 0x57a7e5) | 0);
@@ -406,5 +518,16 @@ export function stateChecksum(world) {
   h = hash32(h ^ workerSum);
   h = hash32((h + ws.alive + Math.imul(ws.used, 65536)) | 0);
   for (let k = 0; k < ws.freeCount; k++) h = hash32((h + ws.free[k]) | 0);
+  for (let k = 0; k < ws.used; k++) h = hash32((h + ws.gen[k]) | 0);
+
+  const stock = world.stock;
+  for (let k = 0; k < MAX_PLAYERS * RESOURCES.length; k++) h = hash32((h + stock[k]) | 0);
+  h = hash32(h ^ scrollsChecksum(world));
+  const stores = world.stores;
+  for (let k = 0; k < stores.length; k++) {
+    h = hash32(h ^ (stores[k].owner | (stores[k].x << 4) | (stores[k].y << 18)));
+  }
+  h = hash32((h + world.rules.spawnTicks) | 0);
+  h = hash32((h + world.rules.workerCap) | 0);
   return h;
 }

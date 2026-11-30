@@ -36,7 +36,7 @@ import {
 } from './constants.js';
 import { createRng, rngInt, rngRange, hash2, hash3, hash32 } from './rng.js';
 import { valueNoise1, valueNoise2, isqrt } from './noise.js';
-import { createWorld, finishBulk, addObject } from './world.js';
+import { createWorld, finishBulk, addObject, addStore } from './world.js';
 
 const RAVINE_DRY = 1, RAVINE_POOL = 2;     // values in g.ravine
 const BIG = 1 << 20;
@@ -165,6 +165,8 @@ function placeCastles(g) {
     { x, y, gateX, gateY, owner: 0 },
     { x: W - 1 - x, y: H - 1 - y, gateX: W - 1 - gateX, gateY: H - 1 - gateY, owner: 1 },
   ];
+  // Each castle's gate is its owner's store (where workers take and drop loads).
+  for (const c of g.world.castles) addStore(g.world, c.owner, c.gateX, c.gateY);
   const clear2 = CASTLE_KEEP_CLEAR * CASTLE_KEEP_CLEAR;
   for (let ty = 0; ty < H; ty++) {
     for (let tx = 0; tx < W; tx++) {

@@ -15,12 +15,58 @@
 // to: the tile next to it in direction digDir, feet at level digZ (head at digZ + 1). It needs
 // digTotal ticks in all and `timer` of them are left; then the cells go and it walks on.
 //
+// The body (step.js) also reads `moving` (0: it stands still), `followPath` (follow roads) and
+// `homing` (walking home: follows roads, never digs), and raises `blocked` instead of turning
+// around by itself when a brain drives it. The brain (directives.js) reads and writes the rest:
+// the scroll and the place in it, the load, the standing action and its timer, halted, idle,
+// homeward, pacing and the stuck timer.
+//
+// workers.scroll is the slot of the scroll it follows, or one of two special values:
+//   SCROLL_NONE (-1): no scroll. Such a worker goes home and waits at its gate (homeward, then
+//     idle), as one whose list has finished does. Assigning "no scroll" and the gate rule give
+//     this.
+//   SCROLL_RAW (-2): no brain at all, what spawnWorker gives: it walks in `dir` and turns around
+//     when blocked, as workers always did (the page's crowds, and the milestone 1 tests). Only
+//     the quick orders (halt, home) take hold of it.
+//
+// A worker is named outside the simulation by a HANDLE: its slot plus the slot's generation,
+// which goes up whenever the slot is freed, so an order aimed at a dead worker can never hit the
+// next worker to get the same slot.
+//
 // The rules that move workers are in step.js. This file only stores them.
 
-import { LEVELS, W_NONE, W_WALK, W_DIG, DIG_NONE, DIG_UP } from './constants.js';
+import {
+  LEVELS, MATERIALS, W_NONE, W_WALK, W_FALL, W_DIG, DIG_NONE, DIG_UP, FALL_TICKS_PER_LEVEL,
+  MAX_STEPS, LISTS,
+} from './constants.js';
 import { markKnownByWorker, KNOWN_NOWHERE } from './known.js';
+import { releaseScroll } from './scrolls.js';
 
 const WORKERS_START = 256; // first capacity; doubles when full
+// Handles keep the slot in the low 16 bits, so there can be at most this many slots, and the
+// generation in the 15 bits above, so a handle is a positive 31-bit number.
+export const WORKER_SLOTS_MAX = 65536;
+const GEN_MASK = 0x7fff;
+
+export const SCROLL_NONE = -1, SCROLL_RAW = -2;
+
+/** Value of lastStep before a worker has taken a step (or after it turned around). */
+export const NO_STEP = 8;
+/** Repeat counters per worker: one per step of each list. */
+export const REPEAT_SLOTS = LISTS * MAX_STEPS;
+
+// Standing actions (workers.action): what a worker standing still is busy with, for
+// workers.actTimer more ticks. actTarget names what it works on.
+export const ACT_NONE = 0;
+export const ACT_GATHER = 1;      // gathering one unit from an object; actTarget = object slot
+export const ACT_GATHER_CELL = 2; // gathering a load from a cell; actTarget = cell index
+export const ACT_TAKE = 3;        // taking a load from its store
+export const ACT_DROP = 4;        // putting its load into its store
+export const ACT_TAKE_PILE = 5;   // taking from a pile on the ground; actTarget = object slot
+export const ACT_DROP_HERE = 6;   // putting its load on the ground as a pile
+
+// workers.homing: 1 while a Go home step drives it, 2 while the quick order "home" does.
+export const HOME_STEP = 1, HOME_ORDER = 2;
 
 /** An empty worker store with room for `capacity` workers. */
 export function createWorkers(capacity = WORKERS_START) {
@@ -31,7 +77,8 @@ export function createWorkers(capacity = WORKERS_START) {
     capacity,
     state: new Uint8Array(capacity),   // W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG
     owner: new Uint8Array(capacity),   // player number
-    dir: new Uint8Array(capacity),     // 0..7, see DIR_DX / DIR_DY: the way it walks and faces
+    dir: new Uint8Array(capacity),     // 0..7, see DIR_DX / DIR_DY: the way it faces (and walks,
+                                       //   unless it follows a road)
     x: new Uint16Array(capacity),      // tile it belongs to
     y: new Uint16Array(capacity),
     z: new Uint8Array(capacity),       // level of its feet cell
@@ -52,12 +99,47 @@ export function createWorkers(capacity = WORKERS_START) {
     knownAt: new Uint32Array(capacity).fill(KNOWN_NOWHERE),
     free: new Uint32Array(capacity),     // freed slots waiting to be reused, used as a stack
     freeCount: 0,
+
+    // --- the body's new fields ---
+    gen: new Uint16Array(capacity),      // generation of the slot (see workerHandle)
+    moving: new Uint8Array(capacity),    // 0: stands still; 1: walks on
+    followPath: new Uint8Array(capacity), // 1: follows roads while walking
+    homing: new Uint8Array(capacity),    // 0, HOME_STEP or HOME_ORDER (follows roads, no digging)
+    blocked: new Uint8Array(capacity),   // raised by the body for a brain: could not take a step
+    lastStep: new Uint8Array(capacity),  // direction of the last step taken, NO_STEP for none
+    action: new Uint8Array(capacity),    // standing action, ACT_*
+    actTimer: new Uint16Array(capacity), // ticks left of it
+    actTarget: new Int32Array(capacity).fill(-1), // what it works on (object slot or cell index)
+
+    // --- the brain's fields ---
+    scroll: new Int32Array(capacity).fill(SCROLL_RAW), // SLOT in world.scrolls of its scroll,
+                                         //   or SCROLL_NONE, or SCROLL_RAW (see above)
+    list: new Uint8Array(capacity),      // LIST_MAIN, LIST_STUCK or LIST_DONE
+    step: new Uint8Array(capacity),      // step number in that list (= its length when finished)
+    stepBegun: new Uint8Array(capacity), // 1 once the step's start (turning, digging mode) is done
+    stepTicks: new Uint32Array(capacity), // ticks spent in the step
+    stepTiles: new Uint16Array(capacity), // tiles walked in the step (not counting pacing)
+    resumeStep: new Uint8Array(capacity), // main-list step to go back to after "when stuck"
+    loadRes: new Uint8Array(capacity),   // resource carried (meaningless when loadAmount is 0)
+    loadAmount: new Uint8Array(capacity), // units carried, 0..LOAD_MAX
+    halted: new Uint8Array(capacity),    // 1: stands still, keeps its place in the scroll
+    idle: new Uint8Array(capacity),      // 1: nothing to do, waiting at its gate
+    homeward: new Uint8Array(capacity),  // 1: nothing to do, on its way home to wait there
+    stuckTimer: new Uint16Array(capacity), // > 0: shown as stuck; counts down every tick
+    pacing: new Uint8Array(capacity),    // 0 no; back and forth between barriers after trouble:
+                                         //   1 facing away from where the trouble was, 2 toward it
+    repeat: new Uint16Array(capacity * REPEAT_SLOTS), // Repeat counters, REPEAT_SLOTS per worker
   };
 }
 
-// The per-worker arrays, by name, so growing and copying cannot forget one.
+// The per-worker arrays, by name, so growing and copying cannot forget one. `repeat` holds
+// REPEAT_SLOTS entries per worker and is copied the same way (set copies the whole array).
 const FIELDS = ['state', 'owner', 'dir', 'x', 'y', 'z', 'tx', 'ty', 'tz', 'moveTicks',
-  'moveDone', 'fallen', 'timer', 'dig', 'digDir', 'digZ', 'digTotal', 'knownAt', 'free'];
+  'moveDone', 'fallen', 'timer', 'dig', 'digDir', 'digZ', 'digTotal', 'knownAt', 'free',
+  'gen', 'moving', 'followPath', 'homing', 'blocked', 'lastStep', 'action', 'actTimer',
+  'actTarget', 'scroll', 'list', 'step', 'stepBegun', 'stepTicks', 'stepTiles', 'resumeStep',
+  'loadRes', 'loadAmount', 'halted', 'idle', 'homeward', 'stuckTimer', 'pacing', 'repeat'];
+
 
 /** A full independent copy of a worker store (for cloneWorld). */
 export function cloneWorkers(ws) {
@@ -83,10 +165,24 @@ function growWorkers(world) {
   return grown;
 }
 
+/** Puts the brain and body fields of slot i in their starting state: no brain, walking on. */
+function resetMind(ws, i) {
+  ws.moving[i] = 1; ws.followPath[i] = 0; ws.homing[i] = 0; ws.blocked[i] = 0;
+  ws.lastStep[i] = NO_STEP;
+  ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
+  ws.scroll[i] = SCROLL_RAW; ws.list[i] = 0; ws.step[i] = 0; ws.stepBegun[i] = 0;
+  ws.stepTicks[i] = 0; ws.stepTiles[i] = 0; ws.resumeStep[i] = 0;
+  ws.loadRes[i] = 0; ws.loadAmount[i] = 0;
+  ws.halted[i] = 0; ws.idle[i] = 0; ws.homeward[i] = 0; ws.stuckTimer[i] = 0; ws.pacing[i] = 0;
+  ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
+}
+
 /**
  * Puts a new worker on the ground of tile (x, y), facing `dir`: its feet go in the first cell
- * above world.top. It starts standing and decides its first step on its next tick. Returns its
- * slot, or -1 if the tile is outside the map.
+ * above world.top. It starts standing and decides its first step on its next tick. It has no
+ * brain (SCROLL_RAW): it walks in `dir` and turns around when blocked; assignScroll
+ * (directives.js) gives it one. Returns its slot, or -1 if the tile
+ * is outside the map (or every one of the WORKER_SLOTS_MAX slots is taken).
  */
 export function spawnWorker(world, owner, x, y, dir) {
   if (x < 0 || y < 0 || x >= world.width || y >= world.height) return -1;
@@ -95,6 +191,7 @@ export function spawnWorker(world, owner, x, y, dir) {
   if (ws.freeCount > 0) {
     i = ws.free[--ws.freeCount];
   } else {
+    if (ws.used >= WORKER_SLOTS_MAX) return -1;
     if (ws.used === ws.capacity) ws = growWorkers(world);
     i = ws.used++;
   }
@@ -112,6 +209,7 @@ export function spawnWorker(world, owner, x, y, dir) {
   ws.dig[i] = DIG_NONE;
   ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
   ws.knownAt[i] = KNOWN_NOWHERE;
+  resetMind(ws, i);
   if (i >= ws.count) ws.count = i + 1;
   ws.alive++;
   // A new worker sees the ground around where it comes out.
@@ -130,18 +228,56 @@ export function setWorkerDig(world, i, mode) {
   if (!(mode >= DIG_NONE && mode <= DIG_UP) || (mode | 0) !== mode) return false;
   if (ws.dig[i] === mode) return true;
   ws.dig[i] = mode;
-  if (ws.state[i] === W_DIG) {
-    ws.state[i] = W_WALK;
-    ws.timer[i] = 0;
-    ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
-  }
+  if (ws.state[i] === W_DIG) abandonWorkerDig(world, i);
   return true;
 }
+
+/**
+ * A worker cutting at a place (W_DIG) stops and stands, a walker again until it decides its next
+ * move. The digging mode stays. Does nothing to a worker that is not digging.
+ */
+export function abandonWorkerDig(world, i) {
+  const ws = world.workers;
+  if (ws.state[i] !== W_DIG) return;
+  ws.state[i] = W_WALK;
+  ws.timer[i] = 0;
+  ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
+}
+
+/**
+ * After a cell under tile (x, y) was removed in the middle of a tick: every worker with a slot
+ * below `before` (already stepped this tick) standing there with nothing under its feet starts
+ * falling now, so no worker is left walking on air at the end of a tick. Later slots see it
+ * themselves.
+ */
+export function dropUnsupported(world, x, y, before) {
+  const ws = world.workers;
+  const cells = world.cells;
+  const b = (y * world.width + x) * LEVELS;
+  for (let j = 0; j < before; j++) {
+    const s = ws.state[j];
+    if (s === W_NONE || s === W_FALL || ws.x[j] !== x || ws.y[j] !== y) continue;
+    if (isSolidCell(cells[b + ws.z[j] - 1])) continue;
+    if (s === W_DIG) abandonWorkerDig(world, j);
+    ws.state[j] = W_FALL;
+    ws.fallen[j] = 0;
+    ws.tx[j] = ws.x[j]; ws.ty[j] = ws.y[j]; ws.tz[j] = ws.z[j] - 1;
+    ws.moveTicks[j] = FALL_TICKS_PER_LEVEL;
+    ws.moveDone[j] = 0;
+  }
+}
+
+// Solid materials, for dropUnsupported.
+const SOLID = new Uint8Array(256);
+for (let m = 0; m < MATERIALS.length; m++) SOLID[m] = MATERIALS[m].solid ? 1 : 0;
+function isSolidCell(m) { return SOLID[m] === 1; }
 
 /** Frees the slot of worker i. Returns true if it was alive. */
 export function killWorker(world, i) {
   const ws = world.workers;
   if (i < 0 || i >= ws.count || ws.state[i] === W_NONE) return false;
+  // Its scroll loses a follower (a custom scroll with none left goes).
+  if (ws.scroll[i] >= 0) releaseScroll(world, ws.scroll[i]);
   ws.state[i] = W_NONE;
   // Clear the rest, so a free slot holds nothing that could differ between devices.
   ws.owner[i] = 0; ws.dir[i] = 0;
@@ -150,6 +286,10 @@ export function killWorker(world, i) {
   ws.moveTicks[i] = 0; ws.moveDone[i] = 0; ws.fallen[i] = 0; ws.timer[i] = 0;
   ws.dig[i] = 0; ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
   ws.knownAt[i] = KNOWN_NOWHERE;
+  resetMind(ws, i);
+  ws.moving[i] = 0; ws.lastStep[i] = 0;
+  // A new generation: handles to the dead worker no longer match this slot.
+  ws.gen[i] = (ws.gen[i] + 1) & GEN_MASK;
   ws.free[ws.freeCount++] = i;
   ws.alive--;
   if (i === ws.count - 1) {
@@ -158,6 +298,20 @@ export function killWorker(world, i) {
     ws.count = c;
   }
   return true;
+}
+
+/** The handle of the worker in slot i: slot and generation in one positive whole number. */
+export function workerHandle(world, i) {
+  return ((world.workers.gen[i] << 16) | i) >>> 0;
+}
+
+/** The slot of the live worker a handle names, or -1 if it is dead, stale or malformed. */
+export function workerFromHandle(world, handle) {
+  if (!Number.isInteger(handle) || handle < 0 || handle > 0x7fffffff) return -1;
+  const ws = world.workers;
+  const i = handle & 0xffff;
+  if (i >= ws.count || ws.state[i] === W_NONE || ws.gen[i] !== handle >>> 16) return -1;
+  return i;
 }
 
 /**
