@@ -1,6 +1,8 @@
 // The page: starts a match (src/match.js), runs the simulation at its fixed rate, draws it, and
 // lets the player at this screen (player 0) look around, look underground (the "Underground"
-// panel), select his workers and give them the quick orders. Player 1 is the stand-in bot.
+// panel), select his workers, give them the quick orders, and direct them with order scrolls:
+// the shelf along the bottom (hand out, gate, select by scroll), the editor (with the path
+// preview) and the roster. Player 1 is the stand-in bot.
 //
 // Every player action is a command passed to issue() below, the one door into the world: the
 // interface never writes to the world itself. Online play will hook in there (send to the host
@@ -27,6 +29,12 @@ import { createHud } from './ui/hud.js';
 import { createUndergroundControl } from './ui/underground.js';
 import { createSelection, pickWorker, workersInBox, PICK_RADIUS_MOUSE, PICK_RADIUS_TOUCH } from './ui/select.js';
 import { createPanels } from './ui/panels.js';
+import { createShelf, GATE_SVG, esc } from './ui/shelf.js';
+import { createEditor } from './ui/editor.js';
+import { createRosterPanel } from './ui/roster.js';
+import { createWorldLabel } from './ui/labels.js';
+import { handOut, setGate } from './ui/orders.js';
+import { findScroll } from './sim/scrolls.js';
 import { versionText } from './version.js';
 
 const BLAST_RADIUS = Math.min(4, BLAST_RADIUS_MAX);
@@ -83,7 +91,149 @@ const selection = createSelection(world, PLAYER);
 const panels = createPanels(hudRoot, {
   world, player: PLAYER, selection, issue, ticker, dev, touch,
   sheet: { canvas: renderer.markers.sheet, cells: renderer.markers.cells },
+  onLine: (slots, scrollSlot) => { if (scrollUi) scrollUi.refreshScrollButtons(scrollSlot); },
 });
+const pic = panels.pic;
+const ctx = { world, player: PLAYER, issue };
+
+// The order-scroll interface (shelf, editor, path preview, roster) is part built: its wiring
+// below is complete, but it has no CSS yet and is not called from the frame loop. Switched off
+// until that is done (see .claude/briefs/m2c-handover.md).
+const SCROLL_UI = false;
+let scrollUi = null;
+if (SCROLL_UI) scrollUi = setUpScrollUi();
+
+function setUpScrollUi() {
+
+/** Makes these slots the selection; with focus, the camera goes to them too. */
+function selectSlots(slots, focus = false) {
+  selection.set(slots);
+  selection.refresh();
+  if (focus && slots.length) focusOn(slots);
+  panels.refreshSoon();
+}
+
+/** Moves the camera (smoothly) to the middle of these workers, a little closer if far out. */
+function focusOn(slots) {
+  const ws = world.workers;
+  let sx = 0, sy = 0, n = 0;
+  for (const i of slots) { sx += ws.x[i] + 0.5; sy += ws.y[i] + 0.5; n++; }
+  if (!n) return;
+  cam.goal.x = sx / n;
+  cam.goal.y = sy / n;
+  cam.goal.distance = Math.min(cam.goal.distance, 70);
+  underground.userMoved();
+}
+
+// --- the scroll shelf, the editor, the roster ---
+const editor = createEditor(hudRoot, {
+  ctx, selection, cam, renderer, pic, touch,
+  onSaved: () => { shelf.refreshSoon(); panels.refreshSoon(); },
+});
+const roster = createRosterPanel(hudRoot, {
+  ctx, pic, select: selectSlots,
+  edit: (o) => openEditor(o),
+});
+const shelf = createShelf(hudRoot, {
+  ctx, selection, pic,
+  edit: (o) => openEditor(o),
+  roster: () => { if (editor.isOpen) editor.close(); roster.toggle(); },
+  select: selectSlots,
+  dropTarget: cardTarget,
+  drop: cardDrop,
+});
+
+function openEditor(o) {
+  roster.setOpen(false);
+  return editor.open(o);
+}
+
+/** "Edit scroll" and "Custom orders" at the right end of the selection line. */
+const scrollButtons = panels.extra;
+scrollButtons.innerHTML = `
+  <button type="button" class="sel-edit" title="Edit the scroll these workers follow"><span class="long">Edit scroll</span><span class="short">Edit</span></button>
+  <button type="button" class="sel-custom" title="A one-off list for the selection, not kept on the shelf"><span class="long">+ Custom orders</span><span class="short">+ Custom</span></button>`;
+const editBtn = scrollButtons.querySelector('.sel-edit');
+let lineScroll = -1;
+function refreshScrollButtons(scrollSlot) {
+  lineScroll = scrollSlot >= 0 && world.scrolls[scrollSlot] ? scrollSlot : -1;
+  editBtn.hidden = lineScroll < 0;
+}
+editBtn.addEventListener('click', () => {
+  if (lineScroll >= 0 && world.scrolls[lineScroll]) openEditor({ mode: 'edit', id: world.scrolls[lineScroll].id });
+  editBtn.blur();
+});
+scrollButtons.querySelector('.sel-custom').addEventListener('click', (e) => {
+  openEditor({ mode: 'custom', id: lineScroll >= 0 && world.scrolls[lineScroll] ? world.scrolls[lineScroll].id : -1 });
+  e.currentTarget.blur();
+});
+
+// The label over player 0's gate: the scroll new workers get.
+const myCastle = world.castles.find((c) => c.owner === PLAYER) || null;
+const gateLabel = createWorldLabel(hudRoot, 'gate-label');
+gateLabel.show(!!myCastle);
+let gateShown = null;
+function updateGateLabel(cssW, cssH) {
+  if (!myCastle) return;
+  const id = world.gateScroll[PLAYER];
+  const slot = id >= 0 ? findScroll(world, PLAYER, id) : -1;
+  const name = slot >= 0 ? world.scrolls[slot].name : null;
+  if (name !== gateShown) {
+    gateShown = name;
+    gateLabel.html(`${GATE_SVG}<span>new workers: <b>${name === null ? 'go home' : esc(name)}</b></span>`);
+    gateLabel.el.classList.toggle('none', name === null);
+  }
+  const gx = myCastle.gateX, gy = myCastle.gateY;
+  gateLabel.place(cam, gx + 0.5, gy + 0.5, world.top[gy * world.width + gx] + 4.2, cssW, cssH);
+}
+
+/** Is tile (x, y) the player's own keep or gate (for dropping a card on it)? */
+function onOwnCastle(x, y) {
+  if (!myCastle) return false;
+  const near = (cx, cy, r) => Math.abs(x - cx) <= r && Math.abs(y - cy) <= r;
+  return near(myCastle.gateX, myCastle.gateY, 4) || near(myCastle.x, myCastle.y, 7);
+}
+
+/**
+ * What a card dragged to client point (sx, sy) would do: { kind, text, slot } (kind 'worker',
+ * 'gate', 'sel' or 'none'). NaN ends the drag.
+ */
+function cardTarget(sx, sy, id) {
+  gateLabel.el.classList.remove('target');
+  if (Number.isNaN(sx)) return null;
+  const s = findScroll(world, PLAYER, id);
+  if (s < 0) return null;
+  const name = world.scrolls[s].name;
+  const r = canvas.getBoundingClientRect(), x = sx - r.left, y = sy - r.top;
+  const i = workerAt(x, y, false);
+  if (i >= 0) return { kind: 'worker', text: `Give "${name}" to this worker`, slot: i };
+  if (pickAt(x, y) && onOwnCastle(hit.x, hit.y)) {
+    gateLabel.el.classList.add('target');
+    return { kind: 'gate', text: `New workers get "${name}"` };
+  }
+  if (selection.size) return { kind: 'sel', text: `Give "${name}" to the ${selection.size} selected` };
+  return { kind: 'none', text: 'Drop it on a worker or on the gate, or select workers first' };
+}
+
+/** A card dropped on the view: to the worker under it, the gate, or the selection. */
+function cardDrop(sx, sy, id) {
+  const t = cardTarget(sx, sy, id);
+  gateLabel.el.classList.remove('target');
+  if (!t) return false;
+  let ok = false;
+  if (t.kind === 'worker') ok = handOut(ctx, id, [workerHandle(world, t.slot)]);
+  else if (t.kind === 'gate') ok = setGate(ctx, id);
+  else if (t.kind === 'sel') ok = handOut(ctx, id, selection.handles());
+  panels.refreshSoon();
+  return ok;
+}
+
+// Still to do when this is switched on: call shelf.update(now), editor.update(now, cssW, cssH),
+// roster.update(now) and updateGateLabel(cssW, cssH) from frame(); Escape closes the editor or
+// roster before clearing the selection; a tap on an underground pill selects
+// renderer.markers.pillMembers(); window.__tt helpers.
+return { shelf, editor, roster, refreshScrollButtons, updateGateLabel, selectSlots, focusOn, openEditor };
+}
 
 /**
  * The worker of this player to put the cut through, nearest to (x, y): one of the selection if

@@ -10,6 +10,7 @@ import { createTerrain } from './terrain.js';
 import { createObjectLayer } from './objects.js';
 import { createFigureLayer } from './figures.js';
 import { createMarkerLayer } from './markers.js';
+import { createTrailLayer } from './trail.js';
 import { createUnderground } from './underground.js';
 import { setAspect } from './camera.js';
 import { deviceName, VARIANT_PLAIN, VARIANT_CUT, VARIANT_GHOST } from './gl.js';
@@ -49,6 +50,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   const objects = createObjectLayer(gl, world, look);
   const figures = createFigureLayer(gl, world, look);
   const markers = createMarkerLayer(gl, world, { scale: markerScale });
+  const trail = createTrailLayer(gl); // the scroll editor's marks on the ground (empty otherwise)
   let underground = null; // made the first time a view needs it
   const haze = look.haze;
 
@@ -242,6 +244,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
       gl.depthMask(false);
     }
     figures.drawPins(cam, cssW, cssH, stats, view);
+    if (trail.count) trail.draw(cam, stats);
     if (overlay) markers.draw(cam, cssW, cssH, stats);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
@@ -252,7 +255,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   }
 
   return {
-    gl, stats, draw, figures, markers, setView, view,
+    gl, stats, draw, figures, markers, trail, setView, view,
     get underground() { return underground; },
     get ready() { return terrain.ready && objects.ready; },
     get lost() { return lost; },

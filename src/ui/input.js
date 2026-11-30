@@ -291,6 +291,9 @@ export function createInput(canvas, cam, {
 
   const onKeyDown = (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // Letters typed into a text box (a scroll's name) are words, not camera moves.
+    const t = e.target;
+    if (t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type !== 'range'))) return;
     if (MOVE_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); }
   };
   const onKeyUp = (e) => keys.delete(e.code);

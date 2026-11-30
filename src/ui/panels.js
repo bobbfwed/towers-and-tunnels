@@ -53,7 +53,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&
  * sheet: { canvas, cells } of the marker layer (its icons are reused here), dev: show the Blast
  * toggle, touch. onPauseChange(paused) and onBlastChange(on) tell the page.
  */
-export function createPanels(root, { world, player, selection, issue, ticker, sheet, dev = false, touch = false, onBlastChange = null }) {
+export function createPanels(root, { world, player, selection, issue, ticker, sheet, dev = false, touch = false, onBlastChange = null, onLine = null }) {
   const sheetUrl = sheet.canvas.toDataURL();
   const sheetW = sheet.canvas.width / 3, sheetH = sheet.canvas.height / 3;
   /** A <span> showing a picture of the marker sheet at `size` CSS pixels. */
@@ -229,6 +229,8 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     haltBtn.querySelector('.long').textContent = resume ? 'Resume' : 'Halt';
     haltBtn.querySelector('.short').textContent = resume ? 'Resume' : 'Halt';
     haltBtn.classList.toggle('resume', resume);
+    // The page's buttons at the right end ("Edit scroll", "Custom orders").
+    if (onLine) onLine(slots, same ? s0 : -2);
   }
 
   /** The selection box, in CSS pixels of the canvas (null hides it). */
@@ -245,7 +247,9 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
   }
 
   return {
-    update, quick, setPaused, setBlast, showBox, showHold,
+    update, quick, setPaused, setBlast, showBox, showHold, pic,
+    /** Rewrite the selection line at the next update (after an order). */
+    refreshSoon() { lastBuilt = -1; },
     endHold() { box.classList.remove('hold'); },
     get paused() { return paused; },
     get blast() { return blast; },

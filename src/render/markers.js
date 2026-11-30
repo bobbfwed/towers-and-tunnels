@@ -726,5 +726,26 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
     rstats.triangles += count * 2;
   }
 
-  return { update, draw, screen, stats, sheet: sheetCanvas, cells };
+  /**
+   * The workers counted by the underground pill drawn at CSS-pixel point (sx, sy) last frame:
+   * their slots pushed to `out` (an array). Returns how many (0: no pill there).
+   */
+  function pillMembers(sx, sy, out) {
+    const n = pills.n;
+    let hit = -1;
+    for (let k = 0; k < n && hit < 0; k++) {
+      if (pills.leader[k] !== k) continue;
+      const c = pills.order[k], cnt = pills.count[k];
+      const digits = cnt >= 100 ? 3 : cnt >= 10 ? 2 : 1;
+      const halfW = ((22 + digits * DIGIT_W) / 2 + 6) * scale;
+      const cy = pills.y[c] - (PILL_H / 2 + PILL_TAIL + 6) * scale;
+      if (Math.abs(sx - pills.x[c]) <= halfW && Math.abs(sy - cy) <= (PILL_H / 2 + 6) * scale) hit = k;
+    }
+    if (hit < 0) return 0;
+    let found = 0;
+    for (let m = 0; m < n; m++) if (pills.leader[m] === hit) { out.push(pills.slot[pills.order[m]]); found++; }
+    return found;
+  }
+
+  return { update, draw, screen, stats, sheet: sheetCanvas, cells, pillMembers };
 }

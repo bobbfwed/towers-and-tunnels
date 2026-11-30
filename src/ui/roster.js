@@ -1,0 +1,141 @@
+// The roster (PLAN 4.4, the owner's mockup 5): a panel over the game listing the player's
+// scrolls, each with how many workers follow it and how many are on each of its steps right now
+// (scrollStepCounts), its stuck workers, and an Edit button; below, how many workers are waiting
+// at home, going home, halted, on custom orders and stuck. Tapping a number selects those
+// workers (the stuck ones also bring the camera to them). It is rewritten twice a second while
+// open, and only where a number changed.
+
+import { DIRECTIVES } from '../sim/directive-table.js';
+import { LISTS, MAX_STEPS, STEP_SIZE, W_NONE } from '../sim/constants.js';
+import { stepBase } from '../sim/scrolls.js';
+import { createRoster, fillRoster, scrollStepCounts } from '../sim/roster.js';
+import { stepIcon } from '../render/markers.js';
+import { shelfSlots, workersWhere } from './orders.js';
+import { stepWords } from './scroll-model.js';
+import { esc, GATE_SVG } from './shelf.js';
+
+const REFRESH_MS = 500;
+const LIST_MARKS = ['', '▲', '⚑'];
+
+/**
+ * root: the HUD element. ctx: { world, player }. pic(name, px). select(slots, focus): make these
+ * the selection. edit({ mode, id }): open the editor.
+ */
+export function createRosterPanel(root, { ctx, pic, select, edit }) {
+  const { world, player } = ctx;
+  const el = document.createElement('div');
+  el.className = 'panel roster';
+  el.hidden = true;
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', 'Roster');
+  el.innerHTML = `
+    <div class="ro-head"><h2>Roster</h2><span class="ro-sum"></span><span class="ro-gate"></span>
+      <button type="button" class="ro-close" aria-label="Close" title="Close (Esc)">×</button></div>
+    <div class="ro-table"></div>
+    <div class="ro-foot"></div>
+    <p class="ro-tip">Tap a number to select those workers. ▲ = in "when stuck", ⚑ = in "when complete".</p>`;
+  root.appendChild(el);
+  const table = el.querySelector('.ro-table'), foot = el.querySelector('.ro-foot');
+  const sum = el.querySelector('.ro-sum'), gateEl = el.querySelector('.ro-gate');
+  const counts = createRoster(), perStep = new Int32Array(LISTS * MAX_STEPS);
+  let open = false, last = -1, shown = '';
+
+  function cell(l, k, sc, n) {
+    const b = stepBase(l, k), st = sc.steps, row = DIRECTIVES[st[b]];
+    const words = stepWords(Array.from(st.subarray(b, b + STEP_SIZE)));
+    return `<button type="button" class="ro-step cat-${row ? row.category : 'move'}${n ? '' : ' zero'}" data-sel="step" data-l="${l}" data-k="${k}" title="${esc(words)}: ${n} now">
+      <span class="ico">${pic(stepIcon(st[b], st[b + 1], st[b + 2]), 13)}</span><span class="w">${LIST_MARKS[l]}${esc(words)}</span><b>${n}</b></button>`;
+  }
+
+  function build() {
+    fillRoster(world, player, counts);
+    const slots = shelfSlots(world, player);
+    const gate = world.gateScroll[player];
+    let html = '';
+    for (const s of slots) {
+      const sc = world.scrolls[s];
+      scrollStepCounts(world, s, perStep);
+      let cells = '';
+      for (let l = 0; l < LISTS; l++) for (let k = 0; k < sc.len[l]; k++) {
+        const n = perStep[l * MAX_STEPS + k];
+        if (l > 0 && n === 0) continue; // the extra lists only when someone is in them
+        cells += cell(l, k, sc, n);
+      }
+      const stuck = counts.stuck[s];
+      html += `<div class="ro-row${sc.id === gate ? ' gate' : ''}" data-slot="${s}" data-id="${sc.id}" style="--sc: var(--scroll-${sc.colour})">
+        <div class="ro-name"><b>${esc(sc.name)}</b>${sc.id === gate ? `<span class="gate-mark" title="New workers get this">${GATE_SVG}</span>` : ''}</div>
+        <button type="button" class="ro-count" data-sel="all" title="Select everyone on it">${pic('hood', 13)}<b>${counts.followers[s]}</b></button>
+        <div class="ro-steps">${cells || '<span class="ro-none">no steps: its workers go home</span>'}</div>
+        <div class="ro-end">${stuck ? `<button type="button" class="ro-stuck" data-sel="stuck" title="Select the stuck ones and go to them">▲ ${stuck} · go</button>` : ''}
+        <button type="button" class="ro-edit" title="Edit this scroll">Edit</button></div>
+      </div>`;
+    }
+    if (!slots.length) html = '<p class="ro-none">No scrolls yet. "New scroll" on the shelf writes one.</p>';
+    const f = [
+      ['idle', 'Waiting at home', counts.idle], ['homeward', 'Going home', counts.homeward], ['halted', 'Halted', counts.halted],
+      ['custom', 'On custom orders', counts.onCustom], ['stuckAll', 'Stuck', counts.stuckTotal],
+    ];
+    if (counts.raw) f.push(['raw', 'Without orders', counts.raw]);
+    const footHtml = f.map(([key, label, n]) => `<button type="button" class="ro-group${key === 'stuckAll' && n ? ' warn' : ''}${n ? '' : ' zero'}" data-group="${key}">${label} <b>${n}</b></button>`).join('');
+    const gateSc = slots.find((s) => world.scrolls[s].id === gate);
+    const gateHtml = `${GATE_SVG}new workers: <b>${gateSc !== undefined ? esc(world.scrolls[gateSc].name) : 'go home'}</b>`;
+    const sumText = `${counts.workers} workers · ${slots.length} ${slots.length === 1 ? 'scroll' : 'scrolls'}`;
+    const key = html + footHtml + gateHtml + sumText;
+    if (key === shown) return;
+    shown = key;
+    table.innerHTML = html;
+    foot.innerHTML = footHtml;
+    gateEl.innerHTML = gateHtml;
+    sum.textContent = sumText;
+  }
+
+  function update(now) {
+    if (!open || now - last < REFRESH_MS) return;
+    last = now;
+    build();
+  }
+
+  function setOpen(on) {
+    open = !!on;
+    el.hidden = !open;
+    root.classList.toggle('roster-open', open);
+    if (open) { last = -1; shown = ''; build(); last = performance.now(); }
+    return open;
+  }
+
+  /** Selects a group: from a row ('all', 'stuck', 'step' with list l and step k) or the foot. */
+  function selectGroup(kind, slot = -1, l = 0, k = 0) {
+    let list;
+    const stuckOf = (i, ws) => ws.stuckTimer[i] > 0;
+    if (kind === 'all') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === slot);
+    else if (kind === 'stuck') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === slot && stuckOf(i, ws));
+    else if (kind === 'step') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === slot && ws.list[i] === l && ws.step[i] === k && !ws.idle[i] && !ws.homeward[i]);
+    else if (kind === 'idle') list = workersWhere(world, player, (i, ws) => ws.idle[i] !== 0);
+    else if (kind === 'homeward') list = workersWhere(world, player, (i, ws) => ws.homeward[i] !== 0);
+    else if (kind === 'halted') list = workersWhere(world, player, (i, ws) => ws.halted[i] !== 0);
+    else if (kind === 'custom') list = workersWhere(world, player, (i, ws) => ws.scroll[i] >= 0 && world.scrolls[ws.scroll[i]].custom);
+    else if (kind === 'stuckAll') list = workersWhere(world, player, stuckOf);
+    else if (kind === 'raw') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === -2 && ws.state[i] !== W_NONE);
+    else list = [];
+    select(list, kind === 'stuck' || kind === 'stuckAll');
+    return list.length;
+  }
+
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.classList.contains('ro-close')) { setOpen(false); return; }
+    if (b.dataset.group) { selectGroup(b.dataset.group); b.blur(); return; }
+    const row = b.closest('.ro-row');
+    if (!row) return;
+    const slot = Number(row.dataset.slot);
+    if (b.classList.contains('ro-edit')) { setOpen(false); edit({ mode: 'edit', id: Number(row.dataset.id) }); return; }
+    if (b.dataset.sel) selectGroup(b.dataset.sel, slot, Number(b.dataset.l || 0), Number(b.dataset.k || 0));
+    b.blur();
+  });
+
+  return {
+    update, setOpen, toggle: () => setOpen(!open), selectGroup, element: el,
+    get isOpen() { return open; },
+  };
+}

@@ -1,0 +1,842 @@
+// The scroll editor (PLAN 4.4, the owner's mockups 3 and 4): a panel at the side (most of the
+// screen on a phone, leaving a strip of the game) for writing one scroll.
+//   - at the top the name and a colour, the number of followers, Cancel and Save;
+//   - the main list as rows: a grip to drag the row elsewhere (and up and down buttons for
+//     fingers), the directive's icon and name, its options as chips, a remove button; a Repeat
+//     shows as a bracket down the side of the rows it covers, whose top end can be dragged;
+//   - the "when stuck" and "when complete" lists below (an empty "when complete" reads "go home");
+//   - at the side, two tabs: the palette of directives by category (tap adds to the list that
+//     has the focus, drag puts it at a place) and the options of the focused step (a compass
+//     turned with the camera for a direction, the resources, on or off, a number in seconds or
+//     tiles, "for ever" or a count for Repeat);
+//   - every step the rules would refuse is marked with a sentence; Save waits until the scroll is
+//     valid (checkModel, which is the rules' own checkScrollDef);
+//   - while it is open, the path preview: a dotted line on the ground where one worker following
+//     the list as it stands would walk in the next 30 seconds (preview.js, on a copy of the
+//     world), and an arrow on the ground for a focused direction.
+// Everything the editor shows about a directive comes from the DIRECTIVES table. Saving goes
+// through orders.js (commands), after the "all followers or only the selected" question.
+
+import { DIRECTIVES, D_REPEAT } from '../sim/directive-table.js';
+import {
+  RESOURCES, MATERIALS, DIG_NEVER, DIR_DX, DIR_DY, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
+  SCROLL_COLOURS, NAME_MAX, MAX_SCROLLS, TICKS_PER_SECOND,
+} from '../sim/constants.js';
+import { findScroll, countScrolls } from '../sim/scrolls.js';
+import { stepIcon } from '../render/markers.js';
+import { standHeight } from '../render/standing.js';
+import { createMarkList, SHAPE_DOT, SHAPE_ARROW, SHAPE_RING, SHAPE_CROSS, SHAPE_SQUARE } from '../render/trail.js';
+import {
+  createModel, modelFromRecord, cloneModel, toDef, addStep, removeStep, moveStep, setArg, setLimit,
+  checkModel, argMax, argWords, limitWords, stepWords, secondsText, secondsToTicks, ticksToSeconds,
+  screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, LIST_NAMES, LIMIT_DEFAULTS,
+  newName,
+} from './scroll-model.js';
+import { saveScroll, shelfNames } from './orders.js';
+import { createPreviewRun, workerStart, gateStart, sameStart, PV_WALK, PV_GATHER, PV_DIG, PV_STAND, END_WORDS } from './preview.js';
+import { createWorldLabel } from './labels.js';
+import { ask } from './ask.js';
+import { esc, GATE_SVG } from './shelf.js';
+import { copyName } from './scroll-model.js';
+
+const RES_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal'];
+const PREVIEW_DELAY_MS = 220;      // a pause in the editing before the preview is worked out
+const PREVIEW_BUDGET_MS = 4;       // main-program time per frame for a preview in progress
+const START_CHECK_MS = 400;        // how often the starting worker's place is looked at
+const ARROWS_MAX = 24;             // direction arrows drawn at most (one per selected worker)
+const DRAG_PX = 7;
+const KIND_RGB = [[255, 255, 255], [96, 214, 96], [222, 140, 58], [255, 208, 64]]; // walk, gather, dig, stand
+const ACCENT = [240, 166, 58];
+const ARROW_SVG = '<svg class="arr" viewBox="-8 -8 16 16" aria-hidden="true"><path d="M0 -6.5 L5 -1 L1.8 -1 L1.8 6 L-1.8 6 L-1.8 -1 L-5 -1 Z"/></svg>';
+
+/**
+ * root: the HUD element. ctx: { world, player, issue }. selection, cam, renderer (for the trail
+ * layer and the drawn worker positions), pic(name, px). onClose(saved): the editor closed.
+ */
+export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose = null, onSaved = null, touch = false }) {
+  const { world, player } = ctx;
+  const el = document.createElement('div');
+  el.className = 'panel editor';
+  el.hidden = true;
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', 'Scroll editor');
+  el.innerHTML = `
+    <div class="ed-head">
+      <span class="ed-badge" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M5 3h9a2 2 0 0 1 2 2v1h-2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1h2V5a2 2 0 0 1 2-2" /><path d="M7.5 7.5h4M7.5 10.5h4"/></svg></span>
+      <div class="ed-title">
+        <small class="ed-kind">Editing scroll</small>
+        <div class="ed-name-row">
+          <input class="ed-name" type="text" maxlength="40" spellcheck="false" autocomplete="off" aria-label="Name of the scroll">
+          <span class="ed-custom-title"></span>
+          <span class="ed-colours" role="radiogroup" aria-label="Colour">${Array.from({ length: SCROLL_COLOURS }, (_, c) => `<button type="button" class="sw" data-colour="${c}" style="--sc: var(--scroll-${c})" aria-label="Colour ${c + 1}"></button>`).join('')}</span>
+        </div>
+      </div>
+      <span class="ed-followers"></span>
+      <button type="button" class="ed-btn ed-cancel" title="Close without saving (Esc)">Cancel</button>
+      <button type="button" class="ed-btn ed-save main" title="Save the scroll">Save</button>
+    </div>
+    <div class="ed-name-problem" hidden></div>
+    <div class="ed-body">
+      <div class="ed-side">
+        <div class="ed-tabs" role="tablist">
+          <button type="button" data-tab="palette" role="tab">Directives</button>
+          <button type="button" data-tab="options" role="tab">Step</button>
+        </div>
+        <div class="ed-palette"></div>
+        <div class="ed-options" hidden></div>
+      </div>
+      <div class="ed-lists">
+        <div class="ed-list main" data-list="0"><h3>Steps <small class="ed-hint">drag the grip to reorder · × removes</small></h3><div class="rows"></div></div>
+        <div class="ed-subs">
+          <div class="ed-list stuck" data-list="1"><h3><span class="tri">▲</span> When stuck</h3><div class="rows"></div></div>
+          <div class="ed-list done" data-list="2"><h3><span class="flag">⚑</span> When complete</h3><div class="rows"></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="ed-foot"><span class="ed-preview-note"></span><span class="ed-problems"></span></div>`;
+  root.appendChild(el);
+
+  const q = (s) => el.querySelector(s);
+  const nameIn = q('.ed-name'), kindEl = q('.ed-kind'), customTitle = q('.ed-custom-title');
+  const followersEl = q('.ed-followers'), saveBtn = q('.ed-save'), cancelBtn = q('.ed-cancel');
+  const nameProblem = q('.ed-name-problem'), problemsEl = q('.ed-problems'), noteEl = q('.ed-preview-note');
+  const paletteEl = q('.ed-palette'), optionsEl = q('.ed-options'), coloursEl = q('.ed-colours');
+  const tabs = [...el.querySelectorAll('.ed-tabs button')];
+  const listEls = [...el.querySelectorAll('.ed-list')];
+  const rowsEls = listEls.map((l) => l.querySelector('.rows'));
+  const listsBox = q('.ed-lists');
+
+  const endLabel = createWorldLabel(root, 'pv-end');
+  const marks = createMarkList(256), arrows = createMarkList(32);
+  const G = new Float64Array(3);
+
+  // --- state ---
+  let open = false, mode = 'new', editId = -1, model = createModel(), original = '';
+  let focus = { list: 0, k: -1, arg: -1 };   // the focused row and option (-1: none)
+  let tab = 'palette', check = checkModel(model);
+  let preview = null, previewDue = 0, previewStart = null, lastStartCheck = 0, previewShown = false;
+  let previewMs = 0, previewResult = null, arrowsOn = false, lastTurn = NaN;
+
+  // --- the palette, built once from the table ---
+  paletteEl.innerHTML = '<p class="ed-tip">Tap to add to the focused list, or drag into place.</p>' + CATEGORIES.map((cat) => {
+    const rows = DIRECTIVES.filter((r) => r.category === cat);
+    if (!rows.length) return '';
+    return `<div class="pal-group cat-${cat}"><b>${CATEGORY_NAMES[cat] || cat}</b>${rows.map((r) => `<button type="button" class="pal cat-${r.category}" data-d="${r.id}" title="Add ${esc(r.name)}"><span class="ico">${pic(stepIcon(r.id, r.args[0] && r.args[0].kind === 'resource' ? 0 : 0, 2), 14)}</span>${esc(r.name)}</button>`).join('')}</div>`;
+  }).join('');
+  // Directives in the table but in a category the palette does not know still appear.
+  const unknown = DIRECTIVES.filter((r) => !CATEGORIES.includes(r.category));
+  if (unknown.length) paletteEl.insertAdjacentHTML('beforeend', `<div class="pal-group"><b>More</b>${unknown.map((r) => `<button type="button" class="pal" data-d="${r.id}">${esc(r.name)}</button>`).join('')}</div>`);
+
+  // --- opening and closing ---
+  /**
+   * Opens the editor. mode 'new' (a new scroll on the shelf), 'edit' (scroll `id`), 'custom'
+   * (one-off orders for the selection, starting from `id`'s steps if given).
+   */
+  function openEditor({ mode: m = 'new', id = -1 } = {}) {
+    mode = m;
+    editId = id;
+    const slot = id >= 0 ? findScroll(world, player, id) : -1;
+    if (m === 'edit' && slot < 0) return false;
+    if (m === 'edit') model = modelFromRecord(world.scrolls[slot]);
+    else if (m === 'custom') {
+      model = slot >= 0 ? modelFromRecord(world.scrolls[slot]) : createModel();
+      model.custom = true;
+      model.name = '';
+    } else model = createModel({ name: newName(shelfNames(world, player)), colour: countScrolls(world, player, false) % SCROLL_COLOURS });
+    original = JSON.stringify(model);
+    focus = { list: 0, k: model.lists[0].length ? 0 : -1, arg: -1 };
+    tab = 'palette';
+    open = true;
+    el.hidden = false;
+    root.classList.add('editing');
+    kindEl.textContent = m === 'edit' ? (model.custom ? 'Editing custom orders' : 'Editing scroll') : m === 'custom' ? 'Custom orders' : 'New scroll';
+    nameIn.hidden = model.custom;
+    customTitle.hidden = !model.custom;
+    coloursEl.hidden = model.custom;
+    nameIn.value = model.name;
+    renderAll();
+    schedulePreview(0);
+    return true;
+  }
+
+  function close(saved = false) {
+    if (!open) return;
+    open = false;
+    el.hidden = true;
+    root.classList.remove('editing');
+    preview = null; previewResult = null;
+    renderer.trail.setFixed(null);
+    renderer.trail.setMoving(null);
+    arrowsOn = false; previewShown = false;
+    endLabel.show(false);
+    if (document.activeElement && el.contains(document.activeElement)) document.activeElement.blur();
+    if (onClose) onClose(saved);
+  }
+
+  const changed = () => JSON.stringify(model) !== original;
+
+  // --- rendering ---
+  function renderAll() {
+    renderHead();
+    renderLists();
+    renderSide();
+    renderChecks();
+  }
+
+  function renderHead() {
+    for (const b of coloursEl.querySelectorAll('.sw')) b.classList.toggle('on', Number(b.dataset.colour) === model.colour);
+    el.style.setProperty('--sc', `var(--scroll-${model.colour})`);
+    const n = selection.size;
+    customTitle.textContent = n ? `for ${n} selected` : 'select workers first';
+    let text = '';
+    if (mode === 'edit') {
+      const slot = findScroll(world, player, editId);
+      const f = slot >= 0 ? world.scrolls[slot].followers : 0;
+      text = `${pic('hood', 13)}<b>${f}</b> ${f === 1 ? 'follower' : 'followers'}`;
+    } else if (mode === 'custom') text = `${pic('hood', 13)}<b>${n}</b> selected`;
+    if (followersEl.innerHTML !== text) followersEl.innerHTML = text;
+    followersEl.hidden = !text;
+  }
+
+  function chipHtml(step, k, a, arg) {
+    const v = step[1 + a];
+    const cls = `chip kind-${arg.kind}${focus.k === k && focus.arg === a ? ' focus' : ''}`;
+    switch (arg.kind) {
+      case 'direction': return `<button type="button" class="${cls}" data-arg="${a}" data-dir="${v}" title="Direction">${ARROW_SVG}${DIR_NAMES[v]}</button>`;
+      case 'flag': return `<button type="button" class="${cls}${v ? ' on' : ' off'}" data-arg="${a}" title="${esc(arg.name)}: ${v ? 'on' : 'off'}">${esc(v ? arg.name : `no ${arg.name}`)}</button>`;
+      case 'resource': return `<button type="button" class="${cls}" data-arg="${a}" title="${esc(arg.name)}"><i class="dot res-${v}"></i>${esc(RESOURCES[v] ? RESOURCES[v].name : '?')}</button>`;
+      case 'step': return `<button type="button" class="${cls} loop" data-arg="${a}" title="Go back to this step">from ${v + 1}</button>`;
+      case 'count': return `<button type="button" class="${cls} loop" data-arg="${a}" title="How many times">${v ? `${v} times` : 'for ever'}</button>`;
+      default: {
+        const [text] = argWords(arg, v);
+        return `<button type="button" class="${cls}" data-arg="${a}" title="${esc(arg.name)}">${esc(text || `no ${arg.name}`)}</button>`;
+      }
+    }
+  }
+
+  function rowHtml(l, step, k, problem) {
+    const row = DIRECTIVES[step[0]];
+    if (!row) return `<div class="row bad" data-k="${k}"><span class="grip">⋮⋮</span><span class="num">${k + 1}</span><span class="dname">?</span><span class="row-btns"><button type="button" class="rm" title="Remove">×</button></span><div class="problem">${esc(problem || '')}</div></div>`;
+    const focused = focus.list === l && focus.k === k;
+    let chips = row.args.map((arg, a) => chipHtml(step, k, a, arg)).join('');
+    if (row.limits.length > 1 || row.limitRequired) {
+      const lim = limitWords(step[4], step[5]);
+      chips += `<button type="button" class="chip lim${step[4] === LIMIT_NONE ? ' off' : ''}${focused && focus.arg === 3 ? ' focus' : ''}" data-arg="3" title="Limit: time or distance">⏱ ${esc(lim || 'no limit')}</button>`;
+    }
+    return `<div class="row cat-${row.category}${focused ? ' focus' : ''}${problem ? ' bad' : ''}" data-k="${k}">
+      <span class="grip" title="Drag to move">⋮⋮</span><span class="num">${k + 1}</span>
+      <span class="ico">${pic(stepIcon(step[0], step[1], step[2]), 14)}</span><span class="dname">${esc(row.name)}</span>
+      <span class="chips">${chips}</span>
+      <span class="row-btns"><button type="button" class="mv up" title="Move up" aria-label="Move up"${k === 0 ? ' disabled' : ''}>▲</button><button type="button" class="mv down" title="Move down" aria-label="Move down">▼</button><button type="button" class="rm" title="Remove" aria-label="Remove">×</button></span>
+      ${problem ? `<div class="problem">${esc(problem)}</div>` : ''}</div>`;
+  }
+
+  function renderLists() {
+    check = checkModel(model);
+    for (let l = 0; l < 3; l++) {
+      const list = model.lists[l];
+      let html = list.map((s, k) => rowHtml(l, s, k, check.steps[l][k])).join('');
+      if (check.lists[l]) html += `<div class="list-problem">${esc(check.lists[l])}</div>`;
+      if (!list.length) html += `<div class="empty">${l === 2 ? 'go home' : l === 1 ? 'nothing: turns round and paces' : 'no steps yet: the worker goes home'}</div>`;
+      html += `<div class="add-here${focus.list === l ? ' focus' : ''}">+ ${focus.list === l ? 'tap a directive to add it here' : 'add here'}</div>`;
+      rowsEls[l].innerHTML = html;
+      listEls[l].classList.toggle('focus', focus.list === l);
+    }
+    drawBrackets();
+    turnChips(true);
+  }
+
+  /** The Repeat brackets of the main list (and of the others), down the side of the rows they cover. */
+  function drawBrackets() {
+    for (let l = 0; l < 3; l++) {
+      const box = rowsEls[l], list = model.lists[l];
+      const rows = box.querySelectorAll('.row');
+      const spans = [];
+      list.forEach((s, k) => {
+        const row = DIRECTIVES[s[0]];
+        if (!row) return;
+        row.args.forEach((arg, a) => {
+          if (arg.kind !== 'step') return;
+          const t = s[1 + a];
+          if (t >= 0 && t < k && rows[t] && rows[k]) {
+            const times = row.args.findIndex((x) => x.kind === 'count');
+            spans.push({ k, t, a, times: times >= 0 ? s[1 + times] : 0 });
+          }
+        });
+      });
+      // Inner loops nearer the rows, outer ones further out.
+      spans.sort((x, y) => (x.k - x.t) - (y.k - y.t));
+      const depth = spans.map(() => 0);
+      spans.forEach((sp, i) => {
+        for (let j = 0; j < i; j++) if (spans[j].t <= sp.k && sp.t <= spans[j].k) depth[i] = Math.max(depth[i], depth[j] + 1);
+      });
+      const maxDepth = depth.length ? Math.max(...depth) + 1 : 0;
+      box.style.setProperty('--gutter', `${maxDepth ? 14 + maxDepth * 9 : 4}px`);
+      let html = '';
+      spans.forEach((sp, i) => {
+        const top = rows[sp.t].offsetTop + 4, bottom = rows[sp.k].offsetTop + rows[sp.k].offsetHeight - 4;
+        const left = (maxDepth - 1 - depth[i]) * 9 + 3;
+        html += `<div class="bracket" data-k="${sp.k}" data-a="${sp.a}" style="top:${top}px;height:${bottom - top}px;left:${left}px"><span class="b-grab" title="Drag to change the first step of the loop"></span><span class="b-label">${sp.times ? `×${sp.times}` : '∞'}</span></div>`;
+      });
+      box.querySelectorAll('.bracket').forEach((b) => b.remove());
+      if (html) box.insertAdjacentHTML('beforeend', html);
+    }
+  }
+
+  /** Turns the direction arrows on chips and the compass to the camera (only when it turned). */
+  function turnChips(force = false) {
+    const t = Math.round(cam.turn * 180 / Math.PI);
+    if (!force && t === lastTurn) return;
+    lastTurn = t;
+    for (const c of el.querySelectorAll('[data-dir]')) {
+      const a = screenAngle(Number(c.dataset.dir), cam.turn) * 180 / Math.PI;
+      const svg = c.querySelector('.arr');
+      if (svg) svg.style.transform = `rotate(${a.toFixed(1)}deg)`;
+    }
+    const rose = optionsEl.querySelector('.rose');
+    if (rose) placeRose(rose);
+  }
+
+  function placeRose(rose) {
+    for (const b of rose.querySelectorAll('.rose-dir')) {
+      const a = screenAngle(Number(b.dataset.dir), cam.turn);
+      b.style.left = `${(50 + Math.sin(a) * 37).toFixed(2)}%`;
+      b.style.top = `${(50 - Math.cos(a) * 37).toFixed(2)}%`;
+    }
+    const up = rose.parentElement.querySelector('.rose-up');
+    if (up) up.textContent = `Up the screen is ${DIR_NAMES[upDir(cam.turn)]}`;
+  }
+
+  function renderSide() {
+    for (const b of tabs) {
+      b.classList.toggle('on', b.dataset.tab === tab);
+      b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+    }
+    const step = focusedStep();
+    tabs[1].textContent = step ? `Step ${focus.k + 1}` : 'Step';
+    tabs[1].disabled = !step;
+    paletteEl.hidden = tab !== 'palette';
+    optionsEl.hidden = tab !== 'options';
+    if (tab === 'options') renderOptions();
+  }
+
+  function focusedStep() {
+    const list = model.lists[focus.list];
+    return focus.k >= 0 && focus.k < list.length ? list[focus.k] : null;
+  }
+
+  /** The options of the focused step: one chooser per option of its directive, then its limit. */
+  function renderOptions() {
+    const step = focusedStep();
+    if (!step) { optionsEl.innerHTML = '<p class="ed-tip">Tap a step to see its options.</p>'; return; }
+    const row = DIRECTIVES[step[0]];
+    if (!row) { optionsEl.innerHTML = '<p class="ed-tip">This step is not known.</p>'; return; }
+    const k = focus.k;
+    let html = `<div class="opt-title cat-${row.category}"><span class="ico">${pic(stepIcon(step[0], step[1], step[2]), 14)}</span>Step ${k + 1} · ${esc(row.name)}</div>`;
+    row.args.forEach((arg, a) => {
+      const v = step[1 + a], f = focus.arg === a ? ' focus' : '';
+      html += `<div class="opt${f}" data-arg="${a}"><h4>${esc(arg.name)}</h4>`;
+      switch (arg.kind) {
+        case 'direction':
+          html += `<div class="rose" data-arg="${a}"><span class="rose-me">${pic('hood', 18)}</span>${DIR_NAMES.map((n, d) => `<button type="button" class="rose-dir${d === v ? ' on' : ''}" data-v="${d}" data-dir="${d}" title="${n}">${ARROW_SVG}<b>${n}</b></button>`).join('')}</div><small class="rose-up"></small>`;
+          break;
+        case 'flag':
+          html += `<button type="button" class="toggle${v ? ' on' : ''}" data-v="${v ? 0 : 1}"><span class="knob"></span>${v ? 'On' : 'Off'}</button>`;
+          if (arg.name === 'follow path') html += '<small>keeps to roads where one goes the way it faces</small>';
+          break;
+        case 'resource':
+          html += `<div class="choices">${RESOURCES.map((r, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(RES_ICONS[i] || 'basket', 14)}${esc(r.name)}</button>`).join('')}</div>`;
+          break;
+        case 'slope':
+          html += `<div class="choices">${[1, 2, 3].filter((s) => s >= arg.min && s <= arg.max).map((s) => `<button type="button" class="${s === v ? 'on' : ''}" data-v="${s}">${pic(stepIcon(step[0], step[1], s), 14)}${SLOPE_NAMES[s]}</button>`).join('')}</div>`;
+          break;
+        case 'material': {
+          const mats = MATERIALS.map((m, i) => ({ m, i })).filter(({ m, i }) => i === 0 || (m.solid && m.digTicks < DIG_NEVER && i >= arg.min && i <= arg.max));
+          html += `<div class="choices">${mats.map(({ m, i }) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${i === 0 ? 'nothing (no stop)' : esc(m.name)}</button>`).join('')}</div>`;
+          break;
+        }
+        case 'step': {
+          const list = model.lists[focus.list];
+          const max = argMax(arg, k);
+          html += k === 0 ? '<small>needs a step before it</small>' : `<div class="choices col">${list.slice(0, max + 1).map((s, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}"><b>${i + 1}</b> ${esc(stepWords(s))}</button>`).join('')}</div>`;
+          break;
+        }
+        case 'count':
+          html += `<div class="choices"><button type="button" class="${v === 0 ? 'on' : ''}" data-v="0">for ever</button></div>
+            <div class="num-row"><button type="button" class="nb" data-step="-1">−</button><input type="number" class="num-in" data-num="arg" min="1" max="${arg.max}" value="${v || ''}" placeholder="times"><button type="button" class="nb" data-step="1">+</button><span>times</span></div>`;
+          break;
+        case 'place':
+          html += `<div class="choices">${[0, 1].filter((p) => p >= arg.min && p <= arg.max).map((p) => `<button type="button" class="${p === v ? 'on' : ''}" data-v="${p}">${p ? 'here (a pile)' : 'at a store'}</button>`).join('')}</div>`;
+          break;
+        default:
+          html += `<div class="num-row"><input type="number" class="num-in" data-num="arg" min="${arg.min}" max="${arg.max}" value="${v}"></div>`;
+      }
+      html += '</div>';
+    });
+    if (row.limits.length > 1 || row.limitRequired) {
+      const f = focus.arg === 3 ? ' focus' : '';
+      const kind = step[4];
+      html += `<div class="opt lim${f}" data-arg="3"><h4>Limit</h4><div class="choices">${row.limits.map((kd) => `<button type="button" class="${kd === kind ? 'on' : ''}" data-limit="${kd}">${kd === LIMIT_NONE ? 'none' : kd === LIMIT_TICKS ? 'time' : 'distance'}</button>`).join('')}</div>`;
+      if (kind === LIMIT_TICKS) {
+        html += `<div class="num-row"><button type="button" class="nb" data-step="-1">−</button><input type="number" class="num-in" data-num="limit" min="0.05" step="0.5" value="${ticksToSeconds(step[5])}"><button type="button" class="nb" data-step="1">+</button><span>seconds</span></div>
+          <div class="choices presets">${[5, 10, 30, 60].map((s) => `<button type="button" data-preset="${s * TICKS_PER_SECOND}">${s} s</button>`).join('')}</div>`;
+      } else if (kind === LIMIT_TILES) {
+        html += `<div class="num-row"><button type="button" class="nb" data-step="-1">−</button><input type="number" class="num-in" data-num="limit" min="1" step="1" value="${step[5]}"><button type="button" class="nb" data-step="1">+</button><span>tiles</span></div>
+          <div class="choices presets">${[3, 5, 10, 20].map((s) => `<button type="button" data-preset="${s}">${s}</button>`).join('')}</div>`;
+      } else html += `<small>${row.category === 'move' && row.args.some((x) => x.kind === 'direction') ? 'no limit: turns that way and the next step walks on' : 'ends by itself'}</small>`;
+      html += '</div>';
+    }
+    if (check.steps[focus.list][k]) html += `<div class="opt-problem">${esc(check.steps[focus.list][k])}</div>`;
+    optionsEl.innerHTML = html;
+    const rose = optionsEl.querySelector('.rose');
+    if (rose) placeRose(rose);
+    turnChips(true);
+    const f = optionsEl.querySelector('.opt.focus');
+    if (f) f.scrollIntoView({ block: 'nearest' });
+  }
+
+  function renderChecks() {
+    check = checkModel(model);
+    const n = check.count;
+    let note = '';
+    const roomless = mode === 'new' && countScrolls(world, player, false) >= MAX_SCROLLS;
+    const needSel = mode === 'custom' && selection.size === 0;
+    if (roomless) note = `The shelf is full (${MAX_SCROLLS} scrolls). Delete one first.`;
+    else if (needSel) note = 'Select the workers these orders are for.';
+    else if (n) note = n === 1 ? (check.other || 'One thing to fix before saving.') : `${n} things to fix before saving.`;
+    problemsEl.textContent = note;
+    problemsEl.classList.toggle('bad', !!note);
+    saveBtn.disabled = !check.ok || roomless || needSel;
+    nameProblem.hidden = !check.name;
+    nameProblem.textContent = check.name || '';
+    nameIn.classList.toggle('bad', !!check.name);
+  }
+
+  /** After any change of the model. */
+  function edited({ lists = true, side = true } = {}) {
+    if (lists) renderLists(); else check = checkModel(model);
+    if (side) renderSide();
+    renderChecks();
+    schedulePreview(PREVIEW_DELAY_MS);
+  }
+
+  // --- editing actions (also used by the automated checks) ---
+  function setFocus(list, k, arg = -1, toOptions = true) {
+    focus = { list, k, arg };
+    if (toOptions && k >= 0) tab = 'options';
+    renderLists();
+    renderSide();
+  }
+  function add(d, list = focus.list, at = model.lists[list].length) {
+    const k = addStep(model, list, d, at, { up: upDir(cam.turn) });
+    if (k < 0) return -1;
+    focus = { list, k, arg: -1 };
+    edited();
+    const r = rowsEls[list].querySelectorAll('.row')[k];
+    if (r) r.scrollIntoView({ block: 'nearest' });
+    return k;
+  }
+  function remove(list, k) {
+    removeStep(model, list, k);
+    if (focus.list === list) {
+      if (focus.k === k) focus = { list, k: Math.min(k, model.lists[list].length - 1), arg: -1 };
+      else if (focus.k > k) focus.k--;
+    }
+    if (focus.k < 0 && tab === 'options') tab = 'palette';
+    edited();
+  }
+  function move(list, from, to) {
+    if (!moveStep(model, list, from, to)) return;
+    if (focus.list === list && focus.k === from) focus.k = Math.max(0, Math.min(model.lists[list].length - 1, to));
+    edited();
+  }
+  function setOption(list, k, a, v) {
+    setArg(model, list, k, a, v);
+    focus = { list, k, arg: a };
+    edited();
+  }
+  function setStepLimit(list, k, kind, v) {
+    setLimit(model, list, k, kind, v);
+    focus = { list, k, arg: 3 };
+    edited();
+  }
+
+  // --- events: header ---
+  nameIn.addEventListener('input', () => { model.name = nameIn.value.slice(0, NAME_MAX + 8); renderChecks(); });
+  nameIn.addEventListener('keydown', (e) => { if (e.code === 'Enter') nameIn.blur(); e.stopPropagation(); });
+  coloursEl.addEventListener('click', (e) => {
+    const b = e.target.closest('.sw');
+    if (!b) return;
+    model.colour = Number(b.dataset.colour);
+    renderHead();
+    renderChecks();
+  });
+  cancelBtn.addEventListener('click', () => close(false));
+  saveBtn.addEventListener('click', () => { save(); });
+  for (const b of tabs) b.addEventListener('click', () => { tab = b.dataset.tab; renderSide(); });
+
+  // --- events: rows and chips ---
+  listsBox.addEventListener('click', (e) => {
+    const listEl = e.target.closest('.ed-list');
+    if (!listEl) return;
+    const l = Number(listEl.dataset.list);
+    const rowEl = e.target.closest('.row');
+    const btn = e.target.closest('button');
+    if (!rowEl) {
+      if (e.target.closest('.add-here') || e.target.closest('h3') || e.target.closest('.empty')) {
+        focus = { list: l, k: -1, arg: -1 };
+        tab = 'palette';
+        renderLists(); renderSide();
+      }
+      return;
+    }
+    const k = Number(rowEl.dataset.k);
+    if (btn && btn.classList.contains('rm')) { remove(l, k); return; }
+    if (btn && btn.classList.contains('up')) { move(l, k, k - 1); return; }
+    if (btn && btn.classList.contains('down')) { move(l, k, k + 1); return; }
+    if (btn && btn.classList.contains('chip')) {
+      const a = Number(btn.dataset.arg);
+      const step = model.lists[l][k];
+      const arg = DIRECTIVES[step[0]] && DIRECTIVES[step[0]].args[a];
+      // A flag chip flips at once; every other chip opens its chooser.
+      if (arg && arg.kind === 'flag') { setOption(l, k, a, step[1 + a] ? 0 : 1); return; }
+      setFocus(l, k, a);
+      return;
+    }
+    setFocus(l, k, -1);
+  });
+
+  // --- events: the options ---
+  optionsEl.addEventListener('click', (e) => {
+    const step = focusedStep();
+    if (!step) return;
+    const b = e.target.closest('button');
+    if (!b) return;
+    const opt = b.closest('.opt');
+    const a = opt ? Number(opt.dataset.arg) : -1;
+    const { list, k } = focus;
+    if (b.dataset.limit !== undefined) { setStepLimit(list, k, Number(b.dataset.limit)); return; }
+    if (b.dataset.preset !== undefined) { setStepLimit(list, k, step[4], Number(b.dataset.preset)); return; }
+    if (b.dataset.step !== undefined) {
+      const dir = Number(b.dataset.step);
+      if (a === 3) {
+        const unit = step[4] === LIMIT_TICKS ? TICKS_PER_SECOND : 1;
+        setStepLimit(list, k, step[4], step[5] + dir * unit);
+      } else setOption(list, k, a, step[1 + a] + dir);
+      return;
+    }
+    if (b.dataset.v !== undefined && a >= 0) setOption(list, k, a, Number(b.dataset.v));
+  });
+  optionsEl.addEventListener('change', (e) => {
+    const inp = e.target.closest('.num-in');
+    const step = focusedStep();
+    if (!inp || !step) return;
+    const opt = inp.closest('.opt'), a = Number(opt.dataset.arg);
+    if (inp.dataset.num === 'limit') {
+      const v = step[4] === LIMIT_TICKS ? secondsToTicks(inp.value) : Math.round(Number(inp.value) || 1);
+      setStepLimit(focus.list, focus.k, step[4], v);
+    } else setOption(focus.list, focus.k, a, Number(inp.value) || 0);
+  });
+  optionsEl.addEventListener('keydown', (e) => { if (e.target.closest('.num-in')) e.stopPropagation(); });
+
+  // --- dragging: rows by their grip, Repeat brackets by their top end, palette items into a list ---
+  let drag = null;
+  const indicator = document.createElement('div');
+  indicator.className = 'drop-line';
+  const paletteGhost = document.createElement('div');
+  paletteGhost.className = 'pal-ghost';
+  paletteGhost.hidden = true;
+  root.appendChild(paletteGhost);
+
+  /** Where in list element `listEl` a drop at clientY goes: the index before which it lands. */
+  function dropIndex(listEl, y) {
+    const rows = listEl.querySelectorAll('.row');
+    for (let k = 0; k < rows.length; k++) {
+      const r = rows[k].getBoundingClientRect();
+      if (y < r.top + r.height / 2) return k;
+    }
+    return rows.length;
+  }
+  function showIndicator(listEl, at) {
+    const box = listEl.querySelector('.rows');
+    const rows = box.querySelectorAll('.row');
+    let y;
+    if (rows.length === 0) y = 0;
+    else if (at < rows.length) y = rows[at].offsetTop - 3;
+    else y = rows[rows.length - 1].offsetTop + rows[rows.length - 1].offsetHeight + 1;
+    indicator.style.top = `${y}px`;
+    if (indicator.parentElement !== box) box.appendChild(indicator);
+  }
+  const hideIndicator = () => indicator.remove();
+
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const grip = e.target.closest('.grip');
+    const grab = e.target.closest('.b-grab');
+    const pal = e.target.closest('.pal');
+    if (grip) {
+      const rowEl = grip.closest('.row'), listEl = grip.closest('.ed-list');
+      drag = { kind: 'row', list: Number(listEl.dataset.list), from: Number(rowEl.dataset.k), rowEl, listEl, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+      e.preventDefault();
+    } else if (grab) {
+      const br = grab.closest('.bracket'), listEl = grab.closest('.ed-list');
+      drag = { kind: 'bracket', list: Number(listEl.dataset.list), k: Number(br.dataset.k), a: Number(br.dataset.a), listEl, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+      e.preventDefault();
+    } else if (pal) {
+      drag = { kind: 'pal', d: Number(pal.dataset.d), el: pal, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+    }
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_PX) return;
+      drag.moved = true;
+      if (drag.kind === 'row') drag.rowEl.classList.add('lifted');
+      if (drag.kind === 'pal') {
+        paletteGhost.innerHTML = drag.el.innerHTML;
+        paletteGhost.className = `pal-ghost ${drag.el.className.replace('pal ', '')}`;
+        paletteGhost.hidden = false;
+      }
+    }
+    if (drag.kind === 'row') {
+      drag.at = dropIndex(drag.listEl, e.clientY);
+      showIndicator(drag.listEl, drag.at);
+    } else if (drag.kind === 'bracket') {
+      const at = Math.max(0, Math.min(drag.k - 1, dropIndex(drag.listEl, e.clientY + 1) - 0));
+      const rows = drag.listEl.querySelectorAll('.row');
+      // The row whose middle the pointer is nearest, among those above the Repeat.
+      let best = 0, bestD = Infinity;
+      for (let k = 0; k < drag.k; k++) {
+        const r = rows[k].getBoundingClientRect(), d = Math.abs(e.clientY - (r.top + r.height / 2));
+        if (d < bestD) { bestD = d; best = k; }
+      }
+      const step = model.lists[drag.list][drag.k];
+      if (step && step[1 + drag.a] !== best) {
+        setArg(model, drag.list, drag.k, drag.a, best);
+        focus = { list: drag.list, k: drag.k, arg: drag.a };
+        renderLists();
+        renderChecks();
+        if (tab === 'options') renderOptions();
+        schedulePreview(PREVIEW_DELAY_MS);
+        drag.listEl = listEls[drag.list];
+      }
+      void at;
+    } else if (drag.kind === 'pal') {
+      paletteGhost.style.transform = `translate(${e.clientX + 10}px, ${e.clientY - 14}px)`;
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      const listEl = under && under.closest ? under.closest('.ed-list') : null;
+      drag.target = listEl ? Number(listEl.dataset.list) : -1;
+      if (listEl) { drag.at = dropIndex(listEl, e.clientY); showIndicator(listEl, drag.at); } else hideIndicator();
+    }
+  });
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    hideIndicator();
+    paletteGhost.hidden = true;
+    if (!d.moved) {
+      if (d.kind === 'pal' && e.type === 'pointerup') add(d.d);
+      return;
+    }
+    if (e.type !== 'pointerup') { if (d.kind === 'row') renderLists(); return; }
+    if (d.kind === 'row') {
+      const to = d.at > d.from ? d.at - 1 : d.at;
+      if (to !== d.from) move(d.list, d.from, to); else renderLists();
+    } else if (d.kind === 'pal' && d.target >= 0) add(d.d, d.target, d.at);
+    else if (d.kind === 'bracket') edited();
+  };
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+  // A drag that went through a palette button must not also click it.
+  paletteEl.addEventListener('click', (e) => { if (e.target.closest('.pal')) e.preventDefault(); });
+
+  // --- saving ---
+  async function save(answer = null) {
+    if (!open) return { ok: false };
+    renderChecks();
+    if (saveBtn.disabled) return { ok: false };
+    let how = mode === 'edit' ? 'all' : mode;
+    const handles = selection.handles();
+    if (mode === 'edit' && !model.custom && handles.length) {
+      const slot = findScroll(world, player, editId);
+      const rec = world.scrolls[slot];
+      const copy = copyName(model.name.trim() || rec.name, shelfNames(world, player));
+      const choice = answer || await ask(root, {
+        title: 'Who gets these changes?',
+        buttons: [
+          { label: `All ${rec.followers} ${rec.followers === 1 ? 'follower' : 'followers'}`, note: `everyone on "${rec.name}" changes at once`, value: 'all', kind: 'main' },
+          { label: `Only the ${handles.length} selected`, note: `they move to a copy, "${copy}"; the others keep "${rec.name}"`, value: 'selected' },
+        ],
+      });
+      if (!choice) return { ok: false, asked: true };
+      how = choice;
+    }
+    const r = saveScroll(ctx, model, { how, id: editId, handles });
+    if (r.ok) {
+      close(true);
+      if (onSaved) onSaved(r, how);
+    }
+    return r;
+  }
+
+  // --- the preview ---
+  function schedulePreview(delay) {
+    previewDue = performance.now() + delay;
+    preview = null;
+  }
+
+  function currentStart() {
+    const slots = selection.liveSlots();
+    return slots.length ? workerStart(world, slots[0]) : gateStart(world, player);
+  }
+
+  function updatePreview(now) {
+    if (now - lastStartCheck > START_CHECK_MS) {
+      lastStartCheck = now;
+      const s = currentStart();
+      if (!sameStart(s, previewStart) && previewDue === 0 && !preview) schedulePreview(0);
+    }
+    if (previewDue && now >= previewDue) {
+      previewDue = 0;
+      previewStart = currentStart();
+      const t0 = performance.now();
+      preview = check.ok && previewStart ? createPreviewRun(world, previewStart, toDef(model)) : null;
+      previewMs = performance.now() - t0;
+      if (!preview) showPreview(null);
+    }
+    if (preview) {
+      const t0 = performance.now();
+      while (!preview.advance(30)) if (performance.now() - t0 > PREVIEW_BUDGET_MS) break;
+      previewMs += performance.now() - t0;
+      if (preview.done) {
+        showPreview(preview.result);
+        stats.lastMs = previewMs;
+        stats.runs++;
+        preview = null;
+      }
+    }
+  }
+
+  /** Builds the dotted line from a preview result and hands it to the trail layer (null: none). */
+  function showPreview(r) {
+    previewResult = r;
+    marks.clear();
+    if (!r) {
+      renderer.trail.setFixed(null);
+      endLabel.show(false);
+      previewShown = false;
+      noteEl.textContent = check.ok ? '' : 'Fix the marked steps to see the path.';
+      return;
+    }
+    const at = (k) => { standHeight(world, r.x[k] + 0.5, r.y[k] + 0.5, r.z[k], G); return G[0]; };
+    const hs = new Float32Array(r.n);
+    for (let k = 0; k < r.n; k++) hs[k] = at(k);
+    marks.push(r.x[0] + 0.5, r.y[0] + 0.5, hs[0], 1, 0, 1.1, 1.1, SHAPE_RING, [255, 255, 255], 0.95);
+    for (let k = 1; k < r.n; k++) {
+      const dx = r.x[k] - r.x[k - 1], dy = r.y[k] - r.y[k - 1];
+      if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && (dx || dy)) {
+        const kind = r.kind[k] === PV_DIG ? PV_DIG : PV_WALK;
+        marks.push(r.x[k - 1] + 0.5 + dx / 2, r.y[k - 1] + 0.5 + dy / 2, (hs[k] + hs[k - 1]) / 2, 1, 0, 0.2, 0.2, SHAPE_DOT, KIND_RGB[kind], 0.9);
+      }
+    }
+    for (let k = 1; k < r.n; k++) {
+      const kind = r.kind[k];
+      const size = kind === PV_WALK ? 0.3 : 0.42 + Math.min(0.42, r.stood[k] / 240);
+      marks.push(r.x[k] + 0.5, r.y[k] + 0.5, hs[k], 1, 0, size, size, SHAPE_DOT, KIND_RGB[kind], 1);
+    }
+    const e = r.n - 1, ex = r.x[e] + 0.5, ey = r.y[e] + 0.5, ez = hs[e];
+    if (r.end === 'walking') marks.push(ex + DIR_DX[r.endDir] * 0.6, ey + DIR_DY[r.endDir] * 0.6, ez, DIR_DX[r.endDir], DIR_DY[r.endDir], 1.3, 1.0, SHAPE_ARROW, [255, 255, 255]);
+    else if (r.end === 'stuck') marks.push(ex, ey, ez, 1, 0, 1.3, 1.3, SHAPE_RING, [255, 136, 48]);
+    else if (r.end === 'home' || r.end === 'working') marks.push(ex, ey, ez, 1, 0, 1.0, 1.0, SHAPE_SQUARE, r.end === 'home' ? [96, 200, 255] : [255, 208, 64]);
+    else marks.push(ex, ey, ez, 1, 0, 1.3, 1.3, SHAPE_CROSS, [240, 64, 52]);
+    renderer.trail.setFixed(marks);
+    previewShown = true;
+    endLabel.html(`<span class="pv-${r.end}">${esc(END_WORDS[r.end])}</span>`);
+    endLabel.show(true);
+    endLabel.anchor = [ex, ey, ez + 0.9];
+    // A line in the panel: how far, how long at work, how it ends.
+    let gather = 0, dig = 0, stand = 0;
+    for (let k = 0; k < r.n; k++) {
+      if (r.kind[k] === PV_GATHER) gather += r.stood[k];
+      else if (r.kind[k] === PV_DIG) dig += r.stood[k];
+      else if (r.kind[k] === PV_STAND) stand += r.stood[k];
+    }
+    const parts = [`${r.n - 1} tiles`];
+    if (gather) parts.push(`gathers ${secondsText(gather)} s`);
+    if (dig) parts.push(`digs ${secondsText(dig)} s`);
+    if (stand > 40) parts.push(`stands ${secondsText(stand)} s`);
+    const ends = { walking: 'still walking', working: 'still at work', stuck: 'ends stuck', fell: 'falls to its death', drowned: 'drowns', home: 'comes home', lost: 'is lost' }[r.end];
+    noteEl.innerHTML = `<b>Next 30 s</b> ${previewStart && selection.size ? 'for the first selected' : 'for a new worker'}: ${esc(parts.join(' · '))} · <span class="pv-${r.end}">${ends}</span>`;
+  }
+
+  /** The direction arrow(s) on the ground for the focused step's direction (moving part). */
+  function updateArrows() {
+    const step = focusedStep();
+    let dirArg = -1;
+    if (step && DIRECTIVES[step[0]]) {
+      const args = DIRECTIVES[step[0]].args;
+      dirArg = args.findIndex((a) => a.kind === 'direction');
+      // The arrow shows while the direction chooser is open, or a row with a direction has the focus.
+    }
+    const want = dirArg >= 0;
+    if (!want) { if (arrowsOn) { renderer.trail.setMoving(null); arrowsOn = false; } return; }
+    const d = step[1 + dirArg];
+    arrows.clear();
+    const slots = selection.liveSlots();
+    const X = renderer.figures.drawnX, Y = renderer.figures.drawnY, Z = renderer.figures.drawnZ;
+    const len = 3.2, ux = DIR_DX[d], uy = DIR_DY[d], ul = Math.hypot(ux, uy);
+    const put = (x, y, z) => arrows.push(x + (ux / ul) * (len / 2 + 0.35), y + (uy / ul) * (len / 2 + 0.35), z, ux, uy, len, 1.7, SHAPE_ARROW, ACCENT, 0.95);
+    if (slots.length) {
+      for (let n = 0; n < slots.length && n < ARROWS_MAX; n++) {
+        const i = slots[n];
+        const ws = world.workers;
+        let x = ws.x[i] + 0.5, y = ws.y[i] + 0.5, z;
+        if (X && Z[i] === Z[i]) { x = X[i]; y = Y[i]; z = Z[i]; }
+        if (z === undefined || z !== z) z = standHeight(world, x, y, ws.z[i], G);
+        put(x, y, z);
+      }
+    } else {
+      const s = gateStart(world, player);
+      if (s) put(s.x + 0.5, s.y + 0.5, standHeight(world, s.x + 0.5, s.y + 0.5, s.z, G));
+    }
+    renderer.trail.setMoving(arrows);
+    arrowsOn = true;
+  }
+
+  const stats = { lastMs: 0, runs: 0 };
+  let lastSelVersion = -1;
+  /** Once a frame while open: the preview, the arrows, the end label, the compass. */
+  function update(now, cssW, cssH) {
+    if (!open) return;
+    if (selection.version !== lastSelVersion) {
+      lastSelVersion = selection.version;
+      renderHead();
+      renderChecks();
+    }
+    updatePreview(now);
+    updateArrows();
+    turnChips(false);
+    if (endLabel.visible && endLabel.anchor) endLabel.place(cam, endLabel.anchor[0], endLabel.anchor[1], endLabel.anchor[2], cssW, cssH);
+  }
+
+  return {
+    open: openEditor, close, save, update, element: el,
+    get isOpen() { return open; },
+    get model() { return model; },
+    get check() { return check; },
+    get mode() { return mode; },
+    get editId() { return editId; },
+    get preview() { return previewResult; },
+    get previewPending() { return !!preview || previewDue !== 0; },
+    get changed() { return changed(); },
+    stats,
+    // The editor's own actions, for the automated checks (the buttons call the same ones).
+    add, remove, move, setOption, setLimit: setStepLimit, setFocus,
+    setName(n) { nameIn.value = n; model.name = n; renderChecks(); },
+    setColour(c) { model.colour = c; renderHead(); },
+    showTab(t) { tab = t; renderSide(); },
+  };
+}
+
+export { GATE_SVG };

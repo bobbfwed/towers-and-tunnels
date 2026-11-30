@@ -1,0 +1,350 @@
+// The scroll editor's model, kept apart from the DOM so it can be tested in Node (PLAN 4.4).
+//
+// A model is a scroll being written: { name, colour, custom, lists: [main, stuck, done] }, each
+// list an array of steps [directive, a, b, c, limitKind, limit] exactly as the rules store them.
+// Everything about a step's options comes from the DIRECTIVES table (src/sim/directive-table.js):
+// which options a directive has, their kinds and ranges, which limits it may carry. Nothing
+// here is written per directive, so a directive added to the table appears in the editor by
+// itself. The check that decides whether a scroll can be saved is the rules' own
+// checkScrollDef, so the editor and the rules cannot disagree; the sentences that say what is
+// wrong with a step are worked out from the same table.
+//
+// Also here: seconds and ticks, a step in plain words, and the compass turned with the camera.
+
+import {
+  RESOURCES, MATERIALS, LISTS, MAX_STEPS, NAME_MAX, SCROLL_COLOURS, TICKS_PER_SECOND,
+  LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX, LIMIT_TILES_MAX, DIG_LEVEL, STEP_SIZE,
+} from '../sim/constants.js';
+import { DIRECTIVES, LIMIT_RANGES, DROP_HERE } from '../sim/directive-table.js';
+import { checkScrollDef, stepBase } from '../sim/scrolls.js';
+
+export const DIR_NAMES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+export const SLOPE_NAMES = ['', 'down', 'level', 'up'];
+export const LIST_NAMES = ['Steps', 'When stuck', 'When complete'];
+export const LIST_KEYS = ['main', 'stuck', 'done'];
+/** The categories of the table, in the order the palette shows them. */
+export const CATEGORIES = ['move', 'gather', 'dig', 'carry', 'flow'];
+export const CATEGORY_NAMES = { move: 'Move', gather: 'Gather', dig: 'Dig', carry: 'Carry', flow: 'Flow' };
+/** A list may be made longer than the rules allow, so the check can say so; never longer than this. */
+export const EDIT_STEPS_MAX = MAX_STEPS + 4;
+
+// Starting values of a new step's options, by kind (the table gives the ranges). A direction
+// starts as the one pointing up the screen (ctx.up), so "Move" first means "away from me".
+const ARG_DEFAULTS = { direction: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0 };
+// Starting value of a limit when one is switched on: 10 seconds, 10 tiles.
+export const LIMIT_DEFAULTS = [0, 10 * TICKS_PER_SECOND, 10];
+
+// ---------------------------------------------------------------------------------------------
+// Seconds and ticks
+// ---------------------------------------------------------------------------------------------
+
+/** Seconds (as typed) to ticks, rounded, within the range a time limit allows. */
+export function secondsToTicks(s) {
+  const t = Math.round(Number(s) * TICKS_PER_SECOND);
+  if (!Number.isFinite(t)) return LIMIT_RANGES[LIMIT_TICKS].min;
+  return Math.max(LIMIT_RANGES[LIMIT_TICKS].min, Math.min(LIMIT_TICKS_MAX, t));
+}
+
+/** Ticks to seconds (a number). */
+export function ticksToSeconds(t) {
+  return t / TICKS_PER_SECOND;
+}
+
+/** Ticks as short text in seconds: 200 -> "10", 30 -> "1.5", 1 -> "0.05"; over a minute "2 min 5". */
+export function secondsText(t) {
+  const s = Math.round(ticksToSeconds(t) * 100) / 100;
+  if (s >= 120) {
+    const m = Math.floor(s / 60), r = Math.round(s - m * 60);
+    return r ? `${m} min ${r}` : `${m} min`;
+  }
+  return String(s);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Steps in words
+// ---------------------------------------------------------------------------------------------
+
+/** One option of a step in words, by its kind: [text, joined with a space (true) or a comma]. */
+export function argWords(arg, v) {
+  switch (arg.kind) {
+    case 'direction': return [DIR_NAMES[v] ?? '?', true];
+    case 'flag': return [v ? arg.name : '', false];
+    case 'resource': return [RESOURCES[v] ? RESOURCES[v].name : '?', true];
+    case 'slope': return [SLOPE_NAMES[v] || '?', true];
+    case 'material': return [v ? `until ${MATERIALS[v] ? MATERIALS[v].name : '?'}` : '', false];
+    case 'step': return [`from step ${v + 1}`, true];
+    case 'count': return [v ? `${v} times` : 'for ever', false];
+    case 'place': return [v === DROP_HERE ? 'here' : 'at store', true];
+    default: return [String(v), false];
+  }
+}
+
+/** A limit in words: "10 s", "12 tiles", or '' for none. */
+export function limitWords(kind, limit) {
+  if (kind === LIMIT_TICKS) return `${secondsText(limit)} s`;
+  if (kind === LIMIT_TILES) return `${limit} ${limit === 1 ? 'tile' : 'tiles'}`;
+  return '';
+}
+
+/**
+ * A step in short plain words, built from the table: "Move NE, follow path", "Collect wood",
+ * "Dig E down, until iron ore, 12 tiles", "Repeat from step 1, for ever", "Wait, 5 s".
+ */
+export function stepWords(step) {
+  const row = DIRECTIVES[step[0]];
+  if (!row) return 'Unknown step';
+  let head = row.name;
+  const tail = [];
+  row.args.forEach((arg, k) => {
+    const [text, spaced] = argWords(arg, step[1 + k]);
+    if (!text) return;
+    if (spaced && tail.length === 0) head += ` ${text}`; else tail.push(text);
+  });
+  const lim = limitWords(step[4], step[5]);
+  if (lim) tail.push(lim);
+  return tail.length ? `${head}, ${tail.join(', ')}` : head;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The compass turned with the camera
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Where map direction d (0 = N, clockwise) points on the screen when the camera's heading is
+ * `turn` (radians; 0 looks north, a quarter turn looks east): radians clockwise from "up".
+ */
+export function screenAngle(d, turn) {
+  let a = (d * (Math.PI / 4) - turn) % (2 * Math.PI);
+  if (a <= -Math.PI) a += 2 * Math.PI;
+  else if (a > Math.PI) a -= 2 * Math.PI;
+  return a;
+}
+
+/** The map direction that points up the screen (nearest of the 8) for camera heading `turn`. */
+export function upDir(turn) {
+  const k = Math.round(turn / (Math.PI / 4));
+  return ((k % 8) + 8) % 8;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The model
+// ---------------------------------------------------------------------------------------------
+
+/** A new, empty model. */
+export function createModel({ name = '', colour = 0, custom = false } = {}) {
+  return { name, colour, custom: !!custom, lists: [[], [], []] };
+}
+
+/** A model holding a copy of a scroll record from world.scrolls. */
+export function modelFromRecord(rec) {
+  const m = createModel({ name: rec.name, colour: rec.colour, custom: rec.custom });
+  for (let l = 0; l < LISTS; l++) {
+    for (let k = 0; k < rec.len[l]; k++) {
+      const b = stepBase(l, k);
+      m.lists[l].push(Array.from(rec.steps.subarray(b, b + STEP_SIZE)));
+    }
+  }
+  return m;
+}
+
+/** A deep copy of a model. */
+export function cloneModel(m) {
+  return { name: m.name, colour: m.colour, custom: m.custom, lists: m.lists.map((l) => l.map((s) => s.slice())) };
+}
+
+/** The scroll as a command carries it ({ name, colour, custom, main, stuck, done }). */
+export function toDef(m) {
+  return {
+    name: m.name, colour: m.colour, custom: m.custom,
+    main: m.lists[0].map((s) => s.slice()), stuck: m.lists[1].map((s) => s.slice()), done: m.lists[2].map((s) => s.slice()),
+  };
+}
+
+/** The highest value option k of a step at `index` may take (a Repeat's "first step" depends on where it is). */
+export function argMax(arg, index) {
+  return arg.kind === 'step' ? Math.max(0, index - 1) : arg.max;
+}
+
+/** A new step for directive d at position `index` of its list. ctx.up: the direction up the screen. */
+export function defaultStep(d, index = 0, ctx = {}) {
+  const row = DIRECTIVES[d];
+  const step = [d, 0, 0, 0, LIMIT_NONE, 0];
+  row.args.forEach((arg, k) => {
+    let v = arg.kind === 'direction' && ctx.up !== undefined ? ctx.up : ARG_DEFAULTS[arg.kind] ?? arg.min;
+    v = Math.max(arg.min, Math.min(argMax(arg, index), v));
+    step[1 + k] = v;
+  });
+  if (row.limitRequired) {
+    const kind = row.limits.find((x) => x !== LIMIT_NONE);
+    step[4] = kind; step[5] = LIMIT_DEFAULTS[kind];
+  }
+  return step;
+}
+
+/** Shifts every "step" option in `list` through map(old index) -> new index. */
+function remapSteps(list, map) {
+  for (const s of list) {
+    const row = DIRECTIVES[s[0]];
+    if (!row) continue;
+    row.args.forEach((arg, k) => { if (arg.kind === 'step') s[1 + k] = map(s[1 + k]); });
+  }
+}
+
+/**
+ * Puts `step` into list l at position `at` (the end if left out). Repeats that pointed at a step
+ * from `at` on keep pointing at the same step. Returns the position, or -1 if the list is full.
+ */
+export function insertStep(m, l, step, at = m.lists[l].length) {
+  const list = m.lists[l];
+  if (list.length >= EDIT_STEPS_MAX) return -1;
+  at = Math.max(0, Math.min(list.length, at));
+  remapSteps(list, (v) => (v >= at ? v + 1 : v));
+  list.splice(at, 0, step.slice());
+  return at;
+}
+
+/** Adds a new step of directive d to list l (at the end, or at `at`). Returns its position or -1. */
+export function addStep(m, l, d, at = m.lists[l].length, ctx = {}) {
+  at = Math.max(0, Math.min(m.lists[l].length, at));
+  return insertStep(m, l, defaultStep(d, at, ctx), at);
+}
+
+/**
+ * Takes step k out of list l. Repeats pointing past it keep their step; one pointing at the
+ * removed step points at the step that took its place (the check marks it if that is no longer
+ * before the Repeat).
+ */
+export function removeStep(m, l, k) {
+  const list = m.lists[l];
+  if (k < 0 || k >= list.length) return false;
+  list.splice(k, 1);
+  remapSteps(list, (v) => (v > k ? v - 1 : v));
+  return true;
+}
+
+/**
+ * Moves step `from` of list l so that it ends up at position `to`. Every Repeat keeps pointing
+ * at the same step it pointed at (also a Repeat that is itself moved); where that step is no
+ * longer before the Repeat, the check marks the Repeat as invalid.
+ */
+export function moveStep(m, l, from, to) {
+  const list = m.lists[l];
+  if (from < 0 || from >= list.length) return false;
+  to = Math.max(0, Math.min(list.length - 1, to));
+  if (from === to) return true;
+  const order = list.map((_, k) => k);
+  order.splice(to, 0, order.splice(from, 1)[0]);
+  const where = new Int32Array(list.length);
+  order.forEach((old, now) => { where[old] = now; });
+  const moved = order.map((old) => list[old]);
+  list.length = 0;
+  list.push(...moved);
+  remapSteps(list, (v) => (v >= 0 && v < where.length ? where[v] : v));
+  return true;
+}
+
+/** Sets option `arg` (0..2) of step k in list l, kept within the table's range. Returns the value set. */
+export function setArg(m, l, k, arg, value) {
+  const s = m.lists[l][k];
+  const a = DIRECTIVES[s[0]] && DIRECTIVES[s[0]].args[arg];
+  if (!a) return 0;
+  const v = Math.max(a.min, Math.min(argMax(a, k), Math.round(Number(value)) || 0));
+  s[1 + arg] = v;
+  return v;
+}
+
+/**
+ * Sets the limit of step k in list l. `kind` must be one the directive allows (else nothing
+ * changes); `value` is kept within that kind's range (default: the kind's starting value).
+ */
+export function setLimit(m, l, k, kind, value) {
+  const s = m.lists[l][k];
+  const row = DIRECTIVES[s[0]];
+  if (!row || !row.limits.includes(kind)) return false;
+  const r = LIMIT_RANGES[kind];
+  const v = value === undefined ? (s[4] === kind ? s[5] : LIMIT_DEFAULTS[kind]) : Math.round(Number(value)) || 0;
+  s[4] = kind;
+  s[5] = Math.max(r.min, Math.min(r.max, v));
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The check
+// ---------------------------------------------------------------------------------------------
+
+/** What is wrong with a step at position `index`, in a plain sentence; null if nothing. */
+export function stepProblem(step, index) {
+  const row = DIRECTIVES[step[0]];
+  if (!row) return 'This directive does not exist.';
+  for (let k = 0; k < 3; k++) {
+    const arg = row.args[k], v = step[1 + k];
+    if (!arg) { if (v !== 0) return 'This step has an option it should not have.'; continue; }
+    if (arg.kind === 'step') {
+      if (index === 0) return `${row.name} needs steps before it to go back to.`;
+      if (v >= index) return `${row.name} must go back to an earlier step.`;
+      if (v < 0) return `${row.name} must go back to a step of this list.`;
+      continue;
+    }
+    if (v < arg.min || v > arg.max) return `The ${arg.name} must be ${arg.min} to ${arg.max}.`;
+  }
+  const kind = step[4], limit = step[5];
+  if (!row.limits.includes(kind)) {
+    if (kind === LIMIT_NONE && row.limitRequired) {
+      return row.limits.length === 1 && row.limits[0] === LIMIT_TICKS ? `${row.name} needs a time.` : `${row.name} needs a limit.`;
+    }
+    return `${row.name} cannot have that kind of limit.`;
+  }
+  const r = LIMIT_RANGES[kind];
+  if (limit < r.min || limit > r.max) {
+    if (kind === LIMIT_TICKS) return `The time must be ${secondsText(r.min)} s to ${secondsText(LIMIT_TICKS_MAX)}.`;
+    if (kind === LIMIT_TILES) return `The distance must be ${r.min} to ${LIMIT_TILES_MAX} tiles.`;
+    return 'This limit is out of range.';
+  }
+  return null;
+}
+
+/**
+ * Checks a model. Returns { ok, steps: [[sentence or null per step] per list], lists: [sentence or
+ * null per list], name: sentence or null, other: sentence or null, count }. `ok` is exactly
+ * whether the rules' checkScrollDef accepts the scroll; `count` is how many things are marked.
+ */
+export function checkModel(m) {
+  const steps = m.lists.map((list) => list.map((s, k) => (k >= MAX_STEPS ? `One step too many: a list holds at most ${MAX_STEPS}.` : stepProblem(s, k))));
+  const lists = m.lists.map((list) => (list.length > MAX_STEPS ? `At most ${MAX_STEPS} steps in a list; take out ${list.length - MAX_STEPS}.` : null));
+  const trimmed = typeof m.name === 'string' ? m.name.trim() : '';
+  let name = null;
+  if (!m.custom && trimmed.length === 0) name = 'Give the scroll a name.';
+  else if (trimmed.length > NAME_MAX) name = `The name is too long: ${NAME_MAX} letters at most.`;
+  const ok = checkScrollDef(toDef(m)) !== null;
+  let count = (name ? 1 : 0) + lists.filter(Boolean).length;
+  for (const l of steps) for (const s of l) if (s) count++;
+  let other = null;
+  if (!ok && count === 0) { other = 'This scroll cannot be saved.'; count = 1; }
+  if (!Number.isInteger(m.colour) || m.colour < 0 || m.colour >= SCROLL_COLOURS) other = other || 'Pick a colour.';
+  return { ok, steps, lists, name, other, count };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Names
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A name for a copy of a scroll called `base` that none of `taken` has: "Woodcutter 2",
+ * "Woodcutter 3"..., cut to fit NAME_MAX. A base that already ends in a number counts on from it.
+ */
+export function copyName(base, taken) {
+  const used = new Set(taken.map((n) => n.trim()));
+  const mm = /^(.*?)\s+(\d+)$/.exec(base.trim());
+  const stem = (mm ? mm[1] : base.trim()) || 'Scroll';
+  for (let n = mm ? Number(mm[2]) + 1 : 2; n < 1000; n++) {
+    const suffix = ` ${n}`;
+    const name = stem.slice(0, NAME_MAX - suffix.length).trimEnd() + suffix;
+    if (!used.has(name)) return name;
+  }
+  return stem.slice(0, NAME_MAX);
+}
+
+/** A name for a new scroll none of `taken` has: "New scroll", "New scroll 2"... */
+export function newName(taken) {
+  return taken.includes('New scroll') ? copyName('New scroll', taken) : 'New scroll';
+}
