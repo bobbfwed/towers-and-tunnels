@@ -279,6 +279,36 @@ Notes:
 - Directives are data: a table of names, options and end conditions. Adding one must not need
   changes across the code.
 
+**How the first directives behave** (the maintainer's reading, being built in milestone 2; say
+so if any of it is not what was meant):
+- **Move** turns the worker to a direction. With a time or a distance it walks that long. With
+  neither, the step ends at once and the *next* step does its walking in that direction: "Move
+  west, Collect wood" is "walk west until there is wood". A Move with no limit that is the last
+  thing in the list never ends: the worker walks that way for ever.
+- **Collect** gathers when a source is in reach (a tree, crop, bush or boulder on its tile or
+  beside it; stone, ore or sulfur in the wall beside it or above its head) until its load of 5
+  is full; with no source in reach it walks on. A cell of stone or ore gives one full load and
+  is then gone.
+- **Take** and **Drop** walk on until the worker is at its store (for now only the castle gate,
+  within 2 tiles), then take a load from the stock or put the load into it.
+- **Go home** faces the worker toward its own gate, afresh on every tile, follows roads, and
+  ends at the gate. It finds no way round anything: a ravine in between is walked into.
+- **Dig** turns the worker and digs in that direction, sloping down, level or sloping up, for a
+  time, a distance, or until a chosen material shows in the wall beside it.
+- **Follow path:** on a road, the worker takes the road tile ahead that is closest to the way
+  it faces, never the one it came from. If the road turns more than a quarter turn away, it
+  leaves the road and walks straight on.
+- **Stuck:** blocked by a wall, a cliff or the map's edge, or unable to do a step (carrying the
+  wrong thing, nothing in stock). With a "when stuck" list, that list runs and the step is then
+  tried again. Without one, the worker paces three tiles to and fro and tries again at every
+  turn. It carries a "?" for five seconds after its last trouble.
+- **When the list ends,** "when complete" runs once; after that the worker is idle and stands
+  still.
+- **Quick orders:** Halt (stand still, keep the place in the list), Resume, Turn around, Go
+  home (and wait there).
+- **New workers** come out of the gate with the scroll that lies on the gate; with none, they
+  stand there idle.
+
 ### 4.4 Order scrolls: how directives are given
 - A **scroll** is a named, saved directive list ("Woodcutter", "Iron run") with its "when
   stuck" and "when complete" slots. Many workers can follow the same scroll.
