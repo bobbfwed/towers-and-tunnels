@@ -25,6 +25,7 @@ first thing to read and the first thing to update when something is decided.
 | 2026-11-29 | 0.0.02 | **Milestone 1b built:** workers in the simulation (walk in 8 directions, step up and down, turn at cliffs, fall, drown and leave bodies, die in craters), stepped 20 times a second; the approved hooded figure drawn for every worker in view in one draw call, with moving limbs, shadows and far-away pins; a page-side feed that keeps a crowd coming out of both gates (`?workers=N`); the benchmark page with workers. 71 tests. Known gaps: workers leave the gate in single file because there are no directives yet, and bodies under water barely show. |
 | 2026-11-29 | 0.0.02 | **Milestone 1c built:** digging (sloping down, level, sloping up; time by material) and the per-player record of discovered cells; the cutaway (a cut along the grid that always faces the camera, a cross-section on its face, unknown ground dark, lantern light in tunnels); the overhead X-ray (ghosted surface, known hollows by depth, known stone, ore and sulfur); the Underground switch with its slider and "Follow the diggers"; a digging pose with a pick; a page-side mining crew near each castle. 97 tests. **Milestone 1 is built; its verdict (1d) waits for the owner's phone test.** |
 | 2026-11-29 | 0.0.02 | Second push by the owner; tagged `v0.0.02`. **Phone test passed** (Adreno 750: 60 frames a second with 200 and with 800 workers, 0.8 and 1.35 ms of the program's own work per frame). Verdict: go on to milestone 2. |
+| 2026-11-29 | 0.0.03 | The owner checked the directive behaviour: Move and Go home as written; Drop may also put a load on the ground; a stuck worker paces between barriers; an empty scroll or an empty "when complete" means go home. **Bug fixed:** in the published 0.0.02 any movement key (and a mouse drag) stopped the game. Milestone 2's rules are being built. |
 
 Next step: milestone 2 (selecting workers, markers, scrolls, the first directives), section 8.
 
@@ -279,8 +280,8 @@ Notes:
 - Directives are data: a table of names, options and end conditions. Adding one must not need
   changes across the code.
 
-**How the first directives behave** (the maintainer's reading, being built in milestone 2; say
-so if any of it is not what was meant):
+**How the first directives behave** (the maintainer's reading, checked and corrected by the
+owner on 2026-11-29; built in milestone 2):
 - **Move** turns the worker to a direction. With a time or a distance it walks that long. With
   neither, the step ends at once and the *next* step does its walking in that direction: "Move
   west, Collect wood" is "walk west until there is wood". A Move with no limit that is the last
@@ -289,8 +290,11 @@ so if any of it is not what was meant):
   beside it; stone, ore or sulfur in the wall beside it or above its head) until its load of 5
   is full; with no source in reach it walks on. A cell of stone or ore gives one full load and
   is then gone.
-- **Take** and **Drop** walk on until the worker is at its store (for now only the castle gate,
-  within 2 tiles), then take a load from the stock or put the load into it.
+- **Take** and **Drop** walk on until the worker is at one of its stores, then take a load from
+  the stock or put the load into it. A store is the castle or a storage building (the owner's
+  decision; until storage buildings exist, the castle gate, within 2 tiles). **Drop can also
+  put the load on the ground where the worker stands** (the owner's decision): it becomes a
+  pile that any worker told to collect that resource picks up.
 - **Go home** faces the worker toward its own gate, afresh on every tile, follows roads, and
   ends at the gate. It finds no way round anything: a ravine in between is walked into.
 - **Dig** turns the worker and digs in that direction, sloping down, level or sloping up, for a
@@ -300,14 +304,17 @@ so if any of it is not what was meant):
   leaves the road and walks straight on.
 - **Stuck:** blocked by a wall, a cliff or the map's edge, or unable to do a step (carrying the
   wrong thing, nothing in stock). With a "when stuck" list, that list runs and the step is then
-  tried again. Without one, the worker paces three tiles to and fro and tries again at every
-  turn. It carries a "?" for five seconds after its last trouble.
-- **When the list ends,** "when complete" runs once; after that the worker is idle and stands
-  still.
+  tried again. Without one, the worker paces (the owner's decision): it walks in a straight
+  line and turns around only when it reaches a barrier, back and forth between the two
+  barriers, taking its step up again as soon as that becomes possible. It carries a "?" for
+  five seconds after its last trouble.
+- **When the list ends,** "when complete" runs once. An empty "when complete" is the same as
+  Go home (the owner's decision: an empty scroll means go home). After it, the worker goes
+  home and waits at its gate. No worker stands idle out in the world.
+- **A worker with no scroll** goes home and waits at the gate, for the same reason. The scroll
+  on the gate is the default scroll every new worker gets.
 - **Quick orders:** Halt (stand still, keep the place in the list), Resume, Turn around, Go
   home (and wait there).
-- **New workers** come out of the gate with the scroll that lies on the gate; with none, they
-  stand there idle.
 
 ### 4.4 Order scrolls: how directives are given
 - A **scroll** is a named, saved directive list ("Woodcutter", "Iron run") with its "when
