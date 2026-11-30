@@ -24,9 +24,9 @@ first thing to read and the first thing to update when something is decided.
 | 2026-11-29 | 0.0.02 | Chat added as a requirement for online play. **Milestone 1a built:** the world of cells, the map generator, craters; the WebGL ground with slopes and cliffs, trees and a placeholder keep, water, haze; the camera on mouse, touch and keys; a click or tap blasts a crater; the benchmark page. 43 tests. Measured on the development PC only (section 5.5); the phone test waits for a push. |
 | 2026-11-29 | 0.0.02 | **Milestone 1b built:** workers in the simulation (walk in 8 directions, step up and down, turn at cliffs, fall, drown and leave bodies, die in craters), stepped 20 times a second; the approved hooded figure drawn for every worker in view in one draw call, with moving limbs, shadows and far-away pins; a page-side feed that keeps a crowd coming out of both gates (`?workers=N`); the benchmark page with workers. 71 tests. Known gaps: workers leave the gate in single file because there are no directives yet, and bodies under water barely show. |
 | 2026-11-29 | 0.0.02 | **Milestone 1c built:** digging (sloping down, level, sloping up; time by material) and the per-player record of discovered cells; the cutaway (a cut along the grid that always faces the camera, a cross-section on its face, unknown ground dark, lantern light in tunnels); the overhead X-ray (ghosted surface, known hollows by depth, known stone, ore and sulfur); the Underground switch with its slider and "Follow the diggers"; a digging pose with a pick; a page-side mining crew near each castle. 97 tests. **Milestone 1 is built; its verdict (1d) waits for the owner's phone test.** |
+| 2026-11-29 | 0.0.02 | Second push by the owner; tagged `v0.0.02`. **Phone test passed** (Adreno 750: 60 frames a second with 200 and with 800 workers, 0.8 and 1.35 ms of the program's own work per frame). Verdict: go on to milestone 2. |
 
-Next steps, in order: the owner makes the first push; then milestone 1 is built (the engine
-proof, section 8). The owner has said building may start once the push is done.
+Next step: milestone 2 (selecting workers, markers, scrolls, the first directives), section 8.
 
 ---
 
@@ -533,7 +533,28 @@ program itself spends per frame, which shows how much room is left.
 | 2026-11-29, 0.0.02 | Rebuild the cut face / one chunk's X-ray layer | 0.13 ms / 0.14 ms |
 | 2026-11-29, 0.0.02 | Benchmark page (surface mode) after the underground views were added | unchanged: 60 frames a second, 86,000 triangles, 75 draw calls |
 
-Not yet measured: any phone. The owner runs the benchmark page on his phone after a push.
+**On a phone** (the owner's, 2026-11-29, release 0.0.02 from the published site; graphics chip
+Adreno 750, a current higher-end phone; held upright, canvas 768 by 1386):
+
+| What | 200 workers | 800 workers |
+|---|---|---|
+| Frames a second | 60.0 (the screen's limit) | 60.0 |
+| Worst 1% frame / longest frame | 16.8 ms / 16.9 ms | 16.8 ms / 16.8 ms |
+| The program's own work per frame | 0.80 ms | 1.35 ms |
+| of which figures | 0.29 ms (34 in view) | 0.85 ms (140 in view) |
+| One tick of the rules | 0.26 ms, worst 3.1 ms | 0.70 ms, worst 2.7 ms |
+| Rebuilding a chunk after a crater | 2.1 ms | 2.7 ms |
+| Triangles / draw calls in view | 46,000 / 40 | 57,000 / 40 |
+| Drawing resolution | 100% | 100% |
+
+**Verdict of milestone 1 (step 1d): go on, nothing needs simplifying.** On a higher-end phone
+the program uses about a twelfth of a frame's time for 800 workers, the rules take under a
+millisecond per tick against a budget of 5, no frame was dropped, and the resolution never had
+to be lowered. Compared with the development PC the phone is about five times slower at the
+program's own work, which leaves plenty of room. What these runs do not show: how much room
+the graphics chip itself has left (frames are capped at 60), the game held sideways (the phone
+was upright, which shows less of the map), a long session (heat), and weaker phones (not a
+target).
 
 ### 5.6 Network (after the first playable version)
 The first playable version is solo against a bot, so the device that plays also runs the whole
