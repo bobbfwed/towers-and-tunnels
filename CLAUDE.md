@@ -32,11 +32,14 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
-Planning. Nothing playable exists. The owner has chosen the view, the look and the directive
-interface from mockups in `explore/` (not committed) and answered the questions that blocked
-building; `PLAN.md` is written around those choices. The first push was made on 2026-11-29
-(release 0.0.01, tagged `v0.0.01`). Building has started with milestone 1, the engine proof
-(see `PLAN.md`, "Build order"; its "Status" table says how far it has got). The first playable
+Building. The page shows a match that can be watched but not yet properly played.
+- Milestone 1 (the engine proof) is built and passed the owner's phone test (release 0.0.02).
+- Milestone 2 (selection, markers, scrolls, the first directives) is in progress. Done: the
+  rules, the page as a real match, selecting, markers, quick orders. Written but switched off
+  by `SCROLL_UI = false` in `src/main.js`, and to be finished first: the scroll shelf, the
+  editor, the path preview and the roster. Their brief is `.claude/briefs/m2c-scrolls.md` and
+  what is missing is listed in `.claude/briefs/m2c-handover.md` (both on the owner's machine).
+- `PLAN.md` has the build order and, in its "Status" table, how far it has got. The first playable
 version (0.1.00) is solo against one bot on a small, dense two-castle map; online play, with
 chat, follows as 0.2.
 
