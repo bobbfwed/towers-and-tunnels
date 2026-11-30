@@ -11,9 +11,14 @@
 // `moveTicks` ticks in all, and `moveDone` of them are done. A worker that is not moving has
 // moveTicks = 0 and (tx, ty, tz) equal to (x, y, z).
 //
+// A digger (dig !== DIG_NONE) that stands in state W_DIG is cutting away the place it will step
+// to: the tile next to it in direction digDir, feet at level digZ (head at digZ + 1). It needs
+// digTotal ticks in all and `timer` of them are left; then the cells go and it walks on.
+//
 // The rules that move workers are in step.js. This file only stores them.
 
-import { LEVELS, W_NONE, W_WALK } from './constants.js';
+import { LEVELS, W_NONE, W_WALK, W_DIG, DIG_NONE, DIG_UP } from './constants.js';
+import { markKnownByWorker, KNOWN_NOWHERE } from './known.js';
 
 const WORKERS_START = 256; // first capacity; doubles when full
 
@@ -24,7 +29,7 @@ export function createWorkers(capacity = WORKERS_START) {
     alive: 0,      // how many workers live
     used: 0,       // slots ever handed out (new slots are taken from here when none is free)
     capacity,
-    state: new Uint8Array(capacity),   // W_NONE, W_WALK, W_FALL, W_DROWN
+    state: new Uint8Array(capacity),   // W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG
     owner: new Uint8Array(capacity),   // player number
     dir: new Uint8Array(capacity),     // 0..7, see DIR_DX / DIR_DY: the way it walks and faces
     x: new Uint16Array(capacity),      // tile it belongs to
@@ -36,7 +41,15 @@ export function createWorkers(capacity = WORKERS_START) {
     moveTicks: new Uint8Array(capacity), // ticks the current move takes; 0 = not moving
     moveDone: new Uint8Array(capacity),  // ticks of it already done
     fallen: new Uint8Array(capacity),    // levels fallen so far in the current fall
-    timer: new Uint16Array(capacity),    // ticks left until a drowning worker is gone
+    timer: new Uint16Array(capacity),    // ticks left: until a drowning worker is gone, or
+                                         //   until a dig (W_DIG) is done
+    dig: new Uint8Array(capacity),       // digging mode: DIG_NONE, DIG_DOWN, DIG_LEVEL, DIG_UP
+    digDir: new Uint8Array(capacity),    // W_DIG only: the direction of the tile being dug
+    digZ: new Uint8Array(capacity),      // W_DIG only: feet level of the place being dug
+    digTotal: new Uint16Array(capacity), // W_DIG only: ticks the whole dig takes
+    // Feet cell index the worker last marked knowledge from (known.js). A cache to skip repeat
+    // work, not part of the state.
+    knownAt: new Uint32Array(capacity).fill(KNOWN_NOWHERE),
     free: new Uint32Array(capacity),     // freed slots waiting to be reused, used as a stack
     freeCount: 0,
   };
@@ -44,7 +57,7 @@ export function createWorkers(capacity = WORKERS_START) {
 
 // The per-worker arrays, by name, so growing and copying cannot forget one.
 const FIELDS = ['state', 'owner', 'dir', 'x', 'y', 'z', 'tx', 'ty', 'tz', 'moveTicks',
-  'moveDone', 'fallen', 'timer', 'free'];
+  'moveDone', 'fallen', 'timer', 'dig', 'digDir', 'digZ', 'digTotal', 'knownAt', 'free'];
 
 /** A full independent copy of a worker store (for cloneWorld). */
 export function cloneWorkers(ws) {
@@ -96,9 +109,33 @@ export function spawnWorker(world, owner, x, y, dir) {
   ws.moveDone[i] = 0;
   ws.fallen[i] = 0;
   ws.timer[i] = 0;
+  ws.dig[i] = DIG_NONE;
+  ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
+  ws.knownAt[i] = KNOWN_NOWHERE;
   if (i >= ws.count) ws.count = i + 1;
   ws.alive++;
+  // A new worker sees the ground around where it comes out.
+  markKnownByWorker(world, i);
   return i;
+}
+
+/**
+ * Sets the digging mode of worker i (DIG_NONE, DIG_DOWN, DIG_LEVEL or DIG_UP). A dig in
+ * progress under another mode is abandoned: the worker stands and decides again on its next
+ * tick. Returns false for a free slot or an unknown mode.
+ */
+export function setWorkerDig(world, i, mode) {
+  const ws = world.workers;
+  if (i < 0 || i >= ws.count || ws.state[i] === W_NONE) return false;
+  if (!(mode >= DIG_NONE && mode <= DIG_UP) || (mode | 0) !== mode) return false;
+  if (ws.dig[i] === mode) return true;
+  ws.dig[i] = mode;
+  if (ws.state[i] === W_DIG) {
+    ws.state[i] = W_WALK;
+    ws.timer[i] = 0;
+    ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
+  }
+  return true;
 }
 
 /** Frees the slot of worker i. Returns true if it was alive. */
@@ -111,6 +148,8 @@ export function killWorker(world, i) {
   ws.x[i] = 0; ws.y[i] = 0; ws.z[i] = 0;
   ws.tx[i] = 0; ws.ty[i] = 0; ws.tz[i] = 0;
   ws.moveTicks[i] = 0; ws.moveDone[i] = 0; ws.fallen[i] = 0; ws.timer[i] = 0;
+  ws.dig[i] = 0; ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
+  ws.knownAt[i] = KNOWN_NOWHERE;
   ws.free[ws.freeCount++] = i;
   ws.alive--;
   if (i === ws.count - 1) {

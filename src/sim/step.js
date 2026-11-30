@@ -7,28 +7,39 @@
 //      falls from the tile it belongs to);
 //   3. if its feet and head are both in water, it drowns;
 //   4. otherwise it goes on with its step, or, standing on a tile, decides the next one:
-//      level ground first, then one level down, then one level up; a drop it walks off; anything
-//      else turns it around.
+//      level ground first, then one level down, then one level up; a drop it walks off (at its
+//      own level, or one level down under an overhang); anything else turns it around.
+// A digger (a worker with a digging mode) decides differently only when the place it wants to
+// stand in next holds solid cells: it first cuts them away, standing still in state W_DIG, then
+// decides again by the walking rules above, which take it into the space it made. Rules 1 to 3
+// interrupt a digger exactly as they interrupt a walker.
+// Whenever a worker comes to be in a new cell (a step done, a landing, a push-up, a dig done),
+// its owner learns the cells around it (known.js).
 // Workers are stepped in slot order and look at nothing but the world, so every device that
 // runs the same ticks from the same state reaches the same state. Whole numbers only, and
 // nothing is created per tick.
 
 import {
-  LEVELS, MATERIALS, BODY, W_NONE, W_WALK, W_FALL, W_DROWN, DIR_DX, DIR_DY, DIR_OPPOSITE,
-  WALK_TICKS, WALK_TICKS_DIAGONAL, SAFE_FALL, FALL_TICKS_PER_LEVEL, DROWN_DEPTH, DROWN_TICKS,
-  PUSH_UP_LEVELS,
+  LEVELS, MATERIALS, AIR, BODY, W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIG_NONE, DIG_NEVER,
+  DIR_DX, DIR_DY, DIR_OPPOSITE, WALK_TICKS, WALK_TICKS_DIAGONAL, SAFE_FALL,
+  FALL_TICKS_PER_LEVEL, DROWN_DEPTH, DROWN_TICKS, PUSH_UP_LEVELS,
 } from './constants.js';
 import { setCell } from './world.js';
 import { killWorker } from './workers.js';
+import { markKnownByWorker } from './known.js';
 import { hash32 } from './rng.js';
 
 // Lookup tables built once, so the rules read a byte instead of an object property.
 const SOLID = new Uint8Array(256);
 const LIQUID = new Uint8Array(256);
+const DIG_TICKS = new Uint16Array(256);
 for (let m = 0; m < MATERIALS.length; m++) {
   SOLID[m] = MATERIALS[m].solid ? 1 : 0;
   LIQUID[m] = MATERIALS[m].liquid ? 1 : 0;
+  DIG_TICKS[m] = MATERIALS[m].digTicks;
 }
+// Feet level of the place a digger wants to stand in next, relative to its own, by mode.
+const DIG_RISE = Int8Array.from([0, -1, 0, 1]);
 const DX = Int8Array.from(DIR_DX);
 const DY = Int8Array.from(DIR_DY);
 const OPPOSITE = Uint8Array.from(DIR_OPPOSITE);
@@ -46,6 +57,7 @@ export function stepWorld(world) {
     if (s === W_WALK) stepWalker(world, ws, i);
     else if (s === W_FALL) stepFaller(world, ws, i);
     else if (s === W_DROWN) stepDrowner(world, ws, i);
+    else if (s === W_DIG) stepDigger(world, ws, i);
   }
 }
 
@@ -89,16 +101,61 @@ function startFallLevel(ws, i) {
   ws.moveDone[i] = 0;
 }
 
+/** Forgets a dig in progress (the digging mode stays). */
+function clearDig(ws, i) {
+  ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
+  ws.timer[i] = 0;
+}
+
+/** A digger stops digging and stands, a plain walker again until it decides its next move. */
+function abandonDig(ws, i) {
+  ws.state[i] = W_WALK;
+  clearDig(ws, i);
+}
+
 function startFall(ws, i) {
+  if (ws.state[i] === W_DIG) clearDig(ws, i);
   ws.state[i] = W_FALL;
   ws.fallen[i] = 0;
   startFallLevel(ws, i);
 }
 
 function startDrown(ws, i) {
+  if (ws.state[i] === W_DIG) clearDig(ws, i);
   ws.state[i] = W_DROWN;
   ws.timer[i] = DROWN_TICKS;
   stopMove(ws, i);
+}
+
+/**
+ * Starts digging out the place in direction d with feet at level g, which takes `work` ticks.
+ * `advance` counts the current tick as the first (for a worker that was standing still), as for
+ * a step.
+ */
+function startDig(ws, i, d, g, work, advance) {
+  stopMove(ws, i);
+  ws.state[i] = W_DIG;
+  ws.digDir[i] = d;
+  ws.digZ[i] = g;
+  ws.digTotal[i] = work;
+  ws.timer[i] = advance && work > 1 ? work - 1 : work;
+}
+
+/**
+ * Ticks needed to dig out the place with feet at level g in the column at b: the sum of the
+ * digTicks of its solid cells (feet and head). 0 if neither is solid; DIG_NEVER if one of them
+ * cannot be dug (bedrock, also the floor at level 0 under a ramp at the bottom of the map).
+ */
+function digWork(cells, b, g) {
+  let work = 0;
+  for (let z = g; z <= g + 1 && z < LEVELS; z++) {
+    const m = cells[b + z];
+    if (SOLID[m] === 0) continue;
+    const t = DIG_TICKS[m];
+    if (t === DIG_NEVER) return DIG_NEVER;
+    work += t;
+  }
+  return work;
 }
 
 /**
@@ -115,6 +172,9 @@ function unstick(world, ws, i) {
     if (!solidAt(cells, b, f) && !solidAt(cells, b, f + 1)) {
       ws.z[i] = f;
       stopMove(ws, i);
+      // The place it was digging out was measured from its old level: start again.
+      if (ws.state[i] === W_DIG) abandonDig(ws, i);
+      markKnownByWorker(world, i);
       return true;
     }
   }
@@ -139,6 +199,7 @@ function mayWalk(world, ws, i) {
  * Rules 1 to 4: a worker standing on its tile looks at the next tile in its direction and
  * starts a step there, or turns around. `advance` counts the current tick as the step's first
  * (for a worker that was standing still); a step decided on arrival starts on the next tick.
+ * A digger first digs out the place it wants to stand in, if that holds solid cells.
  */
 function decide(world, ws, i, advance) {
   const d = ws.dir[i];
@@ -148,15 +209,36 @@ function decide(world, ws, i, advance) {
   if (nx >= 0 && ny >= 0 && nx < world.width && ny < world.height) {
     const cells = world.cells;
     const b = (ny * world.width + nx) * LEVELS;
+    const mode = ws.dig[i];
+    if (mode !== DIG_NONE) {
+      // The place it wants: feet one lower, level or one higher. Only its two cells count; with
+      // nothing solid in them it simply walks by the rules below, like anyone else.
+      const g = z + DIG_RISE[mode];
+      const work = digWork(cells, b, g);
+      if (work === DIG_NEVER) {
+        ws.dir[i] = OPPOSITE[d];
+        stopMove(ws, i);
+        return;
+      }
+      if (work !== 0) {
+        startDig(ws, i, d, g, work, advance);
+        return;
+      }
+    }
     if (standable(cells, b, z)) f = z;              // level
     else if (standable(cells, b, z - 1)) f = z - 1; // one down
     else if (standable(cells, b, z + 1)) f = z + 1; // one up
     // A drop: feet and head fit at its own level, yet no standing place one level down either
     // (that would have been taken above), so it walks in and falls.
     else if (!solidAt(cells, b, z) && !solidAt(cells, b, z + 1)) f = z;
+    // A drop under an overhang: the place one level down has room for feet and head but no
+    // floor (for example where a ramp dug down broke into a cavern). It steps down into it and
+    // falls.
+    else if (z >= 2 && !solidAt(cells, b, z - 1) && !solidAt(cells, b, z)) f = z - 1;
   }
   if (f < 0) {
-    // A wall, a cliff, too little headroom or the map edge: turn around, try again next tick.
+    // A wall, a cliff, too little headroom, bedrock in a digger's way or the map edge: turn
+    // around, try again next tick.
     ws.dir[i] = OPPOSITE[d];
     stopMove(ws, i);
     return;
@@ -172,6 +254,7 @@ function land(world, ws, i) {
   ws.fallen[i] = 0;
   ws.state[i] = W_WALK;
   stopMove(ws, i);
+  markKnownByWorker(world, i);
   const b = (ws.y[i] * world.width + ws.x[i]) * LEVELS;
   // A fall into deep water does not kill by height: the worker drowns instead.
   if (deepWater(world.cells, b, ws.z[i])) { startDrown(ws, i); return; }
@@ -193,8 +276,52 @@ function stepWalker(world, ws, i) {
   // decides its next step in the same tick, so it walks on without a pause.
   ws.x[i] = ws.tx[i]; ws.y[i] = ws.ty[i]; ws.z[i] = ws.tz[i];
   stopMove(ws, i);
+  markKnownByWorker(world, i);
   if (!unstick(world, ws, i)) return;
   if (!mayWalk(world, ws, i)) return;
+  decide(world, ws, i, false);
+}
+
+function stepDigger(world, ws, i) {
+  // Everything that stops a walker stops a digger: pushed up or crushed, the floor gone (it
+  // falls), deep water (it drowns). Falling and drowning forget the dig.
+  if (!unstick(world, ws, i)) return;
+  if (!mayWalk(world, ws, i)) return;
+  if (ws.state[i] !== W_DIG || ws.dir[i] !== ws.digDir[i]) {
+    // Pushed up, or turned around while digging: the dig is abandoned, and it decides again as
+    // a walker standing still would.
+    abandonDig(ws, i);
+    decide(world, ws, i, true);
+    return;
+  }
+  if (--ws.timer[i] > 0) return;
+  finishDig(world, ws, i);
+}
+
+/**
+ * The dig is done: the solid cells of the place go (dug earth disappears), and the worker goes
+ * on by the walking rules from its own tile, which take it into the space it made.
+ */
+function finishDig(world, ws, i) {
+  const d = ws.digDir[i], g = ws.digZ[i];
+  const nx = ws.x[i] + DX[d], ny = ws.y[i] + DY[d];
+  const cells = world.cells;
+  const b = (ny * world.width + nx) * LEVELS;
+  // Whatever is solid there now goes, even if it changed during the dig (a body fell in, say);
+  // only what can never be dug stays.
+  for (let z = g; z <= g + 1 && z < LEVELS; z++) {
+    const m = cells[b + z];
+    if (SOLID[m] === 1 && DIG_TICKS[m] !== DIG_NEVER) setCell(world, nx, ny, z, AIR);
+  }
+  abandonDig(ws, i);
+  // Workers already stepped this tick that stood on a cell that just went start falling now,
+  // so no worker is left walking on air at the end of a tick. Later slots see it themselves.
+  for (let j = 0; j < i; j++) {
+    const s = ws.state[j];
+    if (s === W_NONE || s === W_FALL || ws.x[j] !== nx || ws.y[j] !== ny) continue;
+    if (SOLID[cells[b + ws.z[j] - 1]] === 0) startFall(ws, j);
+  }
+  markKnownByWorker(world, i);
   decide(world, ws, i, false);
 }
 
@@ -249,17 +376,20 @@ function mixWorker(ws, i) {
   h = hash32(h ^ (ws.x[i] | (ws.y[i] << 16)));
   h = hash32(h ^ (ws.tx[i] | (ws.ty[i] << 16)));
   h = hash32(h ^ (ws.tz[i] | (ws.moveTicks[i] << 8) | (ws.moveDone[i] << 16) | (ws.fallen[i] << 24)));
-  return hash32(h ^ ws.timer[i]);
+  h = hash32(h ^ (ws.timer[i] | (ws.digTotal[i] << 16)));
+  return hash32(h ^ (ws.dig[i] | (ws.digDir[i] << 8) | (ws.digZ[i] << 16)));
 }
 
 /**
  * One unsigned 32-bit number over everything that must be equal on every device: the cells and
- * objects (world.checksum covers both), the tiles' flags, the tick, and every live worker,
- * including the order free slots will be reused in. Computed on demand, not kept running.
+ * objects (world.checksum covers both), what each player knows (world.knownSum), the tiles'
+ * flags, the tick, and every live worker, including the order free slots will be reused in.
+ * Computed on demand, not kept running (except the parts named, which are).
  */
 export function stateChecksum(world) {
   let h = hash32((world.checksum ^ 0x57a7e5) | 0);
   h = hash32((h + world.tick) | 0);
+  h = hash32(h ^ world.knownSum);
 
   const flags = world.flags;
   let flagSum = 0;

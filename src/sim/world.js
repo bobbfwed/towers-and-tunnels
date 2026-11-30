@@ -46,6 +46,12 @@ export function createWorld(width, height) {
     seed: 0,
     tick: 0,                   // ticks stepped so far (step.js)
     workers: createWorkers(),  // the workers' parallel arrays (workers.js)
+    // What each player has discovered underground (known.js): one byte per cell, bit p for
+    // player p; a version per chunk that goes up when a bit in it is newly set (for drawing);
+    // and a running checksum of the known bytes (for stateChecksum).
+    known: new Uint8Array(tiles * LEVELS),
+    knownVersion: new Uint32Array(chunksX * chunksY),
+    knownSum: 0,
   };
   for (let t = 0; t < tiles; t++) world.cells[t * LEVELS] = BEDROCK;
   world.checksum = fullChecksum(world);
@@ -291,6 +297,8 @@ export function cloneWorld(world) {
     objects,
     objectAtTile: world.objectAtTile.slice(),
     workers: cloneWorkers(world.workers),
+    known: world.known.slice(),
+    knownVersion: world.knownVersion.slice(),
     castles: world.castles.map((c) => ({ ...c })),
     mapInfo: world.mapInfo ? { ...world.mapInfo } : undefined,
   };

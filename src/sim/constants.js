@@ -25,20 +25,25 @@ export const AIR = 0, TOPSOIL = 1, DIRT = 2, ROCK = 3, STONE = 4, IRON_ORE = 5, 
 export const HARDNESS_NEVER = 255;
 export const BLAST_SOFT_HARDNESS = 2;
 
+// digTicks: how long a worker digging by hand takes to remove one cell of it (tools that speed
+// this up come later). DIG_NEVER means it cannot be dug. Air and water are never dug (a digger
+// only removes solid cells), so their 0 is never used.
+export const DIG_NEVER = 65535;
+
 // solid: holds a worker up and counts for world.top. liquid: water, which a worker can drown in.
 export const MATERIALS = [
-  { name: 'air', solid: false, liquid: false, hardness: 0 },
-  { name: 'topsoil', solid: true, liquid: false, hardness: 2 },
-  { name: 'dirt', solid: true, liquid: false, hardness: 2 },
-  { name: 'rock', solid: true, liquid: false, hardness: 3 },
-  { name: 'stone', solid: true, liquid: false, hardness: 4 },
-  { name: 'iron ore', solid: true, liquid: false, hardness: 4 },
-  { name: 'sulfur', solid: true, liquid: false, hardness: 4 },
-  { name: 'water', solid: false, liquid: true, hardness: 0 },
-  { name: 'bedrock', solid: true, liquid: false, hardness: HARDNESS_NEVER },
+  { name: 'air', solid: false, liquid: false, hardness: 0, digTicks: 0 },
+  { name: 'topsoil', solid: true, liquid: false, hardness: 2, digTicks: 8 },
+  { name: 'dirt', solid: true, liquid: false, hardness: 2, digTicks: 10 },
+  { name: 'rock', solid: true, liquid: false, hardness: 3, digTicks: 30 },
+  { name: 'stone', solid: true, liquid: false, hardness: 4, digTicks: 40 },
+  { name: 'iron ore', solid: true, liquid: false, hardness: 4, digTicks: 40 },
+  { name: 'sulfur', solid: true, liquid: false, hardness: 4, digTicks: 40 },
+  { name: 'water', solid: false, liquid: true, hardness: 0, digTicks: 0 },
+  { name: 'bedrock', solid: true, liquid: false, hardness: HARDNESS_NEVER, digTicks: DIG_NEVER },
   // What a drowned worker leaves behind: solid, so a moat slowly fills and becomes a bridge,
   // and as soft as dirt, so a blast clears it as easily as the ground around it.
-  { name: 'body', solid: true, liquid: false, hardness: 2 },
+  { name: 'body', solid: true, liquid: false, hardness: 2, digTicks: 10 },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -223,3 +228,18 @@ export const W_NONE = 0;   // free slot
 export const W_WALK = 1;   // standing on solid ground, or in the middle of a step
 export const W_FALL = 2;   // dropping one level at a time
 export const W_DROWN = 3;  // flailing in deep water; gone after DROWN_TICKS
+export const W_DIG = 4;    // standing on its tile, cutting away the place it will step to next
+
+// Digging modes, stored per worker (workers.dig). A digger cuts its way one tile at a time in
+// its walking direction, making the place it wants to stand in next: feet one level lower
+// (a ramp down, 45 degrees), the same level (a gallery), or one level higher (a ramp up).
+export const DIG_NONE = 0, DIG_DOWN = 1, DIG_LEVEL = 2, DIG_UP = 3;
+
+// ---------------------------------------------------------------------------------------------
+// What each player knows underground
+// ---------------------------------------------------------------------------------------------
+
+// A worker arriving in a cell makes its owner know every cell up to this many cells away in all
+// three directions (a block of 5 by 5 by 5 with 2): the walls of its tunnels a couple of cells
+// deep, and the ground just under where it walks.
+export const KNOW_RADIUS = 2;
