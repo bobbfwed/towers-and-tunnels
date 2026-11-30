@@ -5,9 +5,11 @@
 
 import {
   LEVELS, AIR, MATERIALS, HARDNESS_NEVER, BLAST_SOFT_HARDNESS, BLAST_RAGGEDNESS, BLAST_SALT,
+  W_NONE,
 } from './constants.js';
 import { hash3 } from './rng.js';
 import { setCell, objectAt, removeObject } from './world.js';
+import { killWorker } from './workers.js';
 
 // Hardness per material id, with air and water counted as soft, so the bowl test is one
 // lookup. (Air is skipped anyway; water inside the bowl goes with the ground.)
@@ -20,8 +22,8 @@ const JITTER_SPAN = BLAST_RAGGEDNESS * 2 + 1;
 
 /**
  * Removes a rough bowl of cells around (x, y, z). Objects standing on tiles whose ground was
- * removed, or whose foot is within the radius, are removed too. Returns the number of cells
- * removed.
+ * removed, or whose foot is within the radius, are removed too, and so are workers whose feet or
+ * head is within the radius. Returns the number of cells removed.
  */
 export function blast(world, x, y, z, radius) {
   x |= 0; y |= 0; z |= 0; radius |= 0;
@@ -67,5 +69,20 @@ export function blast(world, x, y, z, radius) {
       }
     }
   }
+  killWorkersInBowl(world, x, y, z, r2);
   return removed;
+}
+
+/**
+ * Every worker whose feet or head cell lies within the blast radius dies, whatever the ground
+ * there is made of. A worker belongs to the tile it stands on, also in the middle of a step.
+ */
+function killWorkersInBowl(world, x, y, z, r2) {
+  const ws = world.workers;
+  for (let i = 0; i < ws.count; i++) {
+    if (ws.state[i] === W_NONE) continue;
+    const dx = ws.x[i] - x, dy = ws.y[i] - y, dz = ws.z[i] - z;
+    const flat2 = dx * dx + dy * dy;
+    if (flat2 + dz * dz <= r2 || flat2 + (dz + 1) * (dz + 1) <= r2) killWorker(world, i);
+  }
 }

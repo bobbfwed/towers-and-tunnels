@@ -1,12 +1,15 @@
-// Node benchmark of the simulation core: map generation, setCell and blasts. Prints plain lines
-// with the best time of a few runs and the final checksum of each run, so two machines can
-// compare both speed and results (the checksums must be equal everywhere).
+// Node benchmark of the simulation core: map generation, setCell, blasts and stepping workers.
+// Prints plain lines with the best time of a few runs (for workers: the average and the worst
+// tick) and the final checksum of each run, so two machines can compare both speed and results
+// (the checksums must be equal everywhere).
 //
 // Usage: node tools/perf/sim-bench.mjs
 
 import { generateMap } from '../../src/sim/mapgen.js';
 import { setCell, cloneWorld } from '../../src/sim/world.js';
 import { blast } from '../../src/sim/blast.js';
+import { spawnWorker } from '../../src/sim/workers.js';
+import { stepWorld, stateChecksum } from '../../src/sim/step.js';
 import { createRng, rngInt } from '../../src/sim/rng.js';
 import { LEVELS, AIR, DIRT, ROCK } from '../../src/sim/constants.js';
 
@@ -70,3 +73,38 @@ const blasts = best(3, () => {
   return w;
 });
 line('1,000 blasts of radius 4 (160 map)', blasts.ms, `   checksum ${blasts.result.checksum}, ${removed} cells removed`);
+
+// Workers: stepWorld with a constant number of workers. They start at the castle gates with
+// seeded directions; whenever some die, as many new ones come out of a gate, so the number
+// stays the same. That respawning belongs to this benchmark, not to the simulation. Only
+// stepWorld is timed; the average is over all ticks, the worst is the slowest single tick.
+const TICKS = 2000;
+function workerRun(world, count) {
+  const rr = createRng(77);
+  const gates = world.castles;
+  let next = 0;
+  const topUp = () => {
+    while (world.workers.alive < count) {
+      const c = gates[next++ % gates.length];
+      spawnWorker(world, c.owner, c.gateX, c.gateY, rngInt(rr, 8));
+    }
+  };
+  topUp();
+  let total = 0, worst = 0;
+  for (let t = 0; t < TICKS; t++) {
+    const t0 = performance.now();
+    stepWorld(world);
+    const dt = performance.now() - t0;
+    total += dt;
+    if (dt > worst) worst = dt;
+    topUp();
+  }
+  return { avg: total / TICKS, worst, spawned: next, sum: stateChecksum(world) };
+}
+const ms3 = (v) => v.toFixed(3).padStart(8);
+for (const [map, count] of [[gen160.result, 200], [gen160.result, 800], [gen512.result, 800]]) {
+  const res = workerRun(cloneWorld(map), count);
+  const label = `stepWorld, ${count} workers (${map.width} map)`;
+  console.log(`${label.padEnd(34)} ${ms3(res.avg)} ms average, worst ${res.worst.toFixed(3)} ms, ` +
+    `${res.spawned} spawned in ${TICKS} ticks, state checksum ${res.sum}`);
+}

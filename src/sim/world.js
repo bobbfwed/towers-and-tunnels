@@ -12,6 +12,7 @@ import {
   LEVELS, CHUNK, CHUNK_SHIFT, AIR, BEDROCK, MATERIALS, OBJECT_TYPES,
 } from './constants.js';
 import { hash32 } from './rng.js';
+import { createWorkers, cloneWorkers } from './workers.js';
 
 // Lookup tables built once from MATERIALS, so the per-cell functions read a byte instead of
 // an object property.
@@ -43,6 +44,8 @@ export function createWorld(width, height) {
     objectAtTile: new Int32Array(tiles).fill(-1),
     castles: [],
     seed: 0,
+    tick: 0,                   // ticks stepped so far (step.js)
+    workers: createWorkers(),  // the workers' parallel arrays (workers.js)
   };
   for (let t = 0; t < tiles; t++) world.cells[t * LEVELS] = BEDROCK;
   world.checksum = fullChecksum(world);
@@ -287,6 +290,7 @@ export function cloneWorld(world) {
     chunkVersion: world.chunkVersion.slice(),
     objects,
     objectAtTile: world.objectAtTile.slice(),
+    workers: cloneWorkers(world.workers),
     castles: world.castles.map((c) => ({ ...c })),
     mapInfo: world.mapInfo ? { ...world.mapInfo } : undefined,
   };

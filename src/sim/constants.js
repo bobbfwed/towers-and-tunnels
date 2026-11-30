@@ -16,7 +16,7 @@ export const CHUNK_SHIFT = 4;  // log2(CHUNK): tile >> CHUNK_SHIFT gives the chu
 // ---------------------------------------------------------------------------------------------
 
 export const AIR = 0, TOPSOIL = 1, DIRT = 2, ROCK = 3, STONE = 4, IRON_ORE = 5, SULFUR = 6,
-  WATER = 7, BEDROCK = 8;
+  WATER = 7, BEDROCK = 8, BODY = 9;
 
 // Hardness is what a blast must overcome. A blast of radius r reaches a cell of hardness h out
 // to r * BLAST_SOFT_HARDNESS / h, so soft ground (2) goes out to the full radius, rock (3) to
@@ -36,6 +36,9 @@ export const MATERIALS = [
   { name: 'sulfur', solid: true, liquid: false, hardness: 4 },
   { name: 'water', solid: false, liquid: true, hardness: 0 },
   { name: 'bedrock', solid: true, liquid: false, hardness: HARDNESS_NEVER },
+  // What a drowned worker leaves behind: solid, so a moat slowly fills and becomes a bridge,
+  // and as soft as dirt, so a blast clears it as easily as the ground around it.
+  { name: 'body', solid: true, liquid: false, hardness: 2 },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -179,3 +182,44 @@ export const CAVERN_ROOF = 4;            // at least this many solid cells above
 
 export const BLAST_RAGGEDNESS = 3;       // the reach varies by up to 3/16 per cell, by a hash
 export const BLAST_SALT = 0x0b1a57;      // mixed into the raggedness hash
+
+// ---------------------------------------------------------------------------------------------
+// Time and workers
+// ---------------------------------------------------------------------------------------------
+
+// The simulation advances in fixed ticks. Every duration below is counted in ticks.
+export const TICKS_PER_SECOND = 20;
+
+// Walking pace: a step to a side neighbour takes 10 ticks (2 tiles a second). A diagonal step
+// is about 1.4 times as long, so a worker covers the same ground per second in every direction.
+export const WALK_TICKS = 10;
+export const WALK_TICKS_DIAGONAL = 14;
+
+// Falling: one level per tick, counted. Landing after more than SAFE_FALL levels kills; a fall
+// of exactly SAFE_FALL is survived.
+export const SAFE_FALL = 4;
+export const FALL_TICKS_PER_LEVEL = 1;
+
+// Water: a worker whose feet cell and head cell are both water (water DROWN_DEPTH deep or more
+// where it stands) drowns. It flails for DROWN_TICKS, then is gone and leaves a BODY cell.
+// Water one cell deep only reaches its knees: it wades through.
+export const DROWN_DEPTH = 2;
+export const DROWN_TICKS = 40;
+
+// A worker whose feet or head cell turns solid is pushed up to the first free place at most this
+// many levels higher; if there is none, it is crushed.
+export const PUSH_UP_LEVELS = 3;
+
+// The 8 walking directions. Index 0 is north (y - 1), then clockwise: NE, E, SE, S, SW, W, NW.
+// Even indices are side steps, odd ones diagonals.
+export const DIR_N = 0, DIR_NE = 1, DIR_E = 2, DIR_SE = 3, DIR_S = 4, DIR_SW = 5, DIR_W = 6,
+  DIR_NW = 7;
+export const DIR_DX = [0, 1, 1, 1, 0, -1, -1, -1];
+export const DIR_DY = [-1, -1, 0, 1, 1, 1, 0, -1];
+export const DIR_OPPOSITE = [4, 5, 6, 7, 0, 1, 2, 3];
+
+// Worker states, stored per worker. A dead worker's slot simply becomes free (W_NONE).
+export const W_NONE = 0;   // free slot
+export const W_WALK = 1;   // standing on solid ground, or in the middle of a step
+export const W_FALL = 2;   // dropping one level at a time
+export const W_DROWN = 3;  // flailing in deep water; gone after DROWN_TICKS

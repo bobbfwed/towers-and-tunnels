@@ -4,7 +4,7 @@
 // Colours are 0 to 255 per channel, as they should look on a face that the sun lights fully.
 
 import {
-  TOPSOIL, DIRT, ROCK, STONE, IRON_ORE, SULFUR, BEDROCK,
+  TOPSOIL, DIRT, ROCK, STONE, IRON_ORE, SULFUR, BEDROCK, BODY,
 } from '../sim/constants.js';
 
 export const DAY_LOOK = {
@@ -19,6 +19,7 @@ export const DAY_LOOK = {
     [IRON_ORE]: { top: [92, 82, 80], side: [86, 76, 74], alt: [206, 108, 46], altShare: 6 },
     [SULFUR]: { top: [240, 206, 64], side: [236, 200, 58] },
     [BEDROCK]: { top: [70, 68, 76], side: [64, 62, 70] },
+    [BODY]: { top: [128, 104, 112], side: [118, 96, 104] }, // a drowned worker: a dull mauve heap
   },
   // Grass is mixed toward a darker or a lighter green by a slow noise, so meadows have patches.
   grassDark: [92, 160, 70],
