@@ -27,6 +27,8 @@ first thing to read and the first thing to update when something is decided.
 | 2026-11-29 | 0.0.02 | Second push by the owner; tagged `v0.0.02`. **Phone test passed** (Adreno 750: 60 frames a second with 200 and with 800 workers, 0.8 and 1.35 ms of the program's own work per frame). Verdict: go on to milestone 2. |
 | 2026-11-29 | 0.0.03 | The owner checked the directive behaviour: Move and Go home as written; Drop may also put a load on the ground; a stuck worker paces between barriers; an empty scroll or an empty "when complete" means go home. **Bug fixed:** in the published 0.0.02 any movement key (and a mouse drag) stopped the game. Milestone 2's rules are being built. |
 | 2026-11-29 | 0.0.03 | **Milestone 2 so far.** Built and working: the rules (scrolls, the first directives, stock, commands with a recorded log, replay); the page as a real match with four starter scrolls per player; selecting workers; the markers; the resource bar; the quick orders; pause. **Stopped part way at the end of the day:** the scroll shelf, the editor, the path preview and the roster. Their logic is written and tested (the editor's model, the commands they issue, the preview on a copy of the world), but the on-screen parts have never run in a browser and are switched off by `SCROLL_UI = false` in `src/main.js`. What is missing is listed in `.claude/briefs/m2c-handover.md` (on the owner's machine). Until the shelf is on, the player cannot hand out scrolls. 192 tests. |
+| 2026-11-30 | 0.0.03 | Third push by the owner; tagged `v0.0.03`. The published preview is live and tested by the owner; the README says so. |
+| 2026-11-30 | 0.0.04 | The owner decided: a worker whose lists have finished starts the gate's scroll (not: waits at home); buildings go where the worker stands; a match lasts 20 to 30 minutes; plain words for now. |
 
 Next step: finish milestone 2: switch on and complete the scroll shelf, the editor, the path
 preview and the roster (see the last row above), then check every control and play a round.
@@ -102,6 +104,14 @@ handle it.
 - **Water physics, very basic, is wanted later:** a pond drains into a tunnel opened under it.
 - **Phones:** it only needs to run well on higher-end phones. The owner tests later.
 - **The first playable version is solo against a bot.** Online play comes after it.
+- **Buildings go where the worker stands** (decided 2026-11-30). A "Build" step puts the
+  building at the place the worker has reached; others arriving near an unfinished one add
+  their load to it. Nothing is marked on the map by hand, so a badly counted walk puts the
+  hut in the wrong place.
+- **A match on the small two-castle map lasts 20 to 30 minutes** (decided 2026-11-30). The
+  tuning aims at a first siege weapon after about 10 minutes.
+- **Words on screen are plain and neutral for now** (decided 2026-11-30); the humour comes
+  from what the workers do. A voice is chosen once the game is playable.
 - **The host of an online game may be required to be a PC or a powerful tablet,** so that the
   heavy work, such as ground damage and its checks, can be done there (see 5.6).
 - **The markers around workers follow mockup E:** a ring on the ground under selected workers,
@@ -311,10 +321,12 @@ owner on 2026-11-29; built in milestone 2):
   barriers, taking its step up again as soon as that becomes possible. It carries a "?" for
   five seconds after its last trouble.
 - **When the list ends,** "when complete" runs once. An empty "when complete" is the same as
-  Go home (the owner's decision: an empty scroll means go home). After it, the worker goes
-  home and waits at its gate. No worker stands idle out in the world.
-- **A worker with no scroll** goes home and waits at the gate, for the same reason. The scroll
-  on the gate is the default scroll every new worker gets.
+  Go home (the owner's decision: an empty scroll means go home). **After that the worker
+  starts the scroll that lies on the gate, from the top** (the owner's decision, 2026-11-30):
+  the gate's scroll is every worker's default, so nobody waits while there is one. Only when
+  the gate has no scroll does the worker go home and wait there.
+- **A worker with no scroll** (its scroll was deleted, or it was given none) does the same:
+  the gate's scroll if there is one, otherwise home to wait.
 - **Quick orders:** Halt (stand still, keep the place in the list), Resume, Turn around, Go
   home (and wait there).
 
@@ -768,8 +780,8 @@ None of these blocks milestone 1. Each is answered by the milestone it belongs t
 6. **Must a phone be able to play alone against the bot,** or may phones only join a game that
    a PC hosts? (milestone 8) Alone, the phone runs the whole game. Recommendation: alone, on
    higher-end phones; milestone 1 measures whether that holds.
-7. **How long should a match last?** (milestone 3) Recommendation: 20 to 30 minutes on the
-   small first map. All the tuning hangs on it.
+7. **How long should a match last?** Answered 2026-11-30: 20 to 30 minutes on the small first
+   map.
 8. **How does a player lose?** (milestone 5) Recommendation: when his keep is destroyed or
    taken; the last keep standing wins. What happens to a beaten player's workers: they vanish,
    stay as mindless neutrals, or go to the winner?
@@ -786,9 +798,9 @@ None of these blocks milestone 1. Each is answered by the milestone it belongs t
     dirt could be a carried material used to fill holes and moats.
 14. **Teams** (2 against 2, and so on)? (after milestone 9) Recommendation: later, but nothing
     is built that rules them out.
-15. **Tone.** (milestone 2, when the first words appear on screen) The earlier game was crude
-    and insulting on purpose. Is this one for the same audience, or cleaner so that it can be
-    shared more widely (and sold)?
+15. **Tone.** Answered 2026-11-30 for now: plain and neutral while the game is being built.
+    Still open for later: the voice of the finished game (the earlier game was crude and
+    insulting on purpose; a cleaner one can be shared and sold more widely).
 16. **More directives worth having?** Candidates: build ladder, build bridge, fill hole, scout
     (walk until something new is seen, then come home), follow another worker, a "do this only
     if" condition (for example "if stock of wood is below 50").
