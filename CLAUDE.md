@@ -33,14 +33,17 @@ resources and winning a siege against the other castles.
 
 ## Current stage
 Building. The published preview can be played with in a small way: the player selects workers,
-writes scrolls and hands them out; there is no opponent, no building and no fighting yet.
-- Milestone 1 (the engine proof) and milestone 2 (selection, markers, scrolls, the first
-  directives, the editor, the path preview) are built.
-- Milestone 3 (the economy) is next: its rules brief is `.claude/briefs/m3-sim.md` (on the
-  owner's machine).
+writes scrolls and hands them out, and runs a small economy (food, wood, stone, iron, tools,
+storage huts); there is no opponent, no walls and no fighting yet.
+- Milestones 1 (the engine proof) and 2 (selection, markers, scrolls, the editor, the path
+  preview) are built. Milestone 3 (the economy) is built in the rules and mostly in the
+  interface; its open points are listed in `.claude/briefs/m3-ui-handover.md`.
+- Milestone 4 (castles made of pieces, collapse, walls, doors, repair, moats) is next; its
+  rules brief is `.claude/briefs/m4-sim.md`. (Both files are on the owner's machine.)
 - `PLAN.md` has the build order and, in its "Status" table, how far it has got. The first
   playable version (0.1.00) is solo against one bot on a small, dense two-castle map; online
   play, with chat, follows as 0.2.
+- The owner wants at most one worker agent running on the game at a time.
 
 ## Stack and layout
 - Plain JavaScript ES modules. No build step, no packages, no framework. The world is drawn

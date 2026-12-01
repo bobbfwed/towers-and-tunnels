@@ -33,6 +33,8 @@ import { createShelf, GATE_SVG, esc } from './ui/shelf.js';
 import { createEditor } from './ui/editor.js';
 import { createRosterPanel } from './ui/roster.js';
 import { createWorldLabel } from './ui/labels.js';
+import { createAreaView } from './ui/area.js';
+import { createSiteLabels } from './ui/sites.js';
 import { handOut, setGate, shelfSlots } from './ui/orders.js';
 import { runPreview, workerStart, gateStart } from './ui/preview.js';
 import { toDef } from './ui/scroll-model.js';
@@ -64,7 +66,7 @@ function fail(message) {
 
 let world, renderer;
 try {
-  ({ world } = createMatch({ seed, size, workers }));
+  ({ world } = createMatch({ seed, size, workers, economy: true }));
   renderer = createRenderer(canvas, world, { onContextLost: () => hud.showLost(), markerScale: touch ? 1.15 : 1 });
 } catch (err) {
   fail(`This page cannot start here: ${err.message}`);
@@ -126,6 +128,7 @@ const editor = createEditor(hudRoot, {
 const roster = createRosterPanel(hudRoot, {
   ctx, pic, select: selectSlots,
   edit: (o) => openEditor(o),
+  focus: (x, y) => { cam.goal.x = x; cam.goal.y = y; cam.goal.distance = Math.min(cam.goal.distance, 45); underground.userMoved(); },
 });
 const shelf = createShelf(hudRoot, {
   ctx, selection, pic,
@@ -171,6 +174,10 @@ scrollButtons.querySelector('.sel-custom').addEventListener('click', (e) => {
   openEditor({ mode: 'custom', id: s >= 0 ? world.scrolls[s].id : -1 });
   e.currentTarget.blur();
 });
+
+// The area around one selected worker, and the labels over unfinished building sites.
+const area = createAreaView({ world, selection, renderer });
+const siteLabels = createSiteLabels(hudRoot, { world, player: PLAYER, cam });
 
 // The label over player 0's gate: the scroll new workers get.
 const myCastle = world.castles.find((c) => c.owner === PLAYER) || null;
@@ -356,6 +363,8 @@ function frame(now) {
   // The scroll interface: each part writes to the page only when something it shows changed.
   const cssW = canvas.clientWidth || 1, cssH = canvas.clientHeight || 1;
   shelf.update(now);
+  area.update();
+  siteLabels.update(now, cssW, cssH);
   editor.update(now, cssW, cssH);
   roster.update(now);
   updateGateLabel(cssW, cssH);

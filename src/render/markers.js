@@ -30,7 +30,7 @@ import {
   W_NONE, W_FALL, W_DROWN, LEVELS, MATERIALS, SAFE_FALL, DIR_DX, DIR_DY, RESOURCES,
 } from '../sim/constants.js';
 import { DIRECTIVES } from '../sim/directive-table.js';
-import { stepBase } from '../sim/scrolls.js';
+import { stepBase, findScroll } from '../sim/scrolls.js';
 import { HOME_ORDER, SCROLL_RAW } from '../sim/workers.js';
 import { createProgram, createBuffer, uniformLocations } from './gl.js';
 import { standHeight } from './standing.js';
@@ -45,12 +45,17 @@ import { TEAM_COLOURS } from './models.js';
 export const BADGE_ICONS = [
   'arrow', 'house', 'hourglass', 'axe', 'rock', 'ore', 'basket', 'crystal',
   'pickDown', 'pickLevel', 'pickUp', 'take', 'give', 'pause', 'loop',
+  'hammer', 'furnace', 'toolMake', 'ironBar',
 ];
+// Pictures of buildings and tools for the panels (chips, the roster), painted on the same sheet.
+export const BUILDING_ICONS = ['hut', 'smelterIcon'];       // by index in BUILDINGS
+export const TOOL_ICONS = ['axe', 'shovel'];                // by index in TOOLS
+export const RESOURCE_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal', 'ironBar']; // by resource
 
 // The icon of each directive, by its key in DIRECTIVES. A function gets the step's arguments
 // (a, b): Collect shows what it gathers, Dig which way it slopes. Adding a directive: add a row.
 // Iron is smelted, never collected from the ground; it borrows the ore picture until it has its own.
-const COLLECT_ICONS = ['axe', 'rock', 'ore', 'basket', 'crystal', 'ore']; // by resource index
+const COLLECT_ICONS = ['axe', 'rock', 'ore', 'basket', 'crystal', 'ironBar']; // by resource index
 const DIG_ICONS = [null, 'pickDown', 'pickLevel', 'pickUp'];      // by slope (DIG_DOWN..DIG_UP)
 export const ICON_BY_DIRECTIVE = {
   move: 'arrow',
@@ -61,6 +66,9 @@ export const ICON_BY_DIRECTIVE = {
   take: 'take',
   drop: 'give',
   repeat: 'loop',
+  build: 'hammer',
+  smelt: 'furnace',
+  tool: 'toolMake',
 };
 if (COLLECT_ICONS.length !== RESOURCES.length) throw new Error('markers: a resource has no Collect icon');
 
@@ -75,17 +83,28 @@ const ICON_INDEX = Object.fromEntries(BADGE_ICONS.map((n, k) => [n, k]));
 const NO_ICON = -1;
 
 /**
- * The badge icon of worker i (an index in BADGE_ICONS), or NO_ICON: idle at home, or a worker
- * with no brain. Halted beats everything; a worker going home (the quick order, a finished list,
- * no scroll) shows the house.
+ * The badge icon of worker i (an index in BADGE_ICONS), or NO_ICON: waiting at the gate, or a
+ * worker with no brain. Halted beats everything; a worker walking home (the quick order, Go home,
+ * an empty "when complete", or no scroll while the gate has none) shows the house. A worker with
+ * no scroll while the gate has one takes that scroll on its next tick (the rules of milestone
+ * 3), so it already shows the gate scroll's first step.
  */
 export function workerIcon(world, i) {
   const ws = world.workers;
   if (ws.halted[i] !== 0) return ICON_INDEX.pause;
   if (ws.homing[i] === HOME_ORDER || ws.homeward[i] !== 0) return ICON_INDEX.house;
   if (ws.idle[i] !== 0) return NO_ICON;
-  const slot = ws.scroll[i];
-  if (slot === SCROLL_RAW || slot < 0) return NO_ICON;
+  let slot = ws.scroll[i];
+  if (slot === SCROLL_RAW) return NO_ICON;
+  if (slot < 0) {
+    const id = world.gateScroll[ws.owner[i]];
+    slot = id >= 0 ? findScroll(world, ws.owner[i], id) : -1;
+    if (slot < 0) return ICON_INDEX.house;
+    const g = world.scrolls[slot];
+    if (g.len[0] === 0) return ICON_INDEX.house;
+    const st = g.steps;
+    return ICON_INDEX[stepIcon(st[0], st[1], st[2])];
+  }
   const sc = world.scrolls[slot];
   const list = ws.list[i], k = ws.step[i];
   if (!sc || k >= sc.len[list]) return ICON_INDEX.house;
@@ -285,6 +304,57 @@ function paintSheet() {
   icon('loop', () => {
     g.beginPath(); g.arc(0, 0.4, 4, -Math.PI * 0.3, Math.PI * 1.45); g.strokeStyle = '#7a4fb0'; g.lineWidth = 1.7; g.stroke();
     poly([2.2, -5, 5.2, -2.6, 1.6, -1.2], '#7a4fb0');
+  });
+  // Milestone 3: building, smelting, making tools, iron.
+  icon('hammer', () => {
+    line(-4.2, 5, 1.6, -0.8, '#7a4f28', 2);                               // handle
+    g.save(); g.translate(2.4, -2.6); g.rotate(Math.PI / 4);
+    g.fillStyle = '#4a5260'; rr(-4, -1.7, 8, 3.4, 0.7); g.fill();          // head
+    g.fillStyle = '#6c7584'; g.fillRect(-4, -1.7, 8, 1.1);
+    g.restore();
+  });
+  icon('furnace', () => {
+    g.fillStyle = '#8c8d94'; g.strokeStyle = '#33343a'; g.lineWidth = 0.9;
+    rr(-5.4, -2.2, 10.8, 7.6, 1.6); g.fill(); g.stroke();                 // the squat body
+    g.fillRect(1.6, -5.8, 2.6, 4); g.strokeRect(1.6, -5.8, 2.6, 4);       // chimney
+    g.fillStyle = '#2a1c18'; rr(-3, 0.4, 6, 5, 2.6); g.fill();              // the mouth
+    poly([-1.8, 5.2, -0.4, 1.4, 0.4, 3.2, 1.2, 1.0, 2.0, 5.2], '#ff9a2e');  // flame
+    poly([-0.8, 5.2, 0.2, 2.8, 1.0, 5.2], '#ffe27a');
+  });
+  const shovelAt = (rot) => {
+    g.save(); g.rotate(rot);
+    line(0, 5.6, 0, -1.4, '#8a5a30', 1.5);
+    g.fillStyle = '#7f8794'; g.strokeStyle = '#363b44'; g.lineWidth = 0.7;
+    g.beginPath(); g.moveTo(-2.4, -1.4); g.lineTo(2.4, -1.4); g.lineTo(2.1, -4.6); g.quadraticCurveTo(0, -6.6, -2.1, -4.6); g.closePath(); g.fill(); g.stroke();
+    g.restore();
+  };
+  const axeAt = (rot) => {
+    g.save(); g.rotate(rot);
+    line(0, 5.6, 0, -4.8, '#8a5a30', 1.5);
+    poly([0.4, -5.4, 4.2, -5.6, 4.6, -2.0, 0.4, -2.4], '#4a5260', '#22262e', 0.6);
+    g.restore();
+  };
+  icon('toolMake', () => { shovelAt(-0.5); axeAt(0.5); });
+  icon('shovel', () => shovelAt(0.35));
+  icon('ironBar', () => {
+    poly([-5.6, 2.6, -3.4, -2.2, 5.6, -2.2, 3.4, 2.6], '#c3cad4', '#3c424c', 0.9);  // top
+    poly([-5.6, 2.6, 3.4, 2.6, 3.4, 4.6, -5.6, 4.6], '#8b939f', '#3c424c', 0.9);    // front
+    poly([3.4, 2.6, 5.6, -2.2, 5.6, -0.2, 3.4, 4.6], '#6d7480', '#3c424c', 0.9);    // side
+    line(-3, -0.4, 2.4, -0.4, '#eef2f7', 0.8);
+  });
+  icon('hut', () => {
+    g.fillStyle = '#9c6a3c'; g.strokeStyle = '#3e2814'; g.lineWidth = 0.8;
+    g.fillRect(-4.6, -0.6, 9.2, 6); g.strokeRect(-4.6, -0.6, 9.2, 6);      // log walls
+    line(-4.6, 1.4, 4.6, 1.4, '#5e3c1e', 0.6); line(-4.6, 3.4, 4.6, 3.4, '#5e3c1e', 0.6);
+    poly([-6, -0.4, 0, -5.8, 6, -0.4], '#b8452e', '#4a1a10', 0.8);          // roof
+    g.fillStyle = '#3a2a1c'; g.fillRect(-1.2, 1.6, 2.4, 3.8);              // door
+  });
+  icon('smelterIcon', () => {
+    g.fillStyle = '#9a9ba2'; g.strokeStyle = '#33343a'; g.lineWidth = 0.9;
+    poly([-5.6, 5.4, -4.4, -1.6, 4.4, -1.6, 5.6, 5.4], '#9a9ba2', '#33343a', 0.9);  // tapered stone body
+    g.fillRect(-1.4, -6, 2.8, 4.6); g.strokeRect(-1.4, -6, 2.8, 4.6);      // chimney
+    g.fillStyle = '#ff8a2a'; rr(-2.2, 1.2, 4.4, 4.2, 2); g.fill();          // the glowing mouth
+    g.fillStyle = '#ffd36a'; rr(-1.1, 2.8, 2.2, 2.6, 1); g.fill();
   });
 
   // Pictures for the panels only (the resource bar): logs for wood, a worker's hooded head.

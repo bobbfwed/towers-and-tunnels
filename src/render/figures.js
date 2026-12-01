@@ -13,11 +13,13 @@
 // shadow height, shadow slope east and south (float32 each); then four bytes: team | seed << 3,
 // gait (how much it walks, 0 to 255), fall pose, drown pose; then four more: dig pose,
 // underground (255 when the worker has a roof over its head, for the X-ray), load (0 for none,
-// else the resource + 1), one spare.
+// else the resource + 1), tool (0 for none, else 1 + kind * 3 + tier).
 //
-// The second small mesh (PICK in models.js) holds what a worker has in its hands: the pick of a
-// digger and the box of a worker carrying a load, in the resource's colour. It is drawn only
-// when someone in view digs or carries, and each part shrinks to nothing on workers that do not.
+// The second small mesh (PICK in models.js) holds what a worker has in its hands: its tool (an
+// axe or a shovel, the head coloured by tier; held upright, swung when digging), the bare pick of
+// a digger with no tool, and the box of a worker carrying a load, in the resource's colour. It is
+// drawn only when someone in view digs, carries or holds a tool, and each part shrinks to
+// nothing on workers that do not need it.
 //
 // The see-through pass (drawSeeThrough): the player's own figures are drawn once more where
 // something stands in front of them (the depth test reversed), as a faint flat shape in the
@@ -33,7 +35,7 @@
 // at a capped speed a little above the walking pace, so jumps become short glides; the facing
 // turns over a few frames; the poses fade in and out.
 
-import { W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIR_DX, DIR_DY, DROWN_TICKS, LEVELS, WATER } from '../sim/constants.js';
+import { W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIR_DX, DIR_DY, DROWN_TICKS, LEVELS, WATER, TOOL_NONE, RESOURCES } from '../sim/constants.js';
 import { workerPosition } from '../sim/workers.js';
 import {
   createVariants, createBuffer, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms, VIEW_GLSL,
@@ -84,7 +86,7 @@ const INSTANCE_GLSL = `
 layout(location = 4) in vec4 iPlace;  // x y z turn
 layout(location = 5) in vec4 iMore;   // phase, shadow height, shadow slope x, y
 layout(location = 6) in vec4 iFlags;  // team and seed, gait, fall, drown
-layout(location = 7) in vec4 iPose;   // dig, underground, load (resource + 1), spare
+layout(location = 7) in vec4 iPose;   // dig, underground, load (resource + 1), tool (1 + kind * 3 + tier)
 uniform mat4 uViewProj;
 uniform float uPxPerUnit;             // CSS pixels per world unit at distance 1
 // 1 when the figure is big enough on screen to draw, 0 when only its pin should show.
@@ -107,7 +109,8 @@ uniform float uPlayer;  // whose figures the see-through pass shows
 uniform vec3 uEye;
 uniform vec3 uTunic[8];
 uniform vec3 uHood[8];
-uniform vec3 uLoad[5];
+uniform vec3 uLoad[${RESOURCES.length}];
+uniform vec3 uTier[3];   // tool head colour by tier
 out vec3 vWorld;
 out vec3 vLocal;
 flat out vec3 vColour;
@@ -132,7 +135,7 @@ void main() {
   int part = kind & 7, role = (kind >> 3) & 3, band = kind >> 5;
   int tf = int(iFlags.x * 255.0 + 0.5);
   int team = tf & 7;
-  int loadRes = clamp(int(iPose.z * 255.0 + 0.5) - 1, 0, 4);
+  int loadRes = clamp(int(iPose.z * 255.0 + 0.5) - 1, 0, ${RESOURCES.length - 1});
   float carry = iPose.z > 0.002 ? 1.0 : 0.0;
   vColour = role == 1 ? uTunic[team] : role == 2 ? uHood[team] : role == 3 ? uLoad[loadRes] : aColour.rgb;
   vTeam = uHood[team];
@@ -208,7 +211,22 @@ void main() {
   // when it carries nothing (or is digging, falling or drowning).
   if (uTool > 0.5) {
     if (role == 3) p = ${v3(LOAD_ANCHOR)} + (p - ${v3(LOAD_ANCHOR)}) * carry * (1.0 - max(dig, max(fall, drown)));
-    else p = ${v3(J.armR)} + (p - ${v3(J.armR)}) * dig;
+    else {
+      // The tool: 0 none, else 1 + kind * 3 + tier (kind 0 axe, 1 shovel). The bare pick head
+      // shows only on a digger with no tool; the handle on a digger or anyone holding a tool.
+      int code = int(iPose.w * 255.0 + 0.5);
+      int tk = code > 0 ? (code - 1) / 3 : -1;
+      int tt = code > 0 ? code - 1 - tk * 3 : 0;
+      float hold = code > 0 ? 1.0 : 0.0;
+      float show = band == 4 ? dig * (1.0 - hold) : band == 5 ? (tk == 0 ? 1.0 : 0.0)
+        : band == 6 ? (tk == 1 ? 1.0 : 0.0) : max(dig, hold);
+      show *= 1.0 - max(fall, drown);
+      if (band == 5 || band == 6) vColour = uTier[clamp(tt, 0, 2)];
+      // Held upright in the hand while not digging; brought down into the stroke while digging.
+      // Held upright beside the right arm (outside the body) while not digging.
+      p = swing(p, ${v3(PICK.hand)}, 1.45 * (1.0 - dig)) + ${v3(PICK.holdShift)} * (1.0 - dig);
+      p = ${v3(J.armR)} + (p - ${v3(J.armR)}) * show;
+    }
   }
   if (part == 2) p = swing(p, ${v3(J.legL)}, legL);
   else if (part == 3) p = swing(p, ${v3(J.legR)}, legR);
@@ -408,11 +426,13 @@ export function createFigureLayer(gl, world, look) {
   const sun = look.sunDirection, sunFlat = 0.12 / Math.max(0.2, Math.hypot(sun[0], sun[1]));
 
   const loads = new Float32Array(RESOURCE_COLOURS.flat().map((v) => v / 255));
+  const tiers = new Float32Array(PICK.tierColours.flat().map((v) => v / 255));
   const figProgs = createVariants(gl, FIGURE_VS, FIGURE_FS,
-    ['uViewProj', 'uPxPerUnit', 'uTime', 'uTool', 'uSeeThrough', 'uPlayer', 'uTunic', 'uHood', 'uLoad', ...LIGHT_UNIFORMS], (p, u) => {
+    ['uViewProj', 'uPxPerUnit', 'uTime', 'uTool', 'uSeeThrough', 'uPlayer', 'uTunic', 'uHood', 'uLoad', 'uTier', ...LIGHT_UNIFORMS], (p, u) => {
       gl.uniform3fv(u.uTunic, tunic);
       gl.uniform3fv(u.uHood, hood);
       gl.uniform3fv(u.uLoad, loads);
+      gl.uniform3fv(u.uTier, tiers);
     });
   const shadowProgs = createVariants(gl, SHADOW_VS, SHADOW_FS,
     ['uViewProj', 'uPxPerUnit', 'uEye', 'uFog', 'uShadowShift'], (p, u) => {
@@ -507,7 +527,7 @@ export function createFigureLayer(gl, world, look) {
     sizeClass = new Uint8Array(capacity);
   }
   growRecords(256);
-  let figureCount = 0, pinFirst = 0, pinCount = 0, pinBound = 0, diggersInView = 0, carriersInView = 0;
+  let figureCount = 0, pinFirst = 0, pinCount = 0, pinBound = 0, diggersInView = 0, carriersInView = 0, toolsInView = 0;
 
   // Draw each program once now, invisibly (a size of zero on screen). Browsers that translate
   // WebGL to Direct3D finish compiling a shader only when it is first used, which costs a
@@ -567,7 +587,7 @@ export function createFigureLayer(gl, world, look) {
     // Distances at which a figure is PIN_FULL and PIN_ONLY pixels tall.
     const nearFull = 0.95 * HEIGHT * pxPerUnit / PIN_FULL, farOnly = 1.05 * HEIGHT * pxPerUnit / PIN_ONLY;
     const state = ws.state, cells = world.cells, W = world.width, top = world.top;
-    let n = 0, dig = 0, carry = 0;
+    let n = 0, dig = 0, carry = 0, tools = 0;
     const gen = ws.gen, loadAmount = ws.loadAmount, loadRes = ws.loadRes;
 
     for (let i = 0, end = ws.count; i < end; i++) {
@@ -665,6 +685,9 @@ export function createFigureLayer(gl, world, look) {
       const carried = loadAmount[i] > 0 ? loadRes[i] + 1 : 0;
       ru8[ob + 6] = carried;
       if (carried && sizeClass[n] !== 2) carry++;
+      const tk = ws.toolKind[i];
+      ru8[ob + 7] = tk === TOOL_NONE ? 0 : 1 + tk * 3 + ws.toolTier[i];
+      if (tk !== TOOL_NONE && sizeClass[n] !== 2) tools++;
       n++;
     }
     // Sort by size class (figures, blending, pins): a counting sort, copying whole records.
@@ -679,6 +702,7 @@ export function createFigureLayer(gl, world, look) {
     figureCount = c0 + c1;
     diggersInView = dig;
     carriersInView = carry;
+    toolsInView = tools;
     pinFirst = c0;
     pinCount = n - c0;
 
@@ -713,7 +737,7 @@ export function createFigureLayer(gl, world, look) {
     rstats.triangles += figureCount * MESH.triangles;
     // The picks and loads, only when someone in view digs or carries (so a frame without either
     // costs what it always did). Workers not digging or carrying shrink theirs to nothing.
-    if (diggersInView > 0 || carriersInView > 0) {
+    if (diggersInView > 0 || carriersInView > 0 || toolsInView > 0) {
       gl.useProgram(fp);
       gl.uniform1f(fu.uTool, 1);
       gl.bindVertexArray(pickVao);

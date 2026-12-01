@@ -13,14 +13,14 @@
 
 import { RESOURCES, W_NONE } from '../sim/constants.js';
 import { DIRECTIVES, D_MOVE, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT, DROP_HERE } from '../sim/directive-table.js';
-import { MATERIALS, LIMIT_TICKS, LIMIT_TILES, TICKS_PER_SECOND, STEP_SIZE } from '../sim/constants.js';
+import { MATERIALS, LIMIT_TICKS, LIMIT_TILES, TICKS_PER_SECOND, STEP_SIZE, TOOL_NONE, TOOL_TIERS, TOOLS } from '../sim/constants.js';
 import { stepBase } from '../sim/scrolls.js';
-import { stepIcon } from '../render/markers.js';
+import { stepIcon, RESOURCE_ICONS, TOOL_ICONS } from '../render/markers.js';
 
 const REFRESH_MS = 250;
 export const DIR_NAMES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const SLOPE_NAMES = ['', 'down', 'level', 'up'];
-const RES_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal', 'ore'];   // sheet pictures by resource (iron borrows ore's for now)
+const RES_ICONS = RESOURCE_ICONS;   // sheet pictures by resource (markers.js)
 const ORDERS = [
   { order: 'halt', key: 'H', label: 'Halt', short: 'Halt' },
   { order: 'turn', key: 'T', label: 'Turn around', short: 'Turn' },
@@ -228,7 +228,7 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     const notes = [];
     if (halted) notes.push(`${halted} halted`);
     if (stuck) notes.push(`<span class="stuck">${stuck} stuck</span>`);
-    setHtml(selCarry, (parts.length ? `carrying ${parts.join(', ')}` : 'carrying nothing') + (notes.length ? ` · ${notes.join(' · ')}` : ''));
+    setHtml(selCarry, (parts.length ? `carrying ${parts.join(', ')}` : 'carrying nothing') + toolText(slots) + (notes.length ? ` · ${notes.join(' · ')}` : ''));
     // Halt or Resume.
     const resume = allHalted();
     setText(haltBtn.querySelector('.long'), resume ? 'Resume' : 'Halt');
@@ -236,6 +236,26 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     haltBtn.classList.toggle('resume', resume);
     // The page's buttons at the right end ("Edit scroll", "Custom orders").
     if (onLine) onLine(slots, same ? s0 : -2);
+  }
+
+  /**
+   * The tool the selected workers hold, when they agree: " · stone axe" with a small bar of the
+   * uses left (their average, against a new tool's); " · various tools" when they differ;
+   * nothing when none holds one.
+   */
+  function toolText(slots) {
+    const ws = world.workers;
+    const k0 = ws.toolKind[slots[0]], t0 = ws.toolTier[slots[0]];
+    let same = true, any = false, uses = 0;
+    for (const i of slots) {
+      if (ws.toolKind[i] !== TOOL_NONE) any = true;
+      if (ws.toolKind[i] !== k0 || (k0 !== TOOL_NONE && ws.toolTier[i] !== t0)) same = false;
+      uses += ws.toolUses[i];
+    }
+    if (!any) return '';
+    if (!same) return ' · various tools';
+    const full = TOOL_TIERS[t0].durability, share = Math.max(0, Math.min(1, uses / slots.length / full));
+    return ` · ${pic(TOOL_ICONS[k0] || 'axe', 13)}${esc(TOOL_TIERS[t0].name)} ${esc(TOOLS[k0].name)}<span class="tool-bar" title="${Math.round(share * 100)}% of its uses left"><i style="width:${Math.round(share * 100)}%"></i></span>`;
   }
 
   /** The selection box, in CSS pixels of the canvas (null hides it). */

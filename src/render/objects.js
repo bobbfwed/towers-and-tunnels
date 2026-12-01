@@ -4,9 +4,10 @@
 // removes trees, or moves the ground they stand on). So the whole 160 map costs about nine
 // draw calls for its objects, and a region is skipped when it is out of view.
 
-import { CHUNK, OBJECT_TYPES } from '../sim/constants.js';
+import { CHUNK, OBJECT_TYPES, OBJ_SITE, OBJ_SMELTER, BUILDINGS, RESOURCES, W_NONE } from '../sim/constants.js';
+import { ACT_SMELT } from '../sim/workers.js';
 import { createBoxes, addCopy, clearBatch } from './boxes.js';
-import { MODELS, COLOURS, TEAM_COLOURS, OBJECT_LOOKS, RESOURCE_COLOURS, pileSize } from './models.js';
+import { MODELS, COLOURS, TEAM_COLOURS, OBJECT_LOOKS, RESOURCE_COLOURS, pileSize, siteModel } from './models.js';
 import { surfaceCorners } from './mesher.js';
 import { boxVisible, boxDistance } from './mat.js';
 
@@ -14,6 +15,9 @@ const REGION_CHUNKS = 4;
 const REGION = REGION_CHUNKS * CHUNK;  // tiles along a region side
 const MARGIN = 7;                      // objects may reach this far out of their region (the keep)
 const MODEL_HEIGHT = 15;               // tallest model, for the region's box
+const DYNAMIC_EVERY = 6;               // frames between looks at sites and smelters (see update)
+const RES_COUNT = RESOURCES.length;
+const COST_SUM = BUILDINGS.map((b) => b.cost.reduce((a, v) => a + v, 0));
 
 // Models turned into flat number arrays once, so building copies reads numbers, not objects.
 const COMPILED = {};
@@ -71,19 +75,23 @@ export function createObjectLayer(gl, world, look) {
         const t = type[slot], lk = LOOK_BY_TYPE[t];
         if (!lk) continue;
         surfaceCorners(world, x, y, corners);
-        // Stand on the lowest corner of the tile, so nothing floats on a slope.
-        const z = Math.min(corners[0], corners[1], corners[2], corners[3]);
+        // Stand on the lowest corner of the tile, so nothing floats on a slope; buildings stand on
+        // the highest, their footing reaching down, so none sinks into a slope.
+        const z = lk.stand === 'high' ? Math.max(corners[0], corners[1], corners[2], corners[3]) : Math.min(corners[0], corners[1], corners[2], corners[3]);
         if (z > top) top = z;
-        addModel(batch, lk, x, y, z, variant[slot], amount[slot]);
+        addModel(batch, lk, x, y, z, variant[slot], amount[slot], slot);
       }
     }
     maxZ[r] = top + MODEL_HEIGHT;
     boxes.upload(batch);
   }
 
-  function addModel(batch, lk, x, y, z, v, amount) {
+  function addModel(batch, lk, x, y, z, v, amount, slot) {
     const h = hash(x, y, 77);
-    const parts = COMPILED[lk.bySize ? lk.bySize[pileSize(amount)] : lk.model];
+    let name = lk.bySize ? lk.bySize[pileSize(amount)] : lk.model;
+    if (lk.site) name = siteModel(world.objects.kind[slot], siteGot(slot), COST_SUM[world.objects.kind[slot]] || 0);
+    else if (lk.lit && litSlot(slot)) name = lk.lit;
+    const parts = COMPILED[name];
     const scale = lk.scale[0] + (lk.scale[1] - lk.scale[0]) * ((h & 255) / 255);
     let turn = 0;
     if (lk.turn === 'free') turn = ((h >>> 8) & 1023) / 1024 * Math.PI * 2;
@@ -112,13 +120,62 @@ export function createObjectLayer(gl, world, look) {
     return Math.round(a / (Math.PI / 2)) * (Math.PI / 2);
   }
 
+  // What the chunk versions do not tell: how far each building site has got (deliveries do not
+  // change the ground) and which smelters are being worked (the mouth glows). Every few frames a
+  // small key per region is worked out from the sites, the smelters and the smelting workers;
+  // a region whose key changed is rebuilt like one whose ground changed.
+  const dynKey = new Int32Array(n), dynBuilt = new Int32Array(n);
+  let lit = new Int32Array(16), litN = 0, frames = 0;
+
+  /** Units delivered so far to the site in `slot`. */
+  function siteGot(slot) {
+    const got = world.objects.got;
+    let sum = 0;
+    for (let r = 0; r < RES_COUNT; r++) sum += got[slot * RES_COUNT + r];
+    return sum;
+  }
+  /** Is the smelter in `slot` being worked by one of its owner's workers? */
+  function litSlot(slot) {
+    for (let k = 0; k < litN; k++) if (lit[k] === slot) return true;
+    return false;
+  }
+  function regionOf(x, y) {
+    return Math.floor(y / REGION) * rx + Math.floor(x / REGION);
+  }
+  function computeDynamic() {
+    const ws = world.workers, o = world.objects;
+    litN = 0;
+    for (let i = 0; i < ws.count; i++) {
+      if (ws.state[i] === W_NONE || ws.action[i] !== ACT_SMELT) continue;
+      const t = ws.actTarget[i];
+      if (t < 0 || t >= o.count || o.type[t] !== OBJ_SMELTER || o.variant[t] !== ws.owner[i] || litSlot(t)) continue;
+      if (litN === lit.length) { const b = new Int32Array(lit.length * 2); b.set(lit); lit = b; }
+      lit[litN++] = t;
+    }
+    dynKey.fill(0);
+    for (let k = 0; k < o.count; k++) {
+      const t = o.type[k];
+      if (t === OBJ_SITE) {
+        const kind = o.kind[k];
+        const name = siteModel(kind, siteGot(k), COST_SUM[kind] || 0);
+        const r = regionOf(o.x[k], o.y[k]);
+        dynKey[r] = (Math.imul(dynKey[r], 31) + k * 8 + name.charCodeAt(name.length - 1)) | 0;
+      } else if (t === OBJ_SMELTER && litSlot(k)) {
+        const r = regionOf(o.x[k], o.y[k]);
+        dynKey[r] = (Math.imul(dynKey[r], 31) + k * 8 + 7) | 0;
+      }
+    }
+  }
+
   /** Rebuilds regions whose chunks changed. Cheap: a region is a few hundred tile reads. */
   function update(stats) {
+    if (frames++ % DYNAMIC_EVERY === 0) computeDynamic();
     for (let r = 0; r < n; r++) {
       const s = versionSum(r);
-      if (s === builtSum[r]) continue;
+      if (s === builtSum[r] && dynKey[r] === dynBuilt[r]) continue;
       buildRegion(r);
       builtSum[r] = s;
+      dynBuilt[r] = dynKey[r];
       stats.objectRebuilds++;
     }
   }

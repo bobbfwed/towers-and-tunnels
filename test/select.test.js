@@ -3,7 +3,7 @@
 // overlapping markers, and the step-to-icon table.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DIRECTIVES, D_MOVE, D_COLLECT, D_DIG, D_HOME, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
+import { DIRECTIVES, D_MOVE, D_COLLECT, D_DIG, D_HOME, D_DROP, D_REPEAT, D_BUILD, D_SMELT, D_MAKE_TOOL } from '../src/sim/directive-table.js';
 import { RESOURCES, DIG_DOWN, DIG_LEVEL, DIG_UP, LIMIT_TICKS } from '../src/sim/constants.js';
 import { createWorld, finishBulk, addStore } from '../src/sim/world.js';
 import { spawnWorker, killWorker, workerHandle } from '../src/sim/workers.js';
@@ -176,4 +176,57 @@ test('a worker\'s badge: its step, the house going home, the pause sign when hal
   assert.equal(BADGE_ICONS[workerIcon(w, i)], 'house', 'no scroll: on its way home');
   w.workers.homeward[i] = 0; w.workers.idle[i] = 1; // (as the rules leave it once home)
   assert.equal(workerIcon(w, i), -1, 'idle at home: no badge');
+});
+
+// ---------------------------------------------------------------------------------------------
+// Milestone 3: pictures for every resource, building and tool; the badge under the new rules.
+// ---------------------------------------------------------------------------------------------
+
+test('every resource, building and tool has a picture on the sheet', async () => {
+  const { RESOURCE_ICONS, BUILDING_ICONS, TOOL_ICONS } = await import('../src/render/markers.js');
+  const { BUILDINGS, TOOLS } = await import('../src/sim/constants.js');
+  const { readFileSync } = await import('node:fs');
+  // The sheet is painted in the browser; the names it paints are read from the source.
+  const src = readFileSync(new URL('../src/render/markers.js', import.meta.url), 'utf8');
+  const painted = (name) => src.includes(`icon('${name}'`) || src.includes(`cell('${name}'`);
+  assert.equal(RESOURCE_ICONS.length, RESOURCES.length);
+  assert.equal(BUILDING_ICONS.length, BUILDINGS.length);
+  assert.equal(TOOL_ICONS.length, TOOLS.length);
+  for (const name of [...RESOURCE_ICONS, ...BUILDING_ICONS, ...TOOL_ICONS, ...BADGE_ICONS]) assert.ok(painted(name), `${name} is painted`);
+  assert.equal(new Set(RESOURCE_ICONS).size, RESOURCES.length, 'each resource its own picture');
+});
+
+test('a worker\'s badge under the rules of milestone 3', () => {
+  const w = createWorld(32, 32);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) for (let z = 1; z <= 10; z++) w.cells[(y * 32 + x) * 48 + z] = 2;
+  finishBulk(w);
+  addStore(w, 0, 2, 2);
+  w.castles.push({ owner: 0, x: 1, y: 1, gateX: 2, gateY: 2 });
+  const i = spawnWorker(w, 0, 20, 20, 2), h = workerHandle(w, i);
+  const icon = () => BADGE_ICONS[workerIcon(w, i)];
+  applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'Build', colour: 0, main: [[D_BUILD, 0, 0, 0, 0, 0]] } });
+  const build = w.lastScrollId;
+  applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'Smelt', colour: 0, main: [[D_SMELT, 0, 0, 0, 0, 0], [D_MAKE_TOOL, 1, 0, 0, 0, 0]] } });
+  const smelt = w.lastScrollId;
+  applyCommand(w, { t: 'assign', p: 0, id: build, workers: [h] });
+  assert.equal(icon(), 'hammer', 'Build');
+  applyCommand(w, { t: 'assign', p: 0, id: smelt, workers: [h] });
+  assert.equal(icon(), 'furnace', 'Smelt iron');
+  w.workers.step[i] = 1;
+  assert.equal(icon(), 'toolMake', 'Make tool');
+  // No scroll and no gate scroll: on its way home.
+  applyCommand(w, { t: 'assign', p: 0, id: -1, workers: [h] });
+  assert.equal(icon(), 'house');
+  // No scroll but a gate scroll: it takes that on its next tick, so it shows its first step.
+  applyCommand(w, { t: 'gate', p: 0, id: build });
+  assert.equal(icon(), 'hammer');
+  // Walking home after an empty "when complete" (homeward), halted, waiting at the gate.
+  w.workers.homeward[i] = 1;
+  assert.equal(icon(), 'house');
+  w.workers.homeward[i] = 0;
+  applyCommand(w, { t: 'quick', p: 0, workers: [h], order: 'halt' });
+  assert.equal(icon(), 'pause');
+  applyCommand(w, { t: 'quick', p: 0, workers: [h], order: 'resume' });
+  w.workers.scroll[i] = -1; w.workers.idle[i] = 1;
+  assert.equal(workerIcon(w, i), -1, 'waiting at the gate: no badge');
 });

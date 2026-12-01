@@ -1,14 +1,23 @@
 // The start of a match (page side): builds the world and sets it going as a game. Workers come
-// out of the castle gates by the game's own rule (world.rules), and every player gets four
+// out of the castle gates by the game's own rule (world.rules), and every player gets six
 // starter scrolls, created by commands at tick 0, with the first one on the gate:
 //   Woodcutter     walk toward the castle's wood (following the road), collect wood, go home,
-//                  drop it, repeat
+//                  drop it, make an axe if the old one is worn and the stock can pay, repeat
 //   Food gatherer  the same round for food, toward the field
 //   Stone hauler   the same round for stone, toward the nearest boulder (by two straight legs,
 //                  because a worker only walks the eight compass directions and only gathers
 //                  from the tiles right beside it)
 //   Miner          a few tiles along the castle front, a ramp down, a level gallery until iron
-//                  ore shows, collect it, go home, drop it, repeat
+//                  ore shows, collect it, go home, drop it, repeat; a shovel made at the gate
+//   Hut builder    take wood, walk part of the way to the wood, build a storage hut there, go
+//                  home, repeat (the unfinished site draws the next loads in; then a new one)
+//   Smelter crew   smelt iron at the smelter, wait a while, repeat
+//
+// With the economy on (the page's match; the benchmark leaves it off) a new worker costs food,
+// each player starts with some stock, ten workers and a smelter beside the gate, and the first
+// workers are spread over the starter jobs by commands at tick 0, so an untouched castle grows on
+// its own food (ECONOMY below).
+//
 // The directions and distances are worked out from where the map generator put things around
 // each castle, so the lists work for both castles of any generated map.
 //
@@ -20,12 +29,38 @@ import { applyCommand } from './sim/commands.js';
 import {
   OBJ_PINE, OBJ_LEAF_TREE, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, DIR_DX, DIR_DY, IRON_ORE, WATER,
   LEVELS, RES_WOOD, RES_STONE, RES_IRON_ORE, RES_FOOD, DIG_DOWN, DIG_LEVEL, LIMIT_NONE,
-  LIMIT_TILES, DEFAULT_RULES, STORE_REACH,
+  LIMIT_TILES, LIMIT_TICKS, DEFAULT_RULES, STORE_REACH, OBJ_SMELTER, BUILD_STORAGE, BUILD_SMELTER,
+  TOOL_AXE, TOOL_SHOVEL, FLAG_PATH, DIR_E, TICKS_PER_SECOND, W_NONE,
 } from './sim/constants.js';
-import { isSolid } from './sim/world.js';
-import { D_MOVE, D_HOME, D_COLLECT, D_DIG, D_DROP, D_REPEAT, DROP_AT_STORE } from './sim/directive-table.js';
+import { isSolid, addObject } from './sim/world.js';
+import { spawnWorker, workerHandle } from './sim/workers.js';
+import { compassDir } from './sim/directives.js';
+import {
+  D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT, D_BUILD, D_SMELT, D_MAKE_TOOL,
+  DROP_AT_STORE,
+} from './sim/directive-table.js';
 
 export const DEFAULT_WORKERS_PER_CASTLE = 30;
+// The economy of the page's match. Tuned (by running untouched matches on seeds 1 to 6) so that a
+// castle starts with about 10 workers, has about 20 after five minutes on the food its own food
+// gatherers bring, and has its first tools and storage hut by then.
+export const ECONOMY = {
+  workerFood: 35,                    // food a castle takes from the stock for each new worker
+  startStock: [20, 10, 0, 20, 0, 0], // wood, stone, iron ore, food, sulfur, iron
+  startWorkers: 10,                  // out of the gate at tick 0
+  // How the first workers are spread, by starter scroll (in the order of starterScrolls).
+  startJobs: [3, 3, 1, 1, 1, 1],
+};
+const TOOL_TRY_TICKS = 2 * TICKS_PER_SECOND; // Make tool gives up after this when the stock cannot pay
+const SMELT_REST_TICKS = 10 * TICKS_PER_SECOND;
+// The hut builder carries this many loads (one hut's wood), then is done and takes the gate's scroll.
+const HUT_ROUNDS = 4;
+// Collect stone (and food) give up after this: once the boulders near the road are used up, a hauler would
+// walk on toward stone it notices in the ravine wall, and fall in.
+const STONE_TICKS = 12 * TICKS_PER_SECOND;
+const FOOD_TICKS = 15 * TICKS_PER_SECOND; // the same for food, once the field is bare
+const WOOD_TICKS = 10 * TICKS_PER_SECOND; // and for wood, once the near trees are gone (the forests lie 17 to 19 tiles out)
+const ORE_TICKS = 20 * TICKS_PER_SECOND;  // and for ore, so a miner whose gallery missed comes back
 const LOOK_RADIUS = 30;          // tiles around a gate searched for wood, food and boulders
 const MINER_WALK_MIN = 3;        // tiles along the castle front before the ramp starts
 const MINER_WALK_MAX = 8;
@@ -164,8 +199,20 @@ export function planMine(world, castle, dirs) {
         if (ore) { found = k - ramp; break; }
       }
       if (!ok || found < 0) continue;
+      // Room to go on once the first ore is used up, but only as far as the gallery stays safe
+      // (no water, a floor, a roof): past that a miner would dig into a flooded cavern.
+      let more = 0;
+      for (let k = ramp + found + 1; k <= ramp + found + MINER_GALLERY_MORE; k++) {
+        const x = sx + ddx * k, y = sy + ddy * k, f = z0 - ramp;
+        if (!inside(x, y) || !isSolid(at(x, y, f - 1)) || top[y * W + x] < f + 2) break;
+        let wet = false;
+        for (let z = f; z <= f + 3; z++) if (at(x, y, z) === WATER) wet = true;
+        for (let sd = 0; sd < 8 && !wet; sd += 2) if (at(x + DIR_DX[sd], y + DIR_DY[sd], f) === WATER || at(x + DIR_DX[sd], y + DIR_DY[sd], f + 1) === WATER) wet = true;
+        if (wet) break;
+        more++;
+      }
       const cost = ramp + found + walk / 4; // tiles dug; walking on the surface is cheap
-      if (!best || cost < best.cost) best = { dir, walk, ramp, gallery: found + MINER_GALLERY_MORE, cost };
+      if (!best || cost < best.cost) best = { dir, walk, ramp, gallery: found + Math.max(0, more - 1), cost };
     }
   }
   return best || { dir: dirs[0], walk: MINER_WALK_DEFAULT, ramp: MINER_RAMP_DEFAULT, gallery: MINER_GALLERY_MAX, cost: -1 };
@@ -175,6 +222,8 @@ const step = (directive, a = 0, b = 0, c = 0, limitKind = LIMIT_NONE, limit = 0)
 const HOME = step(D_HOME);
 const DROP = step(D_DROP, DROP_AT_STORE);
 const REPEAT = step(D_REPEAT, 0, 0);
+// Make a tool at the gate, with a time limit: a stock that cannot pay costs a moment, not the job.
+const MAKE = (kind) => step(D_MAKE_TOOL, kind, 0, 0, LIMIT_TICKS, TOOL_TRY_TICKS);
 
 /** One round of the miner: six steps. */
 function minerRound(front, walk, plan) {
@@ -182,7 +231,7 @@ function minerRound(front, walk, plan) {
     step(D_MOVE, front, 0, 0, LIMIT_TILES, walk),
     step(D_DIG, front, DIG_DOWN, 0, LIMIT_TILES, plan.ramp),
     step(D_DIG, front, DIG_LEVEL, IRON_ORE, LIMIT_TILES, plan.gallery),
-    step(D_COLLECT, RES_IRON_ORE), HOME, DROP,
+    step(D_COLLECT, RES_IRON_ORE, 0, 0, LIMIT_TICKS, ORE_TICKS), HOME, DROP,
   ];
 }
 
@@ -229,16 +278,52 @@ export function starterScrolls(world, castle) {
     }
   } else stoneMoves.push(step(D_MOVE, out, 0));
   return [
-    { name: 'Woodcutter', colour: 0, main: [step(D_MOVE, woodDir, 1), step(D_COLLECT, RES_WOOD), HOME, DROP, REPEAT] },
-    { name: 'Food gatherer', colour: 1, main: [step(D_MOVE, foodDir, 0), step(D_COLLECT, RES_FOOD), HOME, DROP, REPEAT] },
-    { name: 'Stone hauler', colour: 2, main: [...stoneMoves, step(D_COLLECT, RES_STONE), HOME, DROP, REPEAT] },
+    // Every round starts and ends at the gate, so a round that finds no tree cannot drift away.
+    { name: 'Woodcutter', colour: 0, main: [step(D_MOVE, woodDir, 1), step(D_COLLECT, RES_WOOD, 0, 0, LIMIT_TICKS, WOOD_TICKS), HOME, DROP, MAKE(TOOL_AXE), REPEAT] },
+    { name: 'Food gatherer', colour: 1, main: [step(D_MOVE, foodDir, 0), step(D_COLLECT, RES_FOOD, 0, 0, LIMIT_TICKS, FOOD_TICKS), HOME, DROP, REPEAT] },
+    { name: 'Stone hauler', colour: 2, main: [...stoneMoves, step(D_COLLECT, RES_STONE, 0, 0, LIMIT_TICKS, STONE_TICKS), HOME, DROP, REPEAT] },
     // The miner's round is written out twice. A new worker starts on the gate tile; one coming
     // back up the tunnel stops at the first tile within reach of the gate, STORE_REACH tiles
     // along the same line. The second round walks that much less before the ramp, so every
     // round starts the ramp on the same tile: a ramp started further on would cut a second,
     // deeper ramp into the gallery floor.
-    { name: 'Miner', colour: 3, main: [...minerRound(front, plan.walk, plan), ...minerRound(front, plan.walk - STORE_REACH, plan), step(D_REPEAT, 6, 0)] },
+    // A shovel first (at the gate), and again after every second round.
+    { name: 'Miner', colour: 3, main: [MAKE(TOOL_SHOVEL), ...minerRound(front, plan.walk, plan), ...minerRound(front, plan.walk - STORE_REACH, plan), MAKE(TOOL_SHOVEL), step(D_REPEAT, 7, 0)] },
+    // The hut goes where the builder stands after its walk: part of the way to the wood, where
+    // woodcutters pass with their loads.
+    { name: 'Hut builder', colour: 6, main: [step(D_TAKE, RES_WOOD), step(D_MOVE, woodDir, 0, 0, LIMIT_TILES, hutWalk(wood)), step(D_BUILD, BUILD_STORAGE), HOME, step(D_REPEAT, 0, HUT_ROUNDS - 1)] },
+    { name: 'Smelter crew', colour: 5, main: [step(D_SMELT), step(D_WAIT, 0, 0, 0, LIMIT_TICKS, SMELT_REST_TICKS), REPEAT] },
   ];
+}
+
+/** How far the hut builder walks toward the wood: about half way, 4 to 10 tiles. */
+function hutWalk(wood) {
+  if (!wood) return 6;
+  const d = Math.max(Math.abs(wood.dx), Math.abs(wood.dy));
+  return Math.max(4, Math.min(10, Math.round(d / 2)));
+}
+
+/**
+ * A free tile for the starting smelter of `castle`: 3 to 5 tiles from the gate, not road, no
+ * object, ground within one level of the gate's, outside the keep. Null if none.
+ */
+export function smelterTile(world, castle) {
+  const W = world.width, top = world.top, gx = castle.gateX, gy = castle.gateY;
+  const gz = top[gy * W + gx];
+  for (let r = 3; r <= 5; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const x = gx + dx, y = gy + dy;
+        if (x < 1 || y < 1 || x >= W - 1 || y >= world.height - 1) continue;
+        const t = y * W + x;
+        if (world.objectAtTile[t] !== -1 || (world.flags[t] & FLAG_PATH) || Math.abs(top[t] - gz) > 1) continue;
+        if (Math.abs(x - castle.x) <= 6 && Math.abs(y - castle.y) <= 6) continue;
+        return { x, y };
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -246,13 +331,26 @@ export function starterScrolls(world, castle) {
  * recording on. `workers`: how many in all (half per castle); default 30 per castle. Build a
  * fresh one with the same options to replay a match's log.
  */
-export function buildMatchWorld({ seed = 1, size = 160, workers = null } = {}) {
+export function buildMatchWorld({ seed = 1, size = 160, workers = null, economy = false } = {}) {
   const world = generateMap({ seed, width: size, height: size });
   const castles = Math.max(1, world.castles.length);
   const cap = workers === null || workers === undefined
     ? DEFAULT_WORKERS_PER_CASTLE
     : Math.max(0, Math.ceil(workers / castles));
   world.rules = { ...DEFAULT_RULES, workerCap: cap };
+  if (economy) {
+    world.rules.workerFood = ECONOMY.workerFood;
+    world.rules.startStock = ECONOMY.startStock.slice();
+    for (const c of world.castles) {
+      // A finished smelter beside the gate, so the smelter crew has somewhere to work.
+      const at = smelterTile(world, c);
+      if (at) addObject(world, OBJ_SMELTER, at.x, at.y, 0, c.owner, BUILD_SMELTER);
+      // The first workers, out of the gate at once, facing away from the keep (as spawn.js does).
+      const n = Math.min(ECONOMY.startWorkers, cap);
+      const dir = compassDir(c.x, c.y, c.gateX, c.gateY, DIR_E);
+      for (let k = 0; k < n; k++) spawnWorker(world, c.owner, c.gateX, c.gateY, dir);
+    }
+  }
   world.recording = true;
   return world;
 }
@@ -271,6 +369,16 @@ export function createMatch(options = {}) {
     }
     if (ids.length) applyCommand(world, { t: 'gate', p, id: ids[0] });
     scrollIds[p] = ids;
+    // The first workers (economy on), spread over the jobs by commands, like any player's.
+    const ws = world.workers, first = [];
+    for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === p) first.push(workerHandle(world, i));
+    let k = 0;
+    ECONOMY.startJobs.forEach((count, job) => {
+      const hs = first.slice(k, k + count);
+      k += count;
+      if (hs.length && ids[job] !== undefined) applyCommand(world, { t: 'assign', p, workers: hs, id: ids[job] });
+    });
+    if (k < first.length && ids.length) applyCommand(world, { t: 'assign', p, workers: first.slice(k), id: ids[0] });
   }
   return { world, scrollIds };
 }

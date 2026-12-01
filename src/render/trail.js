@@ -5,9 +5,10 @@
 // picture is needed. Drawn after the figures and before the markers, with no depth test: the
 // line is meant to be read, also where a hill or a tree is in front of it.
 //
-// Two parts share one buffer: a fixed part (the preview, uploaded when it changes) and a moving
-// part after it (the arrows, which follow walking workers and are rewritten while shown). The
-// page fills them with setFixed / setMoving, each from a list built with the helpers below.
+// Three parts share one buffer: the preview (uploaded when it changes), the area around one
+// selected worker with the line to what it walks toward, and the direction arrows (which follow
+// walking workers and are rewritten while shown). The page fills them with setFixed, setArea and
+// setMoving, each from a list built with the helpers below.
 //
 // Record (12 floats): x y z (the middle, on the ground), cos and sin of the heading on the map,
 // length (along the heading) and width in tiles, shape, then colour r g b a (0..1).
@@ -116,55 +117,51 @@ export function createTrailLayer(gl) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIbo);
   gl.bindVertexArray(null);
 
-  let fixedN = 0, movingN = 0, gpuFloats = 0;
+  // The parts, in buffer order: 0 the preview, 1 the area around a selected worker, 2 the
+  // direction arrows (they follow walking workers, so they come last: rewriting them uploads only
+  // their own range). Each keeps its own copy; the buffer holds them one after another.
+  const PARTS = 3;
+  const partN = new Int32Array(PARTS), partData = [];
+  for (let k = 0; k < PARTS; k++) partData.push(new Float32Array(0));
+  let gpuFloats = 0, total = 0;
   let cpu = new Float32Array(256 * FLOATS);
   const stats = { marks: 0, uploads: 0 };
+  const offset = (k) => { let o = 0; for (let j = 0; j < k; j++) o += partN[j]; return o; };
 
-  function ensure(floats) {
-    if (cpu.length < floats) {
-      const bigger = new Float32Array(Math.max(floats, cpu.length * 2));
-      bigger.set(cpu.subarray(0, (fixedN + movingN) * FLOATS));
-      cpu = bigger;
-    }
+  /** Sets part k from a mark list (null clears it) and uploads what changed. */
+  function setPart(k, list) {
+    const n = list ? list.n : 0;
+    if (n === 0 && partN[k] === 0) return;
+    const sizeChanged = n !== partN[k];
+    if (partData[k].length < n * FLOATS) partData[k] = new Float32Array(Math.max(n * FLOATS, partData[k].length * 2));
+    if (n) partData[k].set(list.data.subarray(0, n * FLOATS));
+    partN[k] = n;
+    total = offset(PARTS);
+    let first = k;
+    if (cpu.length < total * FLOATS) { cpu = new Float32Array(Math.max(total * FLOATS, cpu.length * 2)); first = 0; }
+    // Lay out the parts from this one on (the earlier ones have not moved, unless the copy grew).
+    for (let j = first; j < PARTS; j++) if (partN[j]) cpu.set(partData[j].subarray(0, partN[j] * FLOATS), offset(j) * FLOATS);
     gl.bindBuffer(gl.ARRAY_BUFFER, instances);
-    if (gpuFloats < floats) {
+    if (gpuFloats < total * FLOATS) {
       gpuFloats = cpu.length;
       gl.bufferData(gl.ARRAY_BUFFER, gpuFloats * 4, gl.DYNAMIC_DRAW);
-      return true; // everything must be uploaded again
+      if (total) gl.bufferSubData(gl.ARRAY_BUFFER, 0, cpu, 0, total * FLOATS);
+    } else {
+      const start = offset(k) * FLOATS, end = (sizeChanged ? total : offset(k + 1)) * FLOATS;
+      if (end > start) gl.bufferSubData(gl.ARRAY_BUFFER, start * 4, cpu, start, end - start);
     }
-    return false;
-  }
-
-  /** The fixed part (the preview): a mark list, or null to clear it. */
-  function setFixed(list) {
-    const n = list ? list.n : 0;
-    const moving = cpu.slice(fixedN * FLOATS, (fixedN + movingN) * FLOATS);
-    fixedN = n;
-    const all = ensure((fixedN + movingN) * FLOATS);
-    if (n) cpu.set(list.data.subarray(0, n * FLOATS), 0);
-    cpu.set(moving, fixedN * FLOATS);
-    const total = (fixedN + movingN) * FLOATS;
-    if (total) { gl.bindBuffer(gl.ARRAY_BUFFER, instances); gl.bufferSubData(gl.ARRAY_BUFFER, 0, cpu, 0, total); }
-    stats.uploads++;
-    return all;
-  }
-
-  /** The moving part (the arrows): a mark list, or null to clear it. */
-  function setMoving(list) {
-    const n = list ? list.n : 0;
-    if (n === 0 && movingN === 0) return;
-    movingN = n;
-    const all = ensure((fixedN + movingN) * FLOATS);
-    if (n) cpu.set(list.data.subarray(0, n * FLOATS), fixedN * FLOATS);
-    gl.bindBuffer(gl.ARRAY_BUFFER, instances);
-    if (all && fixedN + movingN) gl.bufferSubData(gl.ARRAY_BUFFER, 0, cpu, 0, (fixedN + movingN) * FLOATS);
-    else if (n) gl.bufferSubData(gl.ARRAY_BUFFER, fixedN * FLOATS * 4, cpu, fixedN * FLOATS, n * FLOATS);
     stats.uploads++;
   }
+  /** The preview (part 0). */
+  const setFixed = (list) => setPart(0, list);
+  /** The direction arrows (part 2). */
+  const setMoving = (list) => setPart(2, list);
+  /** The area around a selected worker and the line to what it walks toward (part 1). */
+  const setArea = (list) => setPart(1, list);
 
   /** Draws every mark: blended, no depth test, no depth writes. */
   function draw(cam, rstats) {
-    const n = fixedN + movingN;
+    const n = total;
     stats.marks = n;
     if (n === 0) return;
     gl.useProgram(program);
@@ -180,5 +177,5 @@ export function createTrailLayer(gl) {
     rstats.triangles += n * 2;
   }
 
-  return { setFixed, setMoving, draw, stats, get count() { return fixedN + movingN; } };
+  return { setFixed, setMoving, setArea, setPart, draw, stats, get count() { return total; } };
 }

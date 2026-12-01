@@ -2,13 +2,17 @@
 // scrolls, each with how many workers follow it and how many are on each of its steps right now
 // (scrollStepCounts), its stuck workers, and an Edit button; below, how many workers are waiting
 // at home, going home, halted, on custom orders and stuck. Tapping a number selects those
-// workers (the stuck ones also bring the camera to them). It is rewritten twice a second while
+// workers (the stuck ones also bring the camera to them). A Buildings part lists the player's
+// storage huts, smelters and building sites, a site with what has been delivered and what is
+// missing; tapping one brings the camera there. It is rewritten twice a second while
 // open, and only where a number changed.
 
 import { DIRECTIVES } from '../sim/directive-table.js';
 import { LISTS, MAX_STEPS, STEP_SIZE, W_NONE } from '../sim/constants.js';
 import { stepBase } from '../sim/scrolls.js';
-import { createRoster, fillRoster, scrollStepCounts } from '../sim/roster.js';
+import { createRoster, fillRoster, scrollStepCounts, listBuildings } from '../sim/roster.js';
+import { BUILDING_ICONS } from '../render/markers.js';
+import { buildingName, siteLong } from './sites.js';
 import { stepIcon } from '../render/markers.js';
 import { shelfSlots, workersWhere } from './orders.js';
 import { stepWords } from './scroll-model.js';
@@ -21,7 +25,7 @@ const LIST_MARKS = ['', '▲', '⚑'];
  * root: the HUD element. ctx: { world, player }. pic(name, px). select(slots, focus): make these
  * the selection. edit({ mode, id }): open the editor.
  */
-export function createRosterPanel(root, { ctx, pic, select, edit }) {
+export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => {} }) {
   const { world, player } = ctx;
   const el = document.createElement('div');
   el.className = 'panel roster';
@@ -33,9 +37,11 @@ export function createRosterPanel(root, { ctx, pic, select, edit }) {
       <button type="button" class="ro-close" aria-label="Close" title="Close (Esc)">×</button></div>
     <div class="ro-table"></div>
     <div class="ro-foot"></div>
+    <div class="ro-blds"></div>
     <p class="ro-tip">Tap a number to select those workers. ▲ = in "when stuck", ⚑ = in "when complete".</p>`;
   root.appendChild(el);
-  const table = el.querySelector('.ro-table'), foot = el.querySelector('.ro-foot');
+  const table = el.querySelector('.ro-table'), foot = el.querySelector('.ro-foot'), bldEl = el.querySelector('.ro-blds');
+  const blds = [];
   const sum = el.querySelector('.ro-sum'), gateEl = el.querySelector('.ro-gate');
   const counts = createRoster(), perStep = new Int32Array(LISTS * MAX_STEPS);
   let open = false, last = -1, shown = '';
@@ -80,13 +86,20 @@ export function createRosterPanel(root, { ctx, pic, select, edit }) {
     const gateSc = slots.find((s) => world.scrolls[s].id === gate);
     const gateHtml = `${GATE_SVG}new workers: <b>${gateSc !== undefined ? esc(world.scrolls[gateSc].name) : 'go home'}</b>`;
     const sumText = `${counts.workers} workers · ${slots.length} ${slots.length === 1 ? 'scroll' : 'scrolls'}`;
-    const key = html + footHtml + gateHtml + sumText;
+    // Buildings: finished ones first, then sites.
+    listBuildings(world, player, blds);
+    const order = blds.slice().sort((a, b) => (b.finished - a.finished) || (a.kind - b.kind));
+    const bldHtml = order.length
+      ? `<h3>Buildings</h3><div class="ro-bld-list">${order.map((b) => `<button type="button" class="ro-bld${b.finished ? '' : ' site'}" data-x="${b.x}" data-y="${b.y}" title="Go there">${pic(BUILDING_ICONS[b.kind] || 'hut', 15)}<b>${esc(buildingName(b.kind))}</b>${b.finished ? '' : `<span>${esc(siteLong(b))}</span>`}</button>`).join('')}</div>`
+      : '<h3>Buildings</h3><p class="ro-none">None yet. A Build step puts one where the worker stands.</p>';
+    const key = html + footHtml + gateHtml + sumText + bldHtml;
     if (key === shown) return;
     shown = key;
     table.innerHTML = html;
     foot.innerHTML = footHtml;
     gateEl.innerHTML = gateHtml;
     sum.textContent = sumText;
+    bldEl.innerHTML = bldHtml;
   }
 
   function update(now) {
@@ -126,6 +139,7 @@ export function createRosterPanel(root, { ctx, pic, select, edit }) {
     if (!b) return;
     if (b.classList.contains('ro-close')) { setOpen(false); return; }
     if (b.dataset.group) { selectGroup(b.dataset.group); b.blur(); return; }
+    if (b.classList.contains('ro-bld')) { focus(Number(b.dataset.x) + 0.5, Number(b.dataset.y) + 0.5); b.blur(); return; }
     const row = b.closest('.ro-row');
     if (!row) return;
     const slot = Number(row.dataset.slot);

@@ -19,17 +19,18 @@
 
 import { DIRECTIVES } from '../sim/directive-table.js';
 import {
-  RESOURCES, MATERIALS, DIG_NEVER, DIR_DX, DIR_DY, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
+  RESOURCES, MATERIALS, DIG_NEVER, DIR_DX, DIR_DY, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, BUILDINGS, TOOLS,
+  TOOL_TIERS, SENSE_RADIUS,
   SCROLL_COLOURS, NAME_MAX, MAX_SCROLLS, TICKS_PER_SECOND,
 } from '../sim/constants.js';
 import { findScroll, countScrolls } from '../sim/scrolls.js';
-import { stepIcon } from '../render/markers.js';
+import { stepIcon, RESOURCE_ICONS, BUILDING_ICONS, TOOL_ICONS } from '../render/markers.js';
 import { standHeight } from '../render/standing.js';
 import { createMarkList, SHAPE_DOT, SHAPE_ARROW, SHAPE_RING, SHAPE_CROSS, SHAPE_SQUARE } from '../render/trail.js';
 import {
   createModel, modelFromRecord, toDef, addStep, removeStep, moveStep, setArg, setLimit,
   checkModel, argMax, argWords, limitWords, stepWords, secondsText, secondsToTicks, ticksToSeconds,
-  screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, newName, copyName,
+  screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, newName, copyName, stepLooks,
 } from './scroll-model.js';
 import { saveScroll, shelfNames } from './orders.js';
 import { createPreviewRun, workerStart, gateStart, sameStart, PV_WALK, PV_GATHER, PV_DIG, PV_STAND, END_WORDS } from './preview.js';
@@ -37,7 +38,7 @@ import { createWorldLabel } from './labels.js';
 import { ask } from './ask.js';
 import { esc } from './shelf.js';
 
-const RES_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal'];
+const RES_ICONS = RESOURCE_ICONS;
 const PREVIEW_DELAY_MS = 220;      // a pause in the editing before the preview is worked out
 const PREVIEW_BUDGET_MS = 4;       // main-program time per frame for a preview in progress
 const START_CHECK_MS = 400;        // how often the starting worker's place is looked at
@@ -46,6 +47,13 @@ const DRAG_PX = 7;
 const KIND_RGB = [[255, 255, 255], [96, 214, 96], [222, 140, 58], [255, 208, 64]]; // walk, gather, dig, stand
 const ACCENT = [240, 166, 58];
 const ARROW_SVG = '<svg class="arr" viewBox="-8 -8 16 16" aria-hidden="true"><path d="M0 -6.5 L5 -1 L1.8 -1 L1.8 6 L-1.8 6 L-1.8 -1 L-5 -1 Z"/></svg>';
+
+/** A cost by resource in words: "20 wood", "10 wood, 15 stone". */
+function costWords(cost) {
+  const parts = [];
+  cost.forEach((n, r) => { if (n > 0) parts.push(`${n} ${RESOURCES[r].name}`); });
+  return parts.join(', ') || 'free';
+}
 
 /**
  * root: the HUD element. ctx: { world, player, issue }. selection, cam, renderer (for the trail
@@ -204,6 +212,8 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       case 'flag': return `<button type="button" class="${cls}${v ? ' on' : ' off'}" data-arg="${a}" title="${esc(arg.name)}: ${v ? 'on' : 'off'}">${esc(v ? arg.name : `no ${arg.name}`)}</button>`;
       case 'resource': return `<button type="button" class="${cls}" data-arg="${a}" title="${esc(arg.name)}"><i class="dot res-${v}"></i>${esc(RESOURCES[v] ? RESOURCES[v].name : '?')}</button>`;
       case 'step': return `<button type="button" class="${cls} loop" data-arg="${a}" title="Go back to this step">from ${v + 1}</button>`;
+      case 'building': return `<button type="button" class="${cls}" data-arg="${a}" title="Which building">${pic(BUILDING_ICONS[v] || 'hut', 14)}${esc(BUILDINGS[v] ? BUILDINGS[v].name : '?')}</button>`;
+      case 'tool': return `<button type="button" class="${cls}" data-arg="${a}" title="Which tool">${pic(TOOL_ICONS[v] || 'axe', 14)}${esc(TOOLS[v] ? TOOLS[v].name : '?')}</button>`;
       case 'count': return `<button type="button" class="${cls} loop" data-arg="${a}" title="How many times">${v ? `${v} times` : 'for ever'}</button>`;
       default: {
         const [text] = argWords(arg, v);
@@ -227,6 +237,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       <span class="ico">${pic(stepIcon(step[0], step[1], step[2]), 14)}</span><span class="dname">${esc(row.name)}</span>
       <span class="chips">${chips}</span>
       <span class="row-btns"><button type="button" class="mv up" title="Move up" aria-label="Move up"${k === 0 ? ' disabled' : ''}>▲</button><button type="button" class="mv down" title="Move down" aria-label="Move down">▼</button><button type="button" class="rm" title="Remove" aria-label="Remove">×</button></span>
+      ${stepLooks(step) ? `<div class="note">notices one within ${SENSE_RADIUS} tiles</div>` : ''}
       ${problem ? `<div class="problem">${esc(problem)}</div>` : ''}</div>`;
   }
 
@@ -236,7 +247,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       const list = model.lists[l];
       let html = list.map((s, k) => rowHtml(l, s, k, check.steps[l][k])).join('');
       if (check.lists[l]) html += `<div class="list-problem">${esc(check.lists[l])}</div>`;
-      if (!list.length) html += `<div class="empty">${l === 2 ? 'go home' : l === 1 ? 'nothing: turns round and paces' : 'no steps yet: the worker goes home'}</div>`;
+      if (!list.length) html += `<div class="empty">${l === 2 ? 'go home, then the gate\'s scroll' : l === 1 ? 'nothing: turns round and paces' : 'no steps yet: the gate\'s scroll'}</div>`;
       html += `<div class="add-here${focus.list === l ? ' focus' : ''}">+ ${focus.list === l ? 'tap a directive to add it here' : 'add here'}</div>`;
       rowsEls[l].innerHTML = html;
       listEls[l].classList.toggle('focus', focus.list === l);
@@ -363,6 +374,14 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
         case 'count':
           html += `<div class="choices"><button type="button" class="${v === 0 ? 'on' : ''}" data-v="0">for ever</button></div>
             <div class="num-row"><button type="button" class="nb" data-step="-1">−</button><input type="number" class="num-in" data-num="arg" min="1" max="${arg.max}" value="${v || ''}" placeholder="times"><button type="button" class="nb" data-step="1">+</button><span>times</span></div>`;
+          break;
+        case 'building':
+          html += `<div class="choices col">${BUILDINGS.map((b, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(BUILDING_ICONS[i] || 'hut', 16)}<span><b>${esc(b.name)}</b><small>${esc(costWords(b.cost))}</small></span></button>`).join('')}</div>`;
+          html += '<small>it goes where the worker stands; others carrying what it needs join it</small>';
+          break;
+        case 'tool':
+          html += `<div class="choices col">${TOOLS.map((t, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(TOOL_ICONS[i] || 'axe', 16)}<span><b>${esc(t.name)}</b><small>${esc(t.tiers.map((k) => `${TOOL_TIERS[k].name}: ${costWords(TOOL_TIERS[k].cost)}`).join(' · '))}</small></span></button>`).join('')}</div>`;
+          html += '<small>made at a store, the best the stock can pay for</small>';
           break;
         case 'place':
           html += `<div class="choices">${[0, 1].filter((p) => p >= arg.min && p <= arg.max).map((p) => `<button type="button" class="${p === v ? 'on' : ''}" data-v="${p}">${p ? 'here (a pile)' : 'at a store'}</button>`).join('')}</div>`;

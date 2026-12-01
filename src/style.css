@@ -868,3 +868,32 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
 }
 /* Nothing behind the editor or the roster should show through their words. */
 .editor, .roster { background: rgba(28, 32, 42, 0.975); }
+
+/* ---- Milestone 3: building, crafting, tools, sites ---- */
+:root { --cat-build: #8a6cc8; --cat-craft: #d9703a; }
+.cat-build { --cat: var(--cat-build); }
+.cat-craft { --cat: var(--cat-craft); }
+.row .note { flex-basis: 100%; color: var(--muted); font-size: 11px; padding-left: 26px; margin-top: -2px; }
+.choices.col button { align-items: center; }
+.choices.col button > span { display: flex; flex-direction: column; line-height: 1.2; }
+.choices.col button small { color: var(--muted); font-size: 11px; }
+.tool-bar { display: inline-block; width: 26px; height: 5px; margin-left: 5px; vertical-align: 1px; border-radius: 3px; background: rgba(255, 255, 255, 0.18); overflow: hidden; }
+.tool-bar i { display: block; height: 100%; background: #7fd08a; }
+.site-label .wl-in {
+  bottom: 6px; padding: 2px 8px; border-radius: 7px; font-size: 12px;
+  background: rgba(28, 32, 42, 0.86); border: 1.5px dashed rgba(217, 164, 65, 0.9); color: var(--text);
+}
+.site-label b { color: #ffe2a6; margin-right: 3px; }
+.ro-blds h3 { margin: 10px 0 5px; font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.ro-bld-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.ro-bld {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px 4px 5px; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2);
+}
+.ro-bld.site { border-style: dashed; border-color: rgba(217, 164, 65, 0.8); }
+.ro-bld span { color: var(--muted); font-size: 12px; }
+.ro-bld:hover { background: rgba(255, 255, 255, 0.15); }
+@media (max-height: 460px) {
+  .ro-blds h3 { margin-top: 6px; }
+  .ro-bld { padding: 2px 7px 2px 4px; font-size: 12px; }
+}

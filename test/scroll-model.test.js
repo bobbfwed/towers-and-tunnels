@@ -227,3 +227,30 @@ test('the compass turned with the camera: which arrow is up', () => {
     assert.ok(Math.abs(screenAngle((d + 2) & 7, t * deg) - Math.PI / 2) < 1e-9);
   }
 });
+
+test('the new option kinds (building, tool): defaults, limits, words', async () => {
+  const { D_BUILD, D_SMELT, D_MAKE_TOOL } = await import('../src/sim/directive-table.js');
+  const { BUILDINGS, TOOLS, BUILD_SMELTER, TOOL_SHOVEL } = await import('../src/sim/constants.js');
+  const { stepLooks, CATEGORIES } = await import('../src/ui/scroll-model.js');
+  const m = createModel({ name: 'Craft' });
+  addStep(m, 0, D_BUILD); addStep(m, 0, D_SMELT); addStep(m, 0, D_MAKE_TOOL);
+  assert.deepEqual(m.lists[0].map((s) => s[1]), [0, 0, 0], 'first building, no option, first tool');
+  assert.equal(setArg(m, 0, 0, 0, 9), BUILDINGS.length - 1, 'a building kind is kept in range');
+  assert.equal(setArg(m, 0, 2, 0, -3), 0, 'a tool kind too');
+  assert.equal(setArg(m, 0, 2, 0, TOOL_SHOVEL), TOOL_SHOVEL);
+  assert.equal(checkModel(m).ok, true);
+  assert.equal(stepWords([D_BUILD, 0, 0, 0, 0, 0]), 'Build storage hut');
+  assert.equal(stepWords([D_BUILD, BUILD_SMELTER, 0, 0, 0, 0]), 'Build smelter');
+  assert.equal(stepWords([D_SMELT, 0, 0, 0, 0, 0]), 'Smelt iron');
+  assert.equal(stepWords([D_MAKE_TOOL, 0, 0, 0, 0, 0]), 'Make axe');
+  assert.equal(stepWords([D_MAKE_TOOL, TOOL_SHOVEL, 0, 0, LIMIT_TICKS, 40]), 'Make shovel, 2 s');
+  assert.equal(TOOLS.length, 2);
+  // Every category of the table has a place in the palette.
+  for (const row of DIRECTIVES) assert.ok(CATEGORIES.includes(row.category), row.category);
+  // The steps that look over the area around the worker.
+  assert.equal(stepLooks([D_BUILD, 0, 0, 0, 0, 0]), true);
+  assert.equal(stepLooks([D_COLLECT, 0, 0, 0, 0, 0]), true);
+  assert.equal(stepLooks([D_DROP, 0, 0, 0, 0, 0]), true, 'Drop at a store');
+  assert.equal(stepLooks([D_DROP, DROP_HERE, 0, 0, 0, 0]), false, 'Drop here does not look');
+  assert.equal(stepLooks([D_HOME, 0, 0, 0, 0, 0]), false, 'Go home does not look');
+});

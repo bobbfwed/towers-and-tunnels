@@ -12,10 +12,10 @@
 // Also here: seconds and ticks, a step in plain words, and the compass turned with the camera.
 
 import {
-  RESOURCES, MATERIALS, LISTS, MAX_STEPS, NAME_MAX, SCROLL_COLOURS, TICKS_PER_SECOND,
+  RESOURCES, MATERIALS, BUILDINGS, TOOLS, LISTS, MAX_STEPS, NAME_MAX, SCROLL_COLOURS, TICKS_PER_SECOND,
   LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX, LIMIT_TILES_MAX, DIG_LEVEL, STEP_SIZE,
 } from '../sim/constants.js';
-import { DIRECTIVES, LIMIT_RANGES, DROP_HERE } from '../sim/directive-table.js';
+import { DIRECTIVES, LIMIT_RANGES, DROP_HERE, DROP_AT_STORE } from '../sim/directive-table.js';
 import { checkScrollDef, stepBase } from '../sim/scrolls.js';
 
 export const DIR_NAMES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -23,14 +23,14 @@ export const SLOPE_NAMES = ['', 'down', 'level', 'up'];
 export const LIST_NAMES = ['Steps', 'When stuck', 'When complete'];
 export const LIST_KEYS = ['main', 'stuck', 'done'];
 /** The categories of the table, in the order the palette shows them. */
-export const CATEGORIES = ['move', 'gather', 'dig', 'carry', 'flow'];
-export const CATEGORY_NAMES = { move: 'Move', gather: 'Gather', dig: 'Dig', carry: 'Carry', flow: 'Flow' };
+export const CATEGORIES = ['move', 'gather', 'dig', 'carry', 'build', 'craft', 'flow'];
+export const CATEGORY_NAMES = { move: 'Move', gather: 'Gather', dig: 'Dig', carry: 'Carry', build: 'Build', craft: 'Craft', flow: 'Flow' };
 /** A list may be made longer than the rules allow, so the check can say so; never longer than this. */
 export const EDIT_STEPS_MAX = MAX_STEPS + 4;
 
 // Starting values of a new step's options, by kind (the table gives the ranges). A direction
 // starts as the one pointing up the screen (ctx.up), so "Move" first means "away from me".
-const ARG_DEFAULTS = { direction: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0 };
+const ARG_DEFAULTS = { direction: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0, building: 0, tool: 0 };
 // Starting value of a limit when one is switched on: 10 seconds, 10 tiles.
 export const LIMIT_DEFAULTS = [0, 10 * TICKS_PER_SECOND, 10];
 
@@ -75,6 +75,8 @@ export function argWords(arg, v) {
     case 'step': return [`from step ${v + 1}`, true];
     case 'count': return [v ? `${v} times` : 'for ever', false];
     case 'place': return [v === DROP_HERE ? 'here' : 'at store', true];
+    case 'building': return [BUILDINGS[v] ? BUILDINGS[v].name : '?', true];
+    case 'tool': return [TOOLS[v] ? TOOLS[v].name : '?', true];
     default: return [String(v), false];
   }
 }
@@ -98,7 +100,9 @@ export function stepWords(step) {
   row.args.forEach((arg, k) => {
     const [text, spaced] = argWords(arg, step[1 + k]);
     if (!text) return;
-    if (spaced && tail.length === 0) head += ` ${text}`; else tail.push(text);
+    // A name that ends in the option's own name takes its value instead: Make tool + axe = Make axe.
+    if (spaced && tail.length === 0 && head.endsWith(` ${arg.name}`)) head = `${head.slice(0, -arg.name.length)}${text}`;
+    else if (spaced && tail.length === 0) head += ` ${text}`; else tail.push(text);
   });
   const lim = limitWords(step[4], step[5]);
   if (lim) tail.push(lim);
@@ -347,4 +351,20 @@ export function copyName(base, taken) {
 /** A name for a new scroll none of `taken` has: "New scroll", "New scroll 2"... */
 export function newName(taken) {
   return taken.includes('New scroll') ? copyName('New scroll', taken) : 'New scroll';
+}
+
+// ---------------------------------------------------------------------------------------------
+// The area around a worker (the owner's rule, PLAN section 2)
+// ---------------------------------------------------------------------------------------------
+
+// Which steps look over the area around the worker for what they need (the rules' list, in
+// src/sim/directives.js: Collect, Drop at a store, Take, Build, Smelt iron, Make tool), by the
+// directive's key. A function decides from the step's first option.
+const LOOKING = { collect: true, take: true, build: true, smelt: true, tool: true, drop: (a) => a === DROP_AT_STORE };
+
+/** Does this step look over the area around the worker for what it needs? */
+export function stepLooks(step) {
+  const row = DIRECTIVES[step[0]];
+  const v = row ? LOOKING[row.key] : false;
+  return typeof v === 'function' ? v(step[1]) : !!v;
 }

@@ -9,6 +9,7 @@
 
 import {
   OBJ_PINE, OBJ_LEAF_TREE, OBJ_STUMP, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, OBJ_KEEP, OBJ_PILE,
+  OBJ_SITE, OBJ_STORAGE, OBJ_SMELTER, BUILDINGS,
 } from '../sim/constants.js';
 
 const Q = Math.PI / 4;
@@ -31,11 +32,22 @@ export const COLOURS = {
   slit: [52, 54, 62],
   pole: [90, 80, 70],
   cut: [214, 178, 122],
+  plank: [176, 124, 74],
+  plankDark: [138, 94, 56],
+  roof: [168, 74, 52],
+  roofDark: [134, 58, 42],
+  rope: [236, 214, 150],
+  plot: [150, 112, 74],
+  stake: [112, 80, 52],
+  mouth: [40, 30, 28],
+  glow: [255, 168, 60],
+  glowHot: [255, 232, 140],
+  soot: [76, 74, 78],
 };
 
 // The colour of each resource (by index in RESOURCES: wood, stone, iron ore, food, sulfur): the
 // boxes a worker carries, piles on the ground, the icons of the resource bar.
-export const RESOURCE_COLOURS = [[206, 150, 86], [172, 174, 180], [118, 86, 78], [222, 72, 66], [242, 208, 60]];
+export const RESOURCE_COLOURS = [[206, 150, 86], [172, 174, 180], [118, 86, 78], [222, 72, 66], [242, 208, 60], [196, 204, 216]];
 
 // Team colours by owner (the keep's variant): 0 blue, 1 red, then more for 8 players.
 export const TEAM_COLOURS = [
@@ -84,6 +96,83 @@ function keepParts() {
       parts.push([tx + mx, ty + my, 9.8, 0.75, 0.75, 0.85, 0, 0, 'stone']);
     }
     parts.push([tx + Math.sign(tx) * 1.62, ty, 5.5, 0.1, 0.35, 1.1, 0, 0, 'slit']);
+  }
+  return parts;
+}
+
+// Buildings (milestone 3). They face +y like the keep's gate, and are turned toward their owner's
+// castle gate, so their door faces home. Both are about one tile across, so they read from the
+// default view next to workers 1.7 levels tall.
+
+/** The storage hut: log walls, a hipped roof, a door, logs stacked against one side, a flag. */
+function storageParts() {
+  const parts = [
+    [0, 0, -1.2, 1.02, 0.88, 1.22, 0, 0, 'stoneDark'],          // footing, down into a slope
+    [0, 0, -0.1, 0.92, 0.78, 0.82, 0, 0, 'plank'],               // walls
+    [0, 0, 0.18, 0.93, 0.79, 0.05, 0, 0, 'plankDark'],           // log courses
+    [0, 0, 0.42, 0.93, 0.79, 0.05, 0, 0, 'plankDark'],
+    [0, 0, 0.72, 1.12, 0.98, 0.1, 0, 0, 'roofDark'],             // eaves
+    [0, 0, 0.82, 1.08, 0.94, 0.5, 0, 0.72, 'roof'],              // hipped roof
+    [0, 0.395, -0.05, 0.28, 0.04, 0.55, 0, 0, 'door'],           // door, facing +y
+    [0.38, -0.3, 1.0, 0.05, 0.05, 0.75, 0, 0, 'pole'],           // flag
+    [0.53, -0.3, 1.5, 0.28, 0.03, 0.2, 0, 0, 'team'],
+    [0, 0.4, 0.62, 0.5, 0.03, 0.08, 0, 0, 'team'],               // a band over the door
+  ];
+  // Logs stacked against the left wall, ends showing.
+  for (const [dz, dy] of [[-0.05, -0.18], [-0.05, 0.02], [-0.05, 0.22], [0.13, -0.08], [0.13, 0.12], [0.31, 0.02]]) {
+    parts.push([-0.56, dy, dz, 0.18, 0.18, 0.18, 0, 0, 'trunk']);
+    parts.push([-0.56, dy + 0.095, dz + 0.02, 0.15, 0.01, 0.14, 0, 0, 'cut']);
+  }
+  return parts;
+}
+
+/** The smelter: a squat stone furnace, a chimney, a dark mouth (glowing while smelting). */
+function smelterParts(lit) {
+  return [
+    [0, 0, -1.2, 1.0, 0.95, 1.1, 0, 0, 'stoneDark'],             // footing, down into a slope
+    [0, 0, -0.15, 0.95, 0.9, 0.85, 0, 0.22, 'stoneMid'],          // the body, narrowing upward
+    [0, 0, 0.68, 0.74, 0.7, 0.12, 0, 0, 'stoneDark'],             // rim
+    [0.2, -0.16, 0.7, 0.28, 0.28, 0.95, 0, 0.12, 'stone'],        // chimney
+    [0.2, -0.16, 1.63, 0.31, 0.31, 0.08, 0, 0, 'soot'],
+    [0, 0.42, -0.05, 0.42, 0.08, 0.38, 0, 0, lit ? 'glow' : 'mouth'],   // the mouth, facing +y
+    [0, 0.45, 0.02, 0.24, 0.04, 0.2, 0, 0, lit ? 'glowHot' : 'mouth'],
+    [-0.32, 0.41, 0.45, 0.16, 0.04, 0.22, 0, 0, 'team'],          // a team plaque
+    [0.32, 0.41, 0.45, 0.16, 0.04, 0.22, 0, 0, 'team'],
+  ];
+}
+
+export const SITE_STAGES = 4;   // empty, a third, two thirds, nearly all delivered
+
+/**
+ * A building site of building kind `kind` at delivery stage `stage` (0..3): four stakes and a
+ * rope round the tile, and the delivered material lying inside, more of it at each stage (planks
+ * for a storage hut; planks and stone blocks for a smelter).
+ */
+function siteParts(kind, stage) {
+  // A cleared plot of earth, so the site reads from afar; stakes and a rope round it.
+  const parts = [[0, 0, -1.2, 1.0, 1.0, 1.26, 0, 0.02, 'plot']];   // reaches down into a slope
+  for (const [x, y] of [[-0.46, -0.46], [0.46, -0.46], [0.46, 0.46], [-0.46, 0.46]]) {
+    parts.push([x, y, -0.1, 0.1, 0.1, 0.78, 0, 0.25, 'stake']);
+  }
+  parts.push([0, -0.46, 0.5, 0.92, 0.05, 0.05, 0, 0, 'rope'], [0, 0.46, 0.5, 0.92, 0.05, 0.05, 0, 0, 'rope']);
+  parts.push([-0.46, 0, 0.5, 0.05, 0.92, 0.05, 0, 0, 'rope'], [0.46, 0, 0.5, 0.05, 0.92, 0.05, 0, 0, 'rope']);
+  const stone = BUILDINGS[kind] && BUILDINGS[kind].cost[1] > 0;
+  // Planks in a crossed stack, growing by layers.
+  const planks = [
+    [-0.08, -0.16, 0.02, 0.72, 0.16, 0.12, 0.1], [-0.06, 0.06, 0.02, 0.72, 0.16, 0.12, -0.05],
+    [-0.14, -0.04, 0.14, 0.16, 0.68, 0.12, 0.05], [0.1, -0.06, 0.14, 0.16, 0.68, 0.12, -0.1],
+    [-0.06, -0.12, 0.26, 0.7, 0.16, 0.12, 0.15], [-0.04, 0.1, 0.26, 0.7, 0.16, 0.12, -0.08],
+  ];
+  const blocks = [[0.22, 0.22, 0.02], [0.22, -0.04, 0.02], [-0.04, 0.24, 0.02], [0.22, 0.09, 0.2], [0.06, 0.22, 0.2], [0.16, 0.16, 0.38]];
+  const nPlanks = stone ? [0, 2, 3, 4][stage] : [0, 2, 4, 6][stage];
+  const nBlocks = stone ? [0, 2, 4, 6][stage] : 0;
+  for (let k = 0; k < nPlanks; k++) {
+    const [x, y, z, sx, sy, sz, t] = planks[k];
+    parts.push([stone ? x - 0.12 : x, stone ? y - 0.12 : y, z, stone ? sx * 0.7 : sx, stone ? sy * 0.7 : sy, sz, t, 0, k % 2 ? 'plankDark' : 'plank']);
+  }
+  for (let k = 0; k < nBlocks; k++) {
+    const [x, y, z] = blocks[k];
+    parts.push([x, y, z, 0.24, 0.22, 0.2, k * 0.4, 0.08, k % 2 ? 'stoneMid' : 'stone']);
   }
   return parts;
 }
@@ -146,7 +235,21 @@ export const MODELS = {
     [0.05, -0.3, 0.42, 0.15, 0.15, 0.15, 0, 0, 'berry'],
   ],
   keep: keepParts(),
+  storage: storageParts(),
+  smelter: smelterParts(false),
+  smelterLit: smelterParts(true),
 };
+// One site model per building kind and stage: site0_0 .. site1_3.
+for (let k = 0; k < BUILDINGS.length; k++) {
+  for (let s = 0; s < SITE_STAGES; s++) MODELS[`site${k}_${s}`] = siteParts(k, s);
+}
+
+/** The model name of a building site: kind `kind` with `got` units delivered of `cost` in all. */
+export function siteModel(kind, got, cost) {
+  const share = cost > 0 ? got / cost : 0;
+  const stage = got <= 0 ? 0 : share < 0.4 ? 1 : share < 0.75 ? 2 : 3;
+  return `site${Math.min(kind, BUILDINGS.length - 1)}_${stage}`;
+}
 
 // The worker: the small hooded peasant of the approved character sheet, about ten flat-shaded
 // boxes. It is drawn by figures.js, not by boxes.js: every worker is a copy of one mesh built
@@ -204,23 +307,31 @@ export const FIGURE = {
 };
 
 // What a worker holds, drawn as a second copy over the figures (PLAN 5.4: tools and loads are a
-// second call), with the same per-worker records: the pick of a digger, and the box of a worker
-// carrying a load (colour 'load': the resource's colour; it hangs on the body in front of the
-// chest, where the carrying pose holds the hands, and shrinks to loadAnchor when nothing is
-// carried). Its boxes are on the right arm, so they swing
-// with it; the shader shrinks it to nothing when the worker is not digging. In the rest pose
-// (arms hanging) the handle points forward from the hands and the head stands upright at its
-// end, so a stroke brings the head down in front of the worker. Same units as FIGURE.
+// second call), with the same per-worker records: its tool, the pick of a digger with no tool,
+// and the box of a worker carrying a load (colour 'load': the resource's colour; it hangs on the
+// body in front of the chest, where the carrying pose holds the hands, and shrinks to loadAnchor
+// when nothing is carried). The tool boxes are on the right arm, so they swing with it. In the
+// rest pose (arms hanging) the handle points forward from the hands with the head at its end, so
+// a stroke brings the head down in front of the worker; a worker that is not digging holds its
+// tool upright (the shader turns it about `hand`). Bands tell the shader which part is which
+// (figure-mesh.js): it shows the axe head or the shovel blade by the tool held, coloured by its
+// tier, and the bare pick head only when a worker with no tool digs. Same units as FIGURE.
 export const PICK = {
   scale: FIGURE.scale,
   colours: { wood: [150, 104, 62], iron: [132, 136, 146] },
   boxes: [
-    { part: 'armR', colour: 'wood', min: [-0.235, -0.06, 0.63], max: [-0.165, 0.8, 0.7],
+    { part: 'armR', colour: 'wood', band: 'handle', min: [-0.235, -0.06, 0.63], max: [-0.165, 0.8, 0.7],
       faces: 'top bottom front left right' },                                       // handle
-    { part: 'armR', colour: 'iron', min: [-0.25, 0.72, 0.38], max: [-0.15, 0.82, 0.98], top: [0.025, 0.03] }, // head
+    { part: 'armR', colour: 'iron', band: 'pickHead', min: [-0.25, 0.72, 0.38], max: [-0.15, 0.82, 0.98], top: [0.025, 0.03] }, // pick head
+    { part: 'armR', colour: 'iron', band: 'axeHead', min: [-0.23, 0.54, 0.36], max: [-0.17, 0.8, 0.66], top: [0.03, 0.06] },   // axe blade
+    { part: 'armR', colour: 'iron', band: 'shovelHead', min: [-0.33, 0.78, 0.62], max: [-0.07, 1.12, 0.7], top: [0.1, 0.17] }, // shovel blade
     { part: 'body', colour: 'load', min: [-0.21, 0.27, 0.7], max: [0.21, 0.6, 1.0] },          // the load
   ],
   loadAnchor: [0, 0.43, 0.85],
+  hand: [-0.2, 0, 0.665],
+  holdShift: [-0.27, 0.14, 0.05],   // where a held tool goes from there: out beside the arm, a little forward
+  // Tool heads by tier (wooden, stone, iron): wood brown, stone grey, pale steel.
+  tierColours: [[150, 104, 62], [146, 148, 154], [204, 212, 224]],
 };
 
 // Team colours for figures, from the team colour of the banners: as on the character sheet, the
@@ -250,6 +361,13 @@ export const OBJECT_LOOKS = {
   // A pile: the model by its amount (bySize, see pileSize), coloured by its resource (the
   // variant). A pile is not turned to its gate: 'res' parts take RESOURCE_COLOURS[variant].
   [OBJ_PILE]: { model: 'pile1', bySize: ['pile1', 'pile2', 'pile3'], scale: [1.1, 1.25], jitter: 0.12, turn: 'free', vary: 0.1 },
+  // Buildings: variant is the owner ('team' parts take his colour). A site's model follows its
+  // kind and how much has been delivered (siteModel); a smelter glows while it is worked
+  // (objects.js decides, from the workers smelting at it).
+  // They stand on the highest corner of their tile (stand: 'high'), a footing reaching down.
+  [OBJ_SITE]: { model: 'site0_0', site: true, stand: 'high', scale: [1, 1], jitter: 0, turn: 'none', vary: 0 },
+  [OBJ_STORAGE]: { model: 'storage', stand: 'high', scale: [1.2, 1.2], jitter: 0, turn: 'gate', vary: 0.05 },
+  [OBJ_SMELTER]: { model: 'smelter', lit: 'smelterLit', stand: 'high', scale: [1.2, 1.2], jitter: 0, turn: 'gate', vary: 0.04 },
 };
 
 /** Which of the three pile sizes a pile of `amount` units shows (0, 1 or 2): one load or less, up to three, more. */
