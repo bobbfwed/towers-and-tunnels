@@ -104,6 +104,12 @@ handle it.
 - **Water physics, very basic, is wanted later:** a pond drains into a tunnel opened under it.
 - **Phones:** it only needs to run well on higher-end phones. The owner tests later.
 - **The first playable version is solo against a bot.** Online play comes after it.
+- **An area around each worker counts** (decided 2026-11-30, in the owner's words: "there
+  should be an area around each character that counts towards finding the thing that was
+  instructed; this lowers the precision needed in the commands"). A worker told to collect,
+  drop at a store, take, build, smelt or make a tool notices the nearest right thing within
+  about 6 tiles and walks straight to it, then carries on the way it was facing. It still
+  finds no way round anything. Ore is noticed only where it is known and open to the air.
 - **Buildings go where the worker stands** (decided 2026-11-30). A "Build" step puts the
   building at the place the worker has reached; others arriving near an unfinished one add
   their load to it. Nothing is marked on the map by hand, so a badly counted walk puts the
