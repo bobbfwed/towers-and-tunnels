@@ -164,5 +164,8 @@ deciding it silently.
 - Comments explain why, in plain words.
 
 ## TO-DO
-- Milestone 1 (the engine proof) must be measured, on a desktop and by the owner on a
-  higher-end phone, before any game rules are built on top of it.
+- Finish milestone 2 (see "Current stage"), then go on in the build order of `PLAN.md`.
+- After any change to the interface, run a check of every control (keys, drags, taps, boxes,
+  panels) against the running page. A control broken by a later change once reached the
+  published site (the W A S D freeze of 0.0.02).
+- Keep `README.md`'s "Status" true to what the published preview shows.

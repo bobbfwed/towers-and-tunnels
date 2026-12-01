@@ -1,6 +1,7 @@
 # Towers and Tunnels
 
-A castle siege game for the browser, in the making. Nothing is playable yet.
+A castle siege game for the browser, in the making. An early preview runs at
+https://bobbfwed.github.io/towers-and-tunnels/.
 
 Each player has a medieval castle and a crowd of small hooded workers. You do not steer them.
 You write each worker, or a whole group, a list of orders ("go east along the road, collect
@@ -18,9 +19,13 @@ castle before yours falls.
 
 ## Status
 
-Version 0.0.01: planning is done and building is about to start. The design, the decisions
-and the build order are in [PLAN.md](PLAN.md). When there is something to play, it will be at
-https://bobbfwed.github.io/towers-and-tunnels/.
+An early preview is published at https://bobbfwed.github.io/towers-and-tunnels/ and follows
+the `main` branch. It is not a game yet: it shows the 3D world with two castles, workers
+coming out of the gates and following their starting orders, digging, and the cutaway and
+X-ray views of what is underground. You can move the camera, select workers and give them
+quick orders. Writing your own orders, buildings, siege weapons and an opponent that fights
+back are still to come. The design, the decisions and the build order are in
+[PLAN.md](PLAN.md).
 
 ## Running it locally
 
