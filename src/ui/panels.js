@@ -6,7 +6,7 @@
 //     are selected, their scroll, the step they are on when they agree, the scroll's steps in
 //     short form with the current one marked, what they carry, and the quick orders Halt (or
 //     Resume when every selected worker is halted), Turn around and Go home (keys H, T, G). Its
-//     right end (`.sel-extra`) is kept for the next package's "Edit scroll" and "Custom orders";
+//     right end (`.sel-extra`) holds the page's "Edit scroll" and "Custom orders" (main.js);
 //   - the pause button (and Space), and with ?dev=1 the "Blast" toggle.
 // Panels never change the world: the quick orders go through issue(), like every player action.
 // They are rewritten a few times a second, or at once when the selection changes.
@@ -157,6 +157,10 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
   });
 
   // --- refreshing ---
+  // Writes to the page only when the text changes (a rewrite of the same text still costs).
+  const shown = new WeakMap();
+  const setHtml = (el, h) => { if (shown.get(el) !== h) { shown.set(el, h); el.innerHTML = h; } };
+  const setText = (el, t) => { if (el.textContent !== t) el.textContent = t; };
   let lastBuilt = -1, lastVersion = -1, lastStepsKey = '';
   const loadSum = new Int32Array(RESOURCES.length), loadWorkers = new Int32Array(RESOURCES.length);
 
@@ -185,16 +189,17 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
 
   function refreshLine() {
     const slots = selection.liveSlots();
-    line.hidden = slots.length === 0;
+    // Only when it changes: setting the attribute again is still a write to the page.
+    if (line.hidden !== (slots.length === 0)) line.hidden = slots.length === 0;
     root.classList.toggle('selecting', slots.length > 0); // the help line gives way to it
     if (slots.length === 0) return;
     const ws = world.workers;
-    selCount.innerHTML = `<span class="long">${slots.length} selected</span><span class="short">${slots.length}</span>`;
+    setHtml(selCount, `<span class="long">${slots.length} selected</span><span class="short">${slots.length}</span>`);
     // Their scroll, and their step when they agree.
     const s0 = ws.scroll[slots[0]];
     const same = slots.every((i) => ws.scroll[i] === s0);
     const sc = same && s0 >= 0 ? world.scrolls[s0] : null;
-    selScroll.textContent = !same ? 'several scrolls' : sc ? sc.name || 'custom orders' : 'no scroll';
+    setText(selScroll, !same ? 'several scrolls' : sc ? sc.name || 'custom orders' : 'no scroll');
     selScroll.classList.toggle('none', !sc);
     let current = -1;
     if (sc) {
@@ -203,7 +208,7 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
       if (slots.every((i) => at(i) === a0) && a0 >= 0 && a0 < 100) current = a0;
     }
     const n = sc ? sc.len[0] : 0;
-    selStep.innerHTML = current >= 0 && current < n ? `<span class="long">step ${current + 1} of ${n}</span><span class="short">${current + 1}/${n}</span>` : '';
+    setHtml(selStep, current >= 0 && current < n ? `<span class="long">step ${current + 1} of ${n}</span><span class="short">${current + 1}/${n}</span>` : '');
     // The steps of the main list, the current one marked.
     const key = sc ? `${s0}:${sc.id}:${current}:${Array.from(sc.steps.subarray(0, n * STEP_SIZE)).join(',')}` : '';
     if (key !== lastStepsKey) {
@@ -223,11 +228,11 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     const notes = [];
     if (halted) notes.push(`${halted} halted`);
     if (stuck) notes.push(`<span class="stuck">${stuck} stuck</span>`);
-    selCarry.innerHTML = (parts.length ? `carrying ${parts.join(', ')}` : 'carrying nothing') + (notes.length ? ` · ${notes.join(' · ')}` : '');
+    setHtml(selCarry, (parts.length ? `carrying ${parts.join(', ')}` : 'carrying nothing') + (notes.length ? ` · ${notes.join(' · ')}` : ''));
     // Halt or Resume.
     const resume = allHalted();
-    haltBtn.querySelector('.long').textContent = resume ? 'Resume' : 'Halt';
-    haltBtn.querySelector('.short').textContent = resume ? 'Resume' : 'Halt';
+    setText(haltBtn.querySelector('.long'), resume ? 'Resume' : 'Halt');
+    setText(haltBtn.querySelector('.short'), resume ? 'Resume' : 'Halt');
     haltBtn.classList.toggle('resume', resume);
     // The page's buttons at the right end ("Edit scroll", "Custom orders").
     if (onLine) onLine(slots, same ? s0 : -2);

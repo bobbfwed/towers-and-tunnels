@@ -29,9 +29,9 @@ first thing to read and the first thing to update when something is decided.
 | 2026-11-29 | 0.0.03 | **Milestone 2 so far.** Built and working: the rules (scrolls, the first directives, stock, commands with a recorded log, replay); the page as a real match with four starter scrolls per player; selecting workers; the markers; the resource bar; the quick orders; pause. **Stopped part way at the end of the day:** the scroll shelf, the editor, the path preview and the roster. Their logic is written and tested (the editor's model, the commands they issue, the preview on a copy of the world), but the on-screen parts have never run in a browser and are switched off by `SCROLL_UI = false` in `src/main.js`. What is missing is listed in `.claude/briefs/m2c-handover.md` (on the owner's machine). Until the shelf is on, the player cannot hand out scrolls. 192 tests. |
 | 2026-11-30 | 0.0.03 | Third push by the owner; tagged `v0.0.03`. The published preview is live and tested by the owner; the README says so. |
 | 2026-11-30 | 0.0.04 | The owner decided: a worker whose lists have finished starts the gate's scroll (not: waits at home); buildings go where the worker stands; a match lasts 20 to 30 minutes; plain words for now. |
+| 2026-11-30 | 0.0.04 | **Milestone 2 built.** The scroll shelf (cards with follower and stuck counts, Hand out, drag onto a worker, the selection or the keep), the gate label, the editor (rows with option chips, a palette built from the directive table, the Repeat bracket, "when stuck" and "when complete", a direction chooser that turns with the camera, checks as you type, "all followers or only the selected"), custom orders, the path preview (the real rules on a copy of the world, under 1 ms), the roster. The player can direct his workers for the first time. 192 tests. Known: sulfur lies too deep to be fetched in a few minutes; workers handed a new scroll while carrying something else get stuck at Collect. |
 
-Next step: finish milestone 2: switch on and complete the scroll shelf, the editor, the path
-preview and the roster (see the last row above), then check every control and play a round.
+Next step: milestone 3, the economy (section 8), starting with its rules.
 
 ---
 

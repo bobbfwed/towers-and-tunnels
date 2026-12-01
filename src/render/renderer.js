@@ -1,6 +1,7 @@
 // Ties the drawing together: ground, objects and worker figures, then the blended layers (blob
-// shadows, water, the player's workers seen through what hides them, far-away worker pins, and
-// the markers around workers last, over everything). Keeps the counters
+// shadows, water, the player's workers seen through what hides them, far-away worker pins, the
+// scroll editor's marks on the ground (trail.js), and the markers around workers last, over
+// everything). Keeps the counters
 // shown in the statistics panel and the benchmark, and adapts the resolution to the frame time:
 // the canvas is drawn at min(devicePixelRatio, 2) times a scale between 0.5 and 1 that goes down
 // when frames run slow and creeps back up when there is room. The panels stay sharp because

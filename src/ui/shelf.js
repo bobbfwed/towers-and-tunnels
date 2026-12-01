@@ -34,8 +34,9 @@ export const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', 
  *   select(slots, focus)                 make these slots the selection (focus: move the camera)
  *   dropTarget(sx, sy, id)               while a card is dragged over the view: { kind, text } or null
  *   drop(sx, sy, id)                     a card was dropped on the view
+ *   changed()                            a command was issued (the page refreshes what shows it)
  */
-export function createShelf(root, { ctx, selection, pic, edit, roster: openRoster, select, dropTarget, drop }) {
+export function createShelf(root, { ctx, selection, pic, edit, roster: openRoster, select, dropTarget, drop, changed = null }) {
   const { world, player } = ctx;
   const el = document.createElement('div');
   el.className = 'panel shelf';
@@ -136,7 +137,7 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
       if (sh.name !== sc.name) { sh.name = sc.name; c.name.textContent = sc.name; c.el.title = sc.name; }
       if (sh.colour !== sc.colour) { sh.colour = sc.colour; c.el.style.setProperty('--sc', `var(--scroll-${sc.colour})`); }
       const n = counts.followers[s], st = counts.stuck[s];
-      if (sh.count !== n) { sh.count = n; c.count.textContent = String(n); c.el.classList.toggle('empty', n === 0); }
+      if (sh.count !== n) { sh.count = n; c.count.textContent = String(n); c.el.classList.toggle('unfollowed', n === 0); }
       if (sh.stuck !== st) { sh.stuck = st; c.stuckN.textContent = String(st); c.stuck.hidden = st === 0; }
       const gate = world.gateScroll[player] === sc.id;
       if (sh.gate !== gate) { sh.gate = gate; c.el.classList.toggle('gate', gate); }
@@ -157,7 +158,7 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
     }
   }
   /** Refresh at the next update (after a command). */
-  const soon = () => { lastRefresh = -1; };
+  const soon = () => { lastRefresh = -1; if (changed) changed(); };
 
   const slotOfId = (id) => shelfSlots(world, player).find((s) => world.scrolls[s].id === id) ?? -1;
 

@@ -33,7 +33,9 @@ import { createShelf, GATE_SVG, esc } from './ui/shelf.js';
 import { createEditor } from './ui/editor.js';
 import { createRosterPanel } from './ui/roster.js';
 import { createWorldLabel } from './ui/labels.js';
-import { handOut, setGate } from './ui/orders.js';
+import { handOut, setGate, shelfSlots } from './ui/orders.js';
+import { runPreview, workerStart, gateStart } from './ui/preview.js';
+import { toDef } from './ui/scroll-model.js';
 import { findScroll } from './sim/scrolls.js';
 import { versionText } from './version.js';
 
@@ -91,19 +93,10 @@ const selection = createSelection(world, PLAYER);
 const panels = createPanels(hudRoot, {
   world, player: PLAYER, selection, issue, ticker, dev, touch,
   sheet: { canvas: renderer.markers.sheet, cells: renderer.markers.cells },
-  onLine: (slots, scrollSlot) => { if (scrollUi) scrollUi.refreshScrollButtons(scrollSlot); },
+  onLine: (slots, scrollSlot) => refreshScrollButtons(scrollSlot),
 });
 const pic = panels.pic;
 const ctx = { world, player: PLAYER, issue };
-
-// The order-scroll interface (shelf, editor, path preview, roster) is part built: its wiring
-// below is complete, but it has no CSS yet and is not called from the frame loop. Switched off
-// until that is done (see .claude/briefs/m2c-handover.md).
-const SCROLL_UI = false;
-let scrollUi = null;
-if (SCROLL_UI) scrollUi = setUpScrollUi();
-
-function setUpScrollUi() {
 
 /** Makes these slots the selection; with focus, the camera goes to them too. */
 function selectSlots(slots, focus = false) {
@@ -141,6 +134,7 @@ const shelf = createShelf(hudRoot, {
   select: selectSlots,
   dropTarget: cardTarget,
   drop: cardDrop,
+  changed: () => panels.refreshSoon(),
 });
 
 function openEditor(o) {
@@ -159,12 +153,22 @@ function refreshScrollButtons(scrollSlot) {
   lineScroll = scrollSlot >= 0 && world.scrolls[scrollSlot] ? scrollSlot : -1;
   editBtn.hidden = lineScroll < 0;
 }
+/** The scroll slot every selected worker follows now, or -1 (worked out when a button is pressed,
+ * not taken from the line, which is rewritten only a few times a second). */
+function selectedScrollSlot() {
+  const slots = selection.liveSlots();
+  if (!slots.length) return -1;
+  const s = world.workers.scroll[slots[0]];
+  return s >= 0 && world.scrolls[s] && slots.every((i) => world.workers.scroll[i] === s) ? s : -1;
+}
 editBtn.addEventListener('click', () => {
-  if (lineScroll >= 0 && world.scrolls[lineScroll]) openEditor({ mode: 'edit', id: world.scrolls[lineScroll].id });
+  const s = selectedScrollSlot();
+  if (s >= 0) openEditor({ mode: 'edit', id: world.scrolls[s].id });
   editBtn.blur();
 });
 scrollButtons.querySelector('.sel-custom').addEventListener('click', (e) => {
-  openEditor({ mode: 'custom', id: lineScroll >= 0 && world.scrolls[lineScroll] ? world.scrolls[lineScroll].id : -1 });
+  const s = selectedScrollSlot();
+  openEditor({ mode: 'custom', id: s >= 0 ? world.scrolls[s].id : -1 });
   e.currentTarget.blur();
 });
 
@@ -228,13 +232,6 @@ function cardDrop(sx, sy, id) {
   return ok;
 }
 
-// Still to do when this is switched on: call shelf.update(now), editor.update(now, cssW, cssH),
-// roster.update(now) and updateGateLabel(cssW, cssH) from frame(); Escape closes the editor or
-// roster before clearing the selection; a tap on an underground pill selects
-// renderer.markers.pillMembers(); window.__tt helpers.
-return { shelf, editor, roster, refreshScrollButtons, updateGateLabel, selectSlots, focusOn, openEditor };
-}
-
 /**
  * The worker of this player to put the cut through, nearest to (x, y): one of the selection if
  * any is digging or about to, else one digging now, else one with a digging mode, else none (-1).
@@ -282,7 +279,7 @@ function workerAt(sx, sy, isTouch) {
 }
 
 let hoverX = null, hoverY = null;
-const boxList = [];
+const boxList = [], pillList = [];
 const input = createInput(canvas, cam, {
   heightAt: (sx, sy) => (pickAt(sx, sy) ? hit.z + 1 : null),
   onTap(sx, sy, { shift, touch: isTouch }) {
@@ -292,8 +289,14 @@ const input = createInput(canvas, cam, {
       return;
     }
     const i = workerAt(sx, sy, isTouch);
-    if (i >= 0) { if (shift) selection.toggle(i); else selection.set([i]); }
-    else if (!shift) selection.clear();
+    if (i >= 0) { if (shift) selection.toggle(i); else selection.set([i]); return; }
+    // A count pill over workers underground: those workers.
+    pillList.length = 0;
+    if (renderer.markers.pillMembers(sx, sy, pillList) > 0) {
+      if (shift) selection.add(pillList); else selection.set(pillList);
+      return;
+    }
+    if (!shift) selection.clear();
   },
   onDoubleTap(sx, sy, { touch: isTouch }) {
     if (panels.blast) return;
@@ -321,7 +324,12 @@ const input = createInput(canvas, cam, {
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') && e.target.type !== 'range') return;
-  if (e.code === 'Escape') selection.clear();
+  if (e.code === 'Escape') {
+    // The topmost thing goes first: the editor, then the roster, then the selection.
+    if (editor.isOpen) editor.close();
+    else if (roster.isOpen) roster.setOpen(false);
+    else selection.clear();
+  }
   else if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) panels.setPaused(!panels.paused); }
   else if (e.repeat) return;
   else if (e.code === 'KeyH') panels.quick('halt');
@@ -345,6 +353,12 @@ function frame(now) {
   renderer.draw(cam, now / 1000, alpha, dt, overlay);
   hud.update(now);
   panels.update(now);
+  // The scroll interface: each part writes to the page only when something it shows changed.
+  const cssW = canvas.clientWidth || 1, cssH = canvas.clientHeight || 1;
+  shelf.update(now);
+  editor.update(now, cssW, cssH);
+  roster.update(now);
+  updateGateLabel(cssW, cssH);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
 }
@@ -448,6 +462,45 @@ const api = {
   followDiggers(on = true) { return underground.setFollow(on); },
   get view() { return { mode: underground.mode, cut: underground.cut, following: underground.following, quarter: renderer.view.quarter }; },
   get undergroundStats() { return renderer.underground ? { ...renderer.underground.stats } : null; },
+  // The order scrolls. These go through the interface's own functions (the ones its buttons
+  // call), never the rules directly.
+  shelf, editor, roster,
+  /** Player 0's named scrolls: [{ id, name, followers, stuck, gate }]. */
+  get scrolls() {
+    const c = shelf.counts;
+    return shelfSlots(world, PLAYER).map((s) => ({
+      id: world.scrolls[s].id, name: world.scrolls[s].name, followers: c.followers[s] || 0,
+      stuck: c.stuck[s] || 0, gate: world.gateScroll[PLAYER] === world.scrolls[s].id,
+    }));
+  },
+  /** The id of player 0's named scroll called `name`, or -1. */
+  scrollId(name) {
+    const s = shelfSlots(world, PLAYER).find((k) => world.scrolls[k].name === name);
+    return s === undefined ? -1 : world.scrolls[s].id;
+  },
+  /** Opens the editor: ('new'), ('edit', name or id), ('custom'). */
+  openEditor(mode = 'new', which = -1) {
+    const id = typeof which === 'string' ? api.scrollId(which) : which;
+    return openEditor({ mode, id });
+  },
+  /** Presses a card's "Hand out" for the selection. */
+  handOut(name) { return shelf.giveToSelection(api.scrollId(name)); },
+  /** A card menu entry ('edit', 'copy', 'gate', 'hand', 'followers', 'delete') for scroll `name`. */
+  cardMenu(name, what) { return shelf.runMenu(what, api.scrollId(name)); },
+  /** Drops scroll `name` on the view at CSS point (x, y), as a card dragged there would. */
+  dropCard(name, x, y) { return cardDrop(x, y, api.scrollId(name)); },
+  /** Opens or closes the roster. */
+  showRoster(on = true) { return roster.setOpen(on); },
+  /** Works out n previews of the editor's list at once: { ms (each, average), result }. */
+  timePreview(n = 5) {
+    const slots = selection.liveSlots();
+    const start = slots.length ? workerStart(world, slots[0]) : gateStart(world, PLAYER);
+    const def = toDef(editor.model);
+    let r = null;
+    const t0 = performance.now();
+    for (let k = 0; k < n; k++) r = runPreview(world, start, def);
+    return { ms: (performance.now() - t0) / n, end: r && r.end, tiles: r ? r.n - 1 : 0 };
+  },
   /** A promise that resolves after n frames have been drawn (for automated pictures). */
   frames(n = 1) {
     return new Promise((resolve) => {

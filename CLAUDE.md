@@ -32,16 +32,15 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
-Building. The page shows a match that can be watched but not yet properly played.
-- Milestone 1 (the engine proof) is built and passed the owner's phone test (release 0.0.02).
-- Milestone 2 (selection, markers, scrolls, the first directives) is in progress. Done: the
-  rules, the page as a real match, selecting, markers, quick orders. Written but switched off
-  by `SCROLL_UI = false` in `src/main.js`, and to be finished first: the scroll shelf, the
-  editor, the path preview and the roster. Their brief is `.claude/briefs/m2c-scrolls.md` and
-  what is missing is listed in `.claude/briefs/m2c-handover.md` (both on the owner's machine).
-- `PLAN.md` has the build order and, in its "Status" table, how far it has got. The first playable
-version (0.1.00) is solo against one bot on a small, dense two-castle map; online play, with
-chat, follows as 0.2.
+Building. The published preview can be played with in a small way: the player selects workers,
+writes scrolls and hands them out; there is no opponent, no building and no fighting yet.
+- Milestone 1 (the engine proof) and milestone 2 (selection, markers, scrolls, the first
+  directives, the editor, the path preview) are built.
+- Milestone 3 (the economy) is next: its rules brief is `.claude/briefs/m3-sim.md` (on the
+  owner's machine).
+- `PLAN.md` has the build order and, in its "Status" table, how far it has got. The first
+  playable version (0.1.00) is solo against one bot on a small, dense two-castle map; online
+  play, with chat, follows as 0.2.
 
 ## Stack and layout
 - Plain JavaScript ES modules. No build step, no packages, no framework. The world is drawn
@@ -164,7 +163,7 @@ deciding it silently.
 - Comments explain why, in plain words.
 
 ## TO-DO
-- Finish milestone 2 (see "Current stage"), then go on in the build order of `PLAN.md`.
+- Go on in the build order of `PLAN.md` (see "Current stage").
 - After any change to the interface, run a check of every control (keys, drags, taps, boxes,
   panels) against the running page. A control broken by a later change once reached the
   published site (the W A S D freeze of 0.0.02).

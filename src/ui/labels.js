@@ -19,13 +19,17 @@ export function createWorldLabel(root, cls) {
   const el = document.createElement('div');
   el.className = `world-label ${cls}`;
   el.hidden = true;
+  // The outer box sits on the point; the inner one is centred above it by CSS.
+  const inner = document.createElement('div');
+  inner.className = 'wl-in';
+  el.appendChild(inner);
   root.appendChild(el);
   let shownHtml = null, px = NaN, py = NaN, visible = false;
   const P = new Float64Array(2);
   return {
     el,
     /** Sets the content (HTML); written only when it changes. */
-    html(h) { if (h !== shownHtml) { shownHtml = h; el.innerHTML = h; } },
+    html(h) { if (h !== shownHtml) { shownHtml = h; inner.innerHTML = h; } },
     /** Shows or hides it. */
     show(on) { if (on !== visible) { visible = on; el.hidden = !on; } },
     get visible() { return visible; },

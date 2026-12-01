@@ -17,7 +17,7 @@
 // Everything the editor shows about a directive comes from the DIRECTIVES table. Saving goes
 // through orders.js (commands), after the "all followers or only the selected" question.
 
-import { DIRECTIVES, D_REPEAT } from '../sim/directive-table.js';
+import { DIRECTIVES } from '../sim/directive-table.js';
 import {
   RESOURCES, MATERIALS, DIG_NEVER, DIR_DX, DIR_DY, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
   SCROLL_COLOURS, NAME_MAX, MAX_SCROLLS, TICKS_PER_SECOND,
@@ -27,17 +27,15 @@ import { stepIcon } from '../render/markers.js';
 import { standHeight } from '../render/standing.js';
 import { createMarkList, SHAPE_DOT, SHAPE_ARROW, SHAPE_RING, SHAPE_CROSS, SHAPE_SQUARE } from '../render/trail.js';
 import {
-  createModel, modelFromRecord, cloneModel, toDef, addStep, removeStep, moveStep, setArg, setLimit,
+  createModel, modelFromRecord, toDef, addStep, removeStep, moveStep, setArg, setLimit,
   checkModel, argMax, argWords, limitWords, stepWords, secondsText, secondsToTicks, ticksToSeconds,
-  screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, LIST_NAMES, LIMIT_DEFAULTS,
-  newName,
+  screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, newName, copyName,
 } from './scroll-model.js';
 import { saveScroll, shelfNames } from './orders.js';
 import { createPreviewRun, workerStart, gateStart, sameStart, PV_WALK, PV_GATHER, PV_DIG, PV_STAND, END_WORDS } from './preview.js';
 import { createWorldLabel } from './labels.js';
 import { ask } from './ask.js';
-import { esc, GATE_SVG } from './shelf.js';
-import { copyName } from './scroll-model.js';
+import { esc } from './shelf.js';
 
 const RES_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal'];
 const PREVIEW_DELAY_MS = 220;      // a pause in the editing before the preview is worked out
@@ -219,7 +217,8 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     if (!row) return `<div class="row bad" data-k="${k}"><span class="grip">⋮⋮</span><span class="num">${k + 1}</span><span class="dname">?</span><span class="row-btns"><button type="button" class="rm" title="Remove">×</button></span><div class="problem">${esc(problem || '')}</div></div>`;
     const focused = focus.list === l && focus.k === k;
     let chips = row.args.map((arg, a) => chipHtml(step, k, a, arg)).join('');
-    if (row.limits.length > 1 || row.limitRequired) {
+    // The limit shows only when there is one (tap the row to add one in its options).
+    if (step[4] !== LIMIT_NONE || row.limitRequired) {
       const lim = limitWords(step[4], step[5]);
       chips += `<button type="button" class="chip lim${step[4] === LIMIT_NONE ? ' off' : ''}${focused && focus.arg === 3 ? ' focus' : ''}" data-arg="3" title="Limit: time or distance">⏱ ${esc(lim || 'no limit')}</button>`;
     }
@@ -602,7 +601,6 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       drag.at = dropIndex(drag.listEl, e.clientY);
       showIndicator(drag.listEl, drag.at);
     } else if (drag.kind === 'bracket') {
-      const at = Math.max(0, Math.min(drag.k - 1, dropIndex(drag.listEl, e.clientY + 1) - 0));
       const rows = drag.listEl.querySelectorAll('.row');
       // The row whose middle the pointer is nearest, among those above the Repeat.
       let best = 0, bestD = Infinity;
@@ -620,7 +618,6 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
         schedulePreview(PREVIEW_DELAY_MS);
         drag.listEl = listEls[drag.list];
       }
-      void at;
     } else if (drag.kind === 'pal') {
       paletteGhost.style.transform = `translate(${e.clientX + 10}px, ${e.clientY - 14}px)`;
       const under = document.elementFromPoint(e.clientX, e.clientY);
@@ -737,12 +734,12 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       const dx = r.x[k] - r.x[k - 1], dy = r.y[k] - r.y[k - 1];
       if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && (dx || dy)) {
         const kind = r.kind[k] === PV_DIG ? PV_DIG : PV_WALK;
-        marks.push(r.x[k - 1] + 0.5 + dx / 2, r.y[k - 1] + 0.5 + dy / 2, (hs[k] + hs[k - 1]) / 2, 1, 0, 0.2, 0.2, SHAPE_DOT, KIND_RGB[kind], 0.9);
+        marks.push(r.x[k - 1] + 0.5 + dx / 2, r.y[k - 1] + 0.5 + dy / 2, (hs[k] + hs[k - 1]) / 2, 1, 0, 0.24, 0.24, SHAPE_DOT, KIND_RGB[kind], 0.9);
       }
     }
     for (let k = 1; k < r.n; k++) {
       const kind = r.kind[k];
-      const size = kind === PV_WALK ? 0.3 : 0.42 + Math.min(0.42, r.stood[k] / 240);
+      const size = kind === PV_WALK ? 0.36 : 0.46 + Math.min(0.42, r.stood[k] / 240);
       marks.push(r.x[k] + 0.5, r.y[k] + 0.5, hs[k], 1, 0, size, size, SHAPE_DOT, KIND_RGB[kind], 1);
     }
     const e = r.n - 1, ex = r.x[e] + 0.5, ey = r.y[e] + 0.5, ez = hs[e];
@@ -839,4 +836,3 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
   };
 }
 
-export { GATE_SVG };
