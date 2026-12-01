@@ -14,7 +14,7 @@
 // caverns. Objects (keeps, trees, crops, boulders) come last, on the finished ground.
 
 import {
-  LEVELS, AIR, TOPSOIL, DIRT, ROCK, WATER, BEDROCK, STONE, IRON_ORE, FLAG_PATH,
+  LEVELS, AIR, TOPSOIL, DIRT, ROCK, WATER, BEDROCK, STONE, IRON_ORE, SULFUR, FLAG_PATH,
   OBJ_PINE, OBJ_LEAF_TREE, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, OBJ_KEEP,
   MAP_MIN_SIZE, MAP_REFERENCE_AREA, EDGE_MARGIN,
   SURFACE_BASE, SURFACE_MIN, SURFACE_MAX, HILL_AMPLITUDE, HILL_SCALE_LARGE, HILL_SCALE_SMALL,
@@ -40,6 +40,9 @@ import { createWorld, finishBulk, addObject, addStore } from './world.js';
 
 const RAVINE_DRY = 1, RAVINE_POOL = 2;     // values in g.ravine
 const BIG = 1 << 20;
+
+// What the pockets in the ravine walls are made of, in turn.
+const WALL_POCKET_MATERIALS = [STONE, IRON_ORE, SULFUR];
 
 // Ground that pockets of stone and ore may replace (not air, water or bedrock).
 const HOST = new Uint8Array(256);
@@ -629,7 +632,9 @@ function paintPockets(g) {
       if (s - 3 < floor + 2) continue;
       const cz = rngRange(rng, floor + 2, s - 3);
       id++;
-      paintBlob(g, x, y, cz, rngRange(rng, 2, 3), 2, k % 2 === 0 ? STONE : IRON_ORE, id);
+      // Stone, iron ore and sulfur in turn, so each shows in the walls (and, mirrored, on both
+      // sides).
+      paintBlob(g, x, y, cz, rngRange(rng, 2, 3), 2, WALL_POCKET_MATERIALS[k % 3], id);
       break;
     }
   }

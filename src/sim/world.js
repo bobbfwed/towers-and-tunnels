@@ -10,7 +10,7 @@
 
 import {
   LEVELS, CHUNK, CHUNK_SHIFT, AIR, BEDROCK, MATERIALS, OBJECT_TYPES, MAX_PLAYERS, RESOURCES,
-  DEFAULT_RULES,
+  DEFAULT_RULES, OBJ_SITE, OBJ_STORAGE, FLAG_PATH, PATH_WEAR,
 } from './constants.js';
 import { hash32 } from './rng.js';
 import { createWorkers, cloneWorkers } from './workers.js';
@@ -23,6 +23,7 @@ const SOLID = new Uint8Array(256);
 for (let m = 0; m < MATERIAL_COUNT; m++) SOLID[m] = MATERIALS[m].solid ? 1 : 0;
 
 const CHUNK_LAST = CHUNK - 1;
+const RES_COUNT = RESOURCES.length;
 const OBJECTS_START = 1024; // first capacity of the object arrays; they double when full
 
 /** A new world: all air above a bedrock floor at z = 0. Sizes must be multiples of CHUNK. */
@@ -67,8 +68,11 @@ export function createWorld(width, height) {
     nextScrollId: new Int32Array(MAX_PLAYERS).fill(1),
     gateScroll: new Int32Array(MAX_PLAYERS).fill(-1),
     lastScrollId: -1,
+    // How often workers have crossed each tile's open surface (step.js); at PATH_WEAR the tile
+    // becomes path. Cleared where a crater changes the ground.
+    wear: new Uint8Array(tiles),
     // Set by whoever creates the match; workerCap 0 switches spawning off (step.js).
-    rules: { ...DEFAULT_RULES },
+    rules: { ...DEFAULT_RULES, startStock: DEFAULT_RULES.startStock.slice() },
     // When recording is true, every accepted command is appended as { tick, command }.
     recording: false,
     commandLog: [],
@@ -87,10 +91,17 @@ function createObjects(capacity) {
     y: new Uint16Array(capacity),
     amount: new Uint16Array(capacity),
     variant: new Uint8Array(capacity),
+    // Buildings only (types OBJ_SITE and up): the building kind (index in BUILDINGS), and for a
+    // site the units of each resource delivered so far (RESOURCES.length per slot).
+    kind: new Uint8Array(capacity),
+    got: new Uint16Array(capacity * RES_COUNT),
     free: new Uint32Array(capacity), // removed slots waiting to be reused, used as a stack
     freeCount: 0,
   };
 }
+
+// The per-object arrays, by name, so growing and copying cannot forget one.
+const OBJECT_FIELDS = ['type', 'x', 'y', 'amount', 'variant', 'kind', 'got', 'free'];
 
 /** Index of cell (x, y, z) in world.cells. A column is contiguous. */
 export function cellIndex(world, x, y, z) {
@@ -120,7 +131,13 @@ function mixObject(objects, i) {
   h = hash32(h ^ objects.type[i]);
   h = hash32(h ^ (objects.x[i] | (objects.y[i] << 16)));
   h = hash32(h ^ objects.amount[i]);
-  return hash32(h ^ objects.variant[i]);
+  h = hash32(h ^ objects.variant[i]);
+  if (objects.type[i] < OBJ_SITE) return h;
+  // A building: its kind and what has been delivered to it.
+  h = hash32(h ^ objects.kind[i]);
+  const base = i * RES_COUNT;
+  for (let r = 0; r < RES_COUNT; r++) h = hash32((h + objects.got[base + r]) | 0);
+  return h;
 }
 
 /**
@@ -222,7 +239,7 @@ export function fullChecksum(world) {
  * Puts an object on tile (x, y). amount defaults to the type's fresh amount. Returns the slot,
  * or -1 if the tile is outside the map or already holds an object.
  */
-export function addObject(world, type, x, y, amount, variant = 0) {
+export function addObject(world, type, x, y, amount, variant = 0, kind = 0) {
   if (x < 0 || y < 0 || x >= world.width || y >= world.height) return -1;
   if (!(type > 0 && type < OBJECT_TYPES.length)) return -1;
   const tile = y * world.width + x;
@@ -240,6 +257,8 @@ export function addObject(world, type, x, y, amount, variant = 0) {
   objects.y[i] = y;
   objects.amount[i] = amount === undefined ? OBJECT_TYPES[type].amount : amount;
   objects.variant[i] = variant;
+  objects.kind[i] = kind;
+  objects.got.fill(0, i * RES_COUNT, (i + 1) * RES_COUNT);
   world.objectAtTile[tile] = i;
   world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
   bumpChunk(world, x, y);
@@ -252,9 +271,13 @@ export function removeObject(world, i) {
   if (i < 0 || i >= objects.count || objects.type[i] === 0) return false;
   world.checksum = (world.checksum - mixObject(objects, i)) >>> 0;
   const x = objects.x[i], y = objects.y[i];
+  // A destroyed storage hut stops being a store (what was delivered to a site is simply lost).
+  if (objects.type[i] === OBJ_STORAGE) removeStore(world, objects.variant[i], x, y);
   objects.type[i] = 0;
   objects.amount[i] = 0;
   objects.variant[i] = 0;
+  objects.kind[i] = 0;
+  objects.got.fill(0, i * RES_COUNT, (i + 1) * RES_COUNT);
   world.objectAtTile[y * world.width + x] = -1;
   objects.free[objects.freeCount++] = i;
   bumpChunk(world, x, y);
@@ -289,9 +312,65 @@ export function setObjectType(world, i, type) {
   return true;
 }
 
+/**
+ * Sets how many units of resource `res` have been delivered to the building site in slot i.
+ * Returns true if it changed.
+ */
+export function setObjectGot(world, i, res, units) {
+  const objects = world.objects;
+  if (i < 0 || i >= objects.count || objects.type[i] === 0) return false;
+  const k = i * RES_COUNT + res;
+  if (objects.got[k] === units) return false;
+  world.checksum = (world.checksum - mixObject(objects, i)) >>> 0;
+  objects.got[k] = units;
+  world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
+  return true;
+}
+
 /** Makes tile (x, y) a store of player `owner` (where his workers take and drop loads). */
 export function addStore(world, owner, x, y) {
   world.stores.push({ owner, x, y });
+}
+
+/**
+ * Takes player `owner`'s store at tile (x, y) off the list. Moves the later entries down
+ * rather than splicing, so it creates nothing.
+ */
+export function removeStore(world, owner, x, y) {
+  const stores = world.stores;
+  for (let k = 0; k < stores.length; k++) {
+    const s = stores[k];
+    if (s.owner !== owner || s.x !== x || s.y !== y) continue;
+    for (let j = k + 1; j < stores.length; j++) stores[j - 1] = stores[j];
+    stores.pop();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * A worker arrived on the open surface of tile (x, y): its wear goes up by one, and at
+ * PATH_WEAR the tile becomes path (redrawn: its chunk's version goes up). Road already: nothing.
+ */
+export function wearTile(world, x, y) {
+  const t = y * world.width + x;
+  if ((world.flags[t] & FLAG_PATH) !== 0) return;
+  const w = world.wear[t] + 1;
+  world.wear[t] = w;
+  if (w >= PATH_WEAR) {
+    world.flags[t] |= FLAG_PATH;
+    bumpChunk(world, x, y);
+  }
+}
+
+/** The ground of tile (x, y) was changed by a crater: it is no longer path, and its wear is gone. */
+export function clearPath(world, x, y) {
+  const t = y * world.width + x;
+  world.wear[t] = 0;
+  if ((world.flags[t] & FLAG_PATH) !== 0) {
+    world.flags[t] &= ~FLAG_PATH;
+    bumpChunk(world, x, y);
+  }
 }
 
 /** Slot of the object on tile (x, y), or -1 for none (or outside the map). */
@@ -306,12 +385,7 @@ function growObjects(world) {
   const grown = createObjects(old.capacity * 2);
   grown.count = old.count;
   grown.freeCount = old.freeCount;
-  grown.type.set(old.type);
-  grown.x.set(old.x);
-  grown.y.set(old.y);
-  grown.amount.set(old.amount);
-  grown.variant.set(old.variant);
-  grown.free.set(old.free);
+  for (const f of OBJECT_FIELDS) grown[f].set(old[f]);
   world.objects = grown;
   return grown;
 }
@@ -322,12 +396,7 @@ export function cloneWorld(world) {
   const objects = createObjects(o.capacity);
   objects.count = o.count;
   objects.freeCount = o.freeCount;
-  objects.type.set(o.type);
-  objects.x.set(o.x);
-  objects.y.set(o.y);
-  objects.amount.set(o.amount);
-  objects.variant.set(o.variant);
-  objects.free.set(o.free);
+  for (const f of OBJECT_FIELDS) objects[f].set(o[f]);
   return {
     ...world,
     cells: world.cells.slice(),
@@ -346,7 +415,8 @@ export function cloneWorld(world) {
     scrolls: cloneScrolls(world.scrolls),
     nextScrollId: world.nextScrollId.slice(),
     gateScroll: world.gateScroll.slice(),
-    rules: { ...world.rules },
+    wear: world.wear.slice(),
+    rules: { ...world.rules, startStock: world.rules.startStock ? world.rules.startStock.slice() : undefined },
     // Log entries are never changed once written, so the copy may share them.
     commandLog: world.commandLog.slice(),
   };

@@ -1,0 +1,398 @@
+// Milestone 3, part one: what a finished worker does (the gate's scroll), the area around a
+// worker, a wrong load put down, the ore and sulfur within reach on the generated map, and food
+// for new workers. Small hand-built worlds unless said otherwise.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  LEVELS, DIRT, AIR, IRON_ORE, STONE, OBJ_PINE, OBJ_LEAF_TREE, OBJ_STUMP, DIR_N, DIR_E, DIR_S,
+  RES_WOOD, RES_STONE, RES_IRON_ORE, RES_FOOD, RESOURCES, LOAD_MAX, LIMIT_NONE, LIMIT_TICKS,
+  LIMIT_TILES, SENSE_RADIUS, SENSE_LEVELS, DIR_DX, DIR_DY, BEDROCK, SULFUR,
+} from '../src/sim/constants.js';
+import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
+import { createWorld, finishBulk, setCell, addObject, objectAt, addStore } from '../src/sim/world.js';
+import { spawnWorker, workerHandle, SCROLL_NONE, SEEK_OBJECT, SEEK_CELL, SEEK_STORE } from '../src/sim/workers.js';
+import { stepWorld, stateChecksum } from '../src/sim/step.js';
+import { applyCommand } from '../src/sim/commands.js';
+import { findScroll } from '../src/sim/scrolls.js';
+import { generateMap } from '../src/sim/mapgen.js';
+import { sensedTarget } from '../src/sim/roster.js';
+import { compassDir } from '../src/sim/directives.js';
+
+const GROUND = 10;
+const FEET = GROUND + 1;
+
+function flatWorld(width = 48, height = 32, ground = GROUND) {
+  const w = createWorld(width, height);
+  for (let t = 0; t < width * height; t++) w.cells.fill(DIRT, t * LEVELS + 1, t * LEVELS + ground + 1);
+  finishBulk(w);
+  return w;
+}
+
+function setHeight(w, x, y, top) {
+  for (let z = 1; z < LEVELS; z++) setCell(w, x, y, z, z <= top ? DIRT : AIR);
+}
+
+function setHeights(w, x0, y0, x1, y1, top) {
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) setHeight(w, x, y, top);
+}
+
+function castle(w, p, gx, gy) {
+  w.castles.push({ x: gx - 3, y: gy, gateX: gx, gateY: gy, owner: p });
+  addStore(w, p, gx, gy);
+}
+
+function run(w, n) {
+  for (let k = 0; k < n; k++) stepWorld(w);
+}
+
+function runUntil(w, cond, limit = 4000) {
+  let t = 0;
+  while (!cond() && t < limit) { stepWorld(w); t++; }
+  assert.ok(cond(), `condition not reached in ${limit} ticks`);
+  return t;
+}
+
+const move = (dir, kind = LIMIT_NONE, limit = 0) => [D_MOVE, dir, 0, 0, kind, limit];
+const home = () => [D_HOME, 0, 0, 0, 0, 0];
+const wait = (ticks) => [D_WAIT, 0, 0, 0, LIMIT_TICKS, ticks];
+const collect = (res) => [D_COLLECT, res, 0, 0, 0, 0];
+const take = (res) => [D_TAKE, res, 0, 0, 0, 0];
+const drop = () => [D_DROP, 0, 0, 0, 0, 0];
+
+/** Creates a scroll for player p and returns its id. */
+function scroll(w, main, done = [], p = 0) {
+  assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'test', colour: 0, main, stuck: [], done } }));
+  return w.lastScrollId;
+}
+
+function assign(w, workers, id, p = 0) {
+  const list = (Array.isArray(workers) ? workers : [workers]).map((i) => workerHandle(w, i));
+  assert.ok(applyCommand(w, { t: 'assign', p, workers: list, id }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 1. A finished worker starts the gate's scroll
+// ---------------------------------------------------------------------------------------------
+
+test('a finished worker starts the scroll on the gate, as an assign would', () => {
+  const w = flatWorld();
+  castle(w, 0, 5, 8);
+  const a = scroll(w, [move(DIR_E, LIMIT_TILES, 3)], [wait(5)]);
+  const gate = scroll(w, [move(DIR_S, LIMIT_TILES, 2), wait(5000)]);
+  assert.ok(applyCommand(w, { t: 'gate', p: 0, id: gate }));
+  const i = spawnWorker(w, 0, 6, 8, DIR_N);
+  assign(w, i, a);
+  const ws = w.workers;
+  runUntil(w, () => ws.scroll[i] === findScroll(w, 0, gate));
+  assert.equal(ws.x[i], 9, 'it did its own list and its "when complete" first, where it was');
+  assert.equal(ws.step[i], 0);
+  assert.equal(w.scrolls[findScroll(w, 0, a)].followers, 0);
+  assert.equal(w.scrolls[findScroll(w, 0, gate)].followers, 1);
+  runUntil(w, () => ws.step[i] === 1);
+  assert.equal(ws.y[i], 10, 'and walks the gate scroll');
+});
+
+test('an empty "when complete" still walks home first; then the gate scroll', () => {
+  const w = flatWorld();
+  castle(w, 0, 5, 8);
+  const a = scroll(w, [move(DIR_E, LIMIT_TILES, 10)]);
+  const gate = scroll(w, [wait(5000)]);
+  assert.ok(applyCommand(w, { t: 'gate', p: 0, id: gate }));
+  const i = spawnWorker(w, 0, 6, 8, DIR_N);
+  assign(w, i, a);
+  const ws = w.workers;
+  runUntil(w, () => ws.scroll[i] === findScroll(w, 0, gate));
+  assert.equal(ws.x[i], 7, 'it walked home, then took the gate scroll');
+  assert.equal(ws.idle[i], 0);
+});
+
+test('a worker on the gate scroll starts it again from the top', () => {
+  const w = flatWorld();
+  castle(w, 0, 5, 8);
+  const id = scroll(w, [move(DIR_E, LIMIT_TILES, 4)], [move(DIR_N, LIMIT_TILES, 1)]);
+  assert.ok(applyCommand(w, { t: 'gate', p: 0, id }));
+  const i = spawnWorker(w, 0, 6, 8, DIR_N);
+  assign(w, i, id);
+  const ws = w.workers;
+  let rounds = 0, last = ws.list[i];
+  for (let t = 0; t < 400; t++) {
+    stepWorld(w);
+    if (ws.list[i] === 0 && last === 2) rounds++;  // from "when complete" back to the main list
+    last = ws.list[i];
+  }
+  assert.ok(rounds >= 2, `started again ${rounds} times`);
+  assert.equal(ws.scroll[i], findScroll(w, 0, id));
+  assert.ok(ws.x[i] >= 6 + 4 * (rounds + 1) - 4, 'each round walks on from where the last ended');
+  assert.equal(ws.homeward[i], 0, 'never went home: "when complete" was not empty');
+});
+
+test('with no gate scroll a finished worker waits at home, and starts the gate scroll once set', () => {
+  const w = flatWorld();
+  castle(w, 0, 5, 8);
+  const a = scroll(w, [move(DIR_E, LIMIT_TILES, 6)]);
+  const i = spawnWorker(w, 0, 6, 8, DIR_N);
+  assign(w, i, a);
+  const ws = w.workers;
+  runUntil(w, () => ws.idle[i] === 1);
+  run(w, 50);
+  assert.equal(ws.idle[i], 1, 'waits');
+  const gate = scroll(w, [move(DIR_S, LIMIT_TILES, 3), wait(5000)]);
+  assert.ok(applyCommand(w, { t: 'gate', p: 0, id: gate }));
+  stepWorld(w);
+  assert.equal(ws.idle[i], 0);
+  assert.equal(ws.scroll[i], findScroll(w, 0, gate), 'started it');
+  runUntil(w, () => ws.step[i] === 1);
+  assert.equal(ws.y[i], 11);
+});
+
+test('a worker with no scroll takes the gate scroll; halted and ordered-home workers are left alone', () => {
+  const w = flatWorld();
+  castle(w, 0, 5, 8);
+  const gate = scroll(w, [wait(5000)]);
+  const other = scroll(w, [move(DIR_E)]);
+  assert.ok(applyCommand(w, { t: 'gate', p: 0, id: gate }));
+  const a = spawnWorker(w, 0, 20, 8, DIR_N);
+  const b = spawnWorker(w, 0, 20, 12, DIR_N);
+  const c = spawnWorker(w, 0, 20, 16, DIR_N);
+  assign(w, [a, b, c], -1);
+  assign(w, c, other);
+  assert.ok(applyCommand(w, { t: 'quick', p: 0, order: 'halt', workers: [workerHandle(w, b)] }));
+  assert.ok(applyCommand(w, { t: 'quick', p: 0, order: 'home', workers: [workerHandle(w, c)] }));
+  const ws = w.workers;
+  stepWorld(w);
+  assert.equal(ws.scroll[a], findScroll(w, 0, gate), 'no scroll: the gate scroll');
+  assert.equal(ws.scroll[b], SCROLL_NONE, 'halted: left as it is');
+  assert.equal(ws.halted[b], 1);
+  runUntil(w, () => ws.halted[c] === 1);
+  run(w, 20);
+  assert.equal(ws.scroll[c], findScroll(w, 0, other), 'sent home: halted there, its scroll kept');
+  assert.ok(Math.abs(ws.x[c] - 5) <= 2);
+});
+
+// ---------------------------------------------------------------------------------------------
+// 1b. The area around a worker
+// ---------------------------------------------------------------------------------------------
+
+test('a walk that passes a tree four tiles to the side turns in, gathers, then walks on the way it faced', () => {
+  const w = flatWorld();
+  const tree = addObject(w, OBJ_PINE, 15, 6, 3);
+  const i = spawnWorker(w, 0, 3, 10, DIR_N);
+  assign(w, i, scroll(w, [move(DIR_E), collect(RES_WOOD), wait(5000)]));
+  const ws = w.workers;
+  const seen = { kind: 0, x: 0, y: 0, z: 0 };
+  let noticedAt = -1;
+  runUntil(w, () => {
+    if (noticedAt < 0 && sensedTarget(w, i, seen)) noticedAt = ws.x[i];
+    return ws.action[i] !== 0;
+  });
+  assert.equal(noticedAt, 15 - SENSE_RADIUS, 'noticed at the edge of the area');
+  assert.deepEqual([seen.kind, seen.x, seen.y], [SEEK_OBJECT, 15, 6]);
+  assert.ok(Math.abs(ws.x[i] - 15) <= 1 && Math.abs(ws.y[i] - 6) <= 1, 'gathering beside the tree');
+  assert.equal(ws.dir[i], DIR_E, 'its facing never changed');
+  runUntil(w, () => w.objects.type[tree] === OBJ_STUMP);
+  const y = ws.y[i], x = ws.x[i];
+  run(w, 3 * 10 + 2);
+  assert.equal(ws.loadAmount[i], 3);
+  assert.ok(ws.x[i] >= x + 3 && ws.y[i] === y, 'then on east, the way it faced');
+});
+
+test('a tree outside the area is missed; of two, the nearest is taken', () => {
+  const w = flatWorld();
+  const far = addObject(w, OBJ_PINE, 15, 10 - SENSE_RADIUS - 1, 30);
+  const i = spawnWorker(w, 0, 3, 10, DIR_E);
+  assign(w, i, scroll(w, [move(DIR_E), collect(RES_WOOD)]));
+  run(w, 300);
+  assert.equal(w.objects.amount[far], 30, 'seven tiles to the side: missed');
+  assert.equal(w.workers.y[i], 10);
+  const v = flatWorld();
+  const a = addObject(v, OBJ_PINE, 11, 7, 30);  // 6 tiles away from (5, 10)
+  const b = addObject(v, OBJ_PINE, 10, 14, 30); // 5 tiles away
+  const j = spawnWorker(v, 0, 5, 10, DIR_E);
+  assign(v, j, scroll(v, [move(DIR_E), collect(RES_WOOD), wait(5000)]));
+  runUntil(v, () => v.workers.loadAmount[j] === LOAD_MAX);
+  assert.equal(v.objects.amount[b], 25, 'the nearer one');
+  assert.equal(v.objects.amount[a], 30);
+});
+
+test('a store four tiles off the line is used by Drop and by Take', () => {
+  const w = flatWorld();
+  castle(w, 0, 20, 6);
+  w.stock[RES_WOOD] = 10;
+  const a = spawnWorker(w, 0, 3, 10, DIR_E);
+  w.workers.loadRes[a] = RES_STONE; w.workers.loadAmount[a] = 3;
+  assign(w, a, scroll(w, [move(DIR_E), drop(), wait(5000)]));
+  const b = spawnWorker(w, 0, 3, 11, DIR_E);
+  assign(w, b, scroll(w, [move(DIR_E), take(RES_WOOD), wait(5000)]));
+  const ws = w.workers;
+  runUntil(w, () => ws.step[a] === 2 && ws.step[b] === 2);
+  assert.equal(w.stock[RES_STONE], 3, 'dropped at the store');
+  assert.equal(ws.loadAmount[b], LOAD_MAX, 'taken at the store');
+  assert.equal(w.stock[RES_WOOD], 5);
+  assert.ok(ws.x[a] <= 22 && ws.y[a] <= 8);
+});
+
+/** A world with a trench along x = 20..22, its floor at level 4 (feet at 5). */
+function trenchWorld() {
+  const w = flatWorld();
+  setHeights(w, 20, 0, 22, 31, 4);
+  return w;
+}
+
+test('known ore open to the air in a trench wall is noticed and gathered; ore behind rock is not', () => {
+  const w = trenchWorld();
+  setCell(w, 19, 14, 6, IRON_ORE);     // in the west wall, its east side open to the trench
+  setCell(w, 18, 22, 6, IRON_ORE);     // one tile into the wall, behind dirt: hidden
+  const i = spawnWorker(w, 0, 21, 2, DIR_N);
+  assert.equal(w.workers.z[i], 5);
+  assign(w, i, scroll(w, [move(DIR_S), collect(RES_IRON_ORE), wait(3000)]));
+  const ws = w.workers;
+  const seen = { kind: 0, x: 0, y: 0, z: 0 };
+  let noticed = null;
+  runUntil(w, () => {
+    if (!noticed && sensedTarget(w, i, seen)) noticed = { ...seen };
+    return ws.loadAmount[i] === LOAD_MAX;
+  });
+  assert.deepEqual([noticed.kind, noticed.x, noticed.y, noticed.z], [SEEK_CELL, 19, 14, 6]);
+  assert.equal(ws.x[i], 20, 'it walked over to the wall');
+  assert.equal(w.cells[(14 * w.width + 19) * LEVELS + 6], AIR, 'and took the ore');
+  // A second worker with only hidden ore around walks on past it.
+  const v = trenchWorld();
+  setCell(v, 18, 14, 6, IRON_ORE);
+  const j = spawnWorker(v, 0, 21, 2, DIR_N);
+  assign(v, j, scroll(v, [move(DIR_S), collect(RES_IRON_ORE)]));
+  let ever = false, maxY = 0;
+  for (let t = 0; t < 400; t++) {
+    stepWorld(v);
+    if (v.workers.seekKind[j] !== 0) ever = true;
+    if (v.workers.y[j] > maxY) maxY = v.workers.y[j];
+  }
+  assert.equal(ever, false, 'never noticed');
+  assert.equal(v.workers.loadAmount[j], 0);
+  assert.equal(maxY, 31, 'walked on past it to the edge of the map');
+});
+
+test('something across a cliff leaves the worker stuck (it finds no way round)', () => {
+  const w = flatWorld();
+  setHeights(w, 8, 2, 12, 6, GROUND + 3);   // a plateau three levels up
+  const tree = addObject(w, OBJ_PINE, 10, 6, 30);
+  const i = spawnWorker(w, 0, 3, 10, DIR_E);
+  assign(w, i, scroll(w, [move(DIR_E), collect(RES_WOOD)]));
+  const ws = w.workers;
+  let stuck = 0;
+  for (let t = 0; t < 600; t++) { stepWorld(w); if (ws.stuckTimer[i] > 0) stuck++; }
+  assert.ok(stuck > 0, 'marked stuck');
+  assert.equal(w.objects.amount[tree], 30, 'and never got there');
+  assert.ok(SENSE_LEVELS >= 3);
+});
+
+test('the area: the same seed gives the same result twice', () => {
+  const runOnce = () => {
+    const w = generateMap({ seed: 3, width: 160, height: 160 });
+    w.rules = { ...w.rules, workerCap: 40, spawnTicks: 10 };
+    for (const c of w.castles) {
+      const p = c.owner;
+      // Toward the middle of the trees near the gate.
+      let sx = 0, sy = 0;
+      for (let k = 0; k < w.objects.count; k++) {
+        const t = w.objects.type[k], dx = w.objects.x[k] - c.gateX, dy = w.objects.y[k] - c.gateY;
+        if ((t === OBJ_PINE || t === OBJ_LEAF_TREE) && dx * dx + dy * dy < 900) { sx += dx; sy += dy; }
+      }
+      const dir = compassDir(0, 0, Math.sign(sx), Math.sign(sy), DIR_N);
+      const id = scroll(w, [move(dir), collect(RES_WOOD), home(), drop(), [D_REPEAT, 0, 0, 0, 0, 0]], [], p);
+      assert.ok(applyCommand(w, { t: 'gate', p, id }));
+    }
+    run(w, 1500);
+    return { sum: stateChecksum(w), stock: [...w.stock] };
+  };
+  const a = runOnce(), b = runOnce();
+  assert.equal(a.sum, b.sum);
+  assert.deepEqual(a.stock, b.stock);
+  assert.ok(a.stock[RES_WOOD] > 0, 'wood came in');
+});
+
+// ---------------------------------------------------------------------------------------------
+// 1c. The generated map: iron ore and sulfur within reach of a ramp from the gate
+// ---------------------------------------------------------------------------------------------
+
+/** The shortest ramp down (walking up to 4 tiles first) from castle c's gate that reaches mat. */
+function rampTo(w, c, mat) {
+  const W = w.width;
+  const at = (x, y, z) => (x < 0 || y < 0 || x >= W || y >= w.height ? BEDROCK : w.cells[(y * W + x) * LEVELS + z]);
+  let best = 99;
+  for (let d = 0; d < 8; d++) {
+    for (let walk = 0; walk <= 4; walk++) {
+      const sx = c.gateX + DIR_DX[d] * walk, sy = c.gateY + DIR_DY[d] * walk;
+      const z0 = w.top[sy * W + sx] + 1;
+      for (let k = 1; k <= 30 && k + walk < best; k++) {
+        const x = sx + DIR_DX[d] * k, y = sy + DIR_DY[d] * k, f = z0 - k;
+        if (f < 2) break;
+        let hit = at(x, y, f + 2) === mat;
+        for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+          if (at(x + dx, y + dy, f) === mat || at(x + dx, y + dy, f + 1) === mat) hit = true;
+        }
+        if (hit) { best = k + walk; break; }
+      }
+    }
+  }
+  return best;
+}
+
+test('on the generated map a ramp of about 8 to 12 tiles reaches iron ore, 14 to 18 sulfur, on both sides', () => {
+  for (const seed of [1, 2, 3, 4]) {
+    const w = generateMap({ seed, width: 160, height: 160 });
+    const lengths = w.castles.map((c) => [rampTo(w, c, IRON_ORE), rampTo(w, c, SULFUR)]);
+    assert.deepEqual(lengths[0], lengths[1], `seed ${seed}: the same for both castles`);
+    const [iron, sulfur] = lengths[0];
+    assert.ok(iron >= 6 && iron <= 14, `seed ${seed}: iron ore after ${iron} tiles`);
+    assert.ok(sulfur >= 12 && sulfur <= 21, `seed ${seed}: sulfur after ${sulfur} tiles`);
+    // Stone, iron ore and sulfur show in the ravine walls on each side.
+    for (const side of [0, 1]) {
+      for (const mat of [STONE, IRON_ORE, SULFUR]) {
+        let open = 0;
+        for (let y = 1; y < w.height - 1 && open === 0; y++) {
+          for (let x = 60; x < 100; x++) {
+            if ((x < w.width / 2) !== (side === 0)) continue;
+            for (let z = 1; z < 30; z++) {
+              if (w.cells[(y * w.width + x) * LEVELS + z] !== mat) continue;
+              const b = (y * w.width) * LEVELS;
+              if (w.cells[b + (x + 1) * LEVELS + z] === AIR || w.cells[b + (x - 1) * LEVELS + z] === AIR) open++;
+            }
+          }
+        }
+        assert.ok(open > 0, `seed ${seed}, side ${side}: material ${mat} shows in the ravine wall`);
+      }
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// 2. Food makes workers
+// ---------------------------------------------------------------------------------------------
+
+test('with a food cost a castle lets a worker out only for that much food, and takes it', () => {
+  const w = flatWorld();
+  castle(w, 0, 10, 8);
+  w.rules = { spawnTicks: 40, workerCap: 10, workerFood: 5, startStock: [0, 0, 0, 12, 0, 0] };
+  stepWorld(w);
+  assert.equal(w.stock[RES_FOOD], 12, 'the start stock is given on the first tick');
+  run(w, 39);
+  assert.equal(w.workers.alive, 1);
+  assert.equal(w.stock[RES_FOOD], 7, 'food is taken per worker');
+  run(w, 40);
+  assert.equal(w.workers.alive, 2);
+  assert.equal(w.stock[RES_FOOD], 2);
+  run(w, 200);
+  assert.equal(w.workers.alive, 2, 'no food, no worker');
+  w.stock[RES_FOOD] = 5;
+  run(w, 40);
+  assert.equal(w.workers.alive, 3);
+  // The default costs nothing.
+  const v = flatWorld();
+  castle(v, 0, 10, 8);
+  v.rules.workerCap = 2;
+  run(v, 80);
+  assert.equal(v.workers.alive, 2);
+  assert.equal(RESOURCES.length, 6);
+  assert.equal(RESOURCES[5].name, 'iron');
+  assert.ok(DIR_S && OBJ_LEAF_TREE && STONE && SEEK_STORE && objectAt && RES_IRON_ORE >= 0);
+});

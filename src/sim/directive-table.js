@@ -11,15 +11,16 @@
 //   'direction' 0..7 (DIR_N clockwise), 'flag' 0 or 1, 'resource' an index in RESOURCES,
 //   'slope' DIG_DOWN, DIG_LEVEL or DIG_UP, 'material' a material id (0: none),
 //   'step' an earlier step of the same list (0 to the step's own index - 1), 'count' a number,
-//   'place' DROP_AT_STORE (0) or DROP_HERE (1, a pile on the ground).
+//   'place' DROP_AT_STORE (0) or DROP_HERE (1, a pile on the ground),
+//   'building' an index in BUILDINGS, 'tool' an index in TOOLS.
 
 import {
-  MATERIALS, RESOURCES, DIG_DOWN, DIG_UP, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX,
+  MATERIALS, RESOURCES, BUILDINGS, TOOLS, DIG_DOWN, DIG_UP, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX,
   LIMIT_TILES_MAX, REPEAT_TIMES_MAX,
 } from './constants.js';
 
 export const D_MOVE = 0, D_HOME = 1, D_WAIT = 2, D_COLLECT = 3, D_DIG = 4, D_TAKE = 5, D_DROP = 6,
-  D_REPEAT = 7;
+  D_REPEAT = 7, D_BUILD = 8, D_SMELT = 9, D_MAKE_TOOL = 10;
 export const DROP_AT_STORE = 0, DROP_HERE = 1;
 
 const ARG_DIRECTION = { name: 'direction', kind: 'direction', min: 0, max: 7 };
@@ -68,6 +69,20 @@ export const DIRECTIVES = [
       { name: 'times', kind: 'count', min: 0, max: REPEAT_TIMES_MAX },  // 0 = for ever
     ],
     limits: [LIMIT_NONE], limitRequired: false,
+  },
+  {
+    id: D_BUILD, key: 'build', name: 'Build', category: 'build',
+    args: [{ name: 'building', kind: 'building', min: 0, max: BUILDINGS.length - 1 }],
+    limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_SMELT, key: 'smelt', name: 'Smelt iron', category: 'craft',
+    args: [], limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_MAKE_TOOL, key: 'tool', name: 'Make tool', category: 'craft',
+    args: [{ name: 'tool', kind: 'tool', min: 0, max: TOOLS.length - 1 }],
+    limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
   },
 ];
 

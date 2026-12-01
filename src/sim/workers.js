@@ -37,7 +37,7 @@
 
 import {
   LEVELS, MATERIALS, W_NONE, W_WALK, W_FALL, W_DIG, DIG_NONE, DIG_UP, FALL_TICKS_PER_LEVEL,
-  MAX_STEPS, LISTS,
+  MAX_STEPS, LISTS, TOOL_NONE,
 } from './constants.js';
 import { markKnownByWorker, KNOWN_NOWHERE } from './known.js';
 import { releaseScroll } from './scrolls.js';
@@ -64,6 +64,15 @@ export const ACT_TAKE = 3;        // taking a load from its store
 export const ACT_DROP = 4;        // putting its load into its store
 export const ACT_TAKE_PILE = 5;   // taking from a pile on the ground; actTarget = object slot
 export const ACT_DROP_HERE = 6;   // putting its load on the ground as a pile
+export const ACT_UNLOAD = 7;      // putting a wrong load down as a pile before Collect or Take
+export const ACT_BUILD = 8;       // handing materials to a building site; actTarget = object slot
+export const ACT_FOUND = 9;       // founding a site and handing over; actTarget = tile index
+export const ACT_SMELT = 10;      // smelting at a smelter
+export const ACT_MAKE_TOOL = 11;  // making a tool at a store
+
+// What a worker has noticed in the area around it and is walking toward (seekKind; seekAt is a
+// tile index y * width + x for objects and stores, a cell index for cells).
+export const SEEK_NONE = 0, SEEK_OBJECT = 1, SEEK_CELL = 2, SEEK_STORE = 3;
 
 // workers.homing: 1 while a Go home step drives it, 2 while the quick order "home" does.
 export const HOME_STEP = 1, HOME_ORDER = 2;
@@ -129,6 +138,17 @@ export function createWorkers(capacity = WORKERS_START) {
     pacing: new Uint8Array(capacity),    // 0 no; back and forth between barriers after trouble:
                                          //   1 facing away from where the trouble was, 2 toward it
     repeat: new Uint16Array(capacity * REPEAT_SLOTS), // Repeat counters, REPEAT_SLOTS per worker
+
+    // --- milestone 3 ---
+    toolKind: new Uint8Array(capacity).fill(TOOL_NONE), // TOOL_AXE, TOOL_SHOVEL or TOOL_NONE
+    toolTier: new Uint8Array(capacity),  // TIER_WOOD, TIER_STONE or TIER_IRON
+    toolUses: new Uint16Array(capacity), // uses left (a tool at 0 is gone)
+    seekKind: new Uint8Array(capacity),  // SEEK_*: what it noticed and walks toward
+    seekAt: new Int32Array(capacity).fill(-1), // where that is
+    seekMiss: new Int32Array(capacity).fill(-1), // a thing it walked to but could not reach
+                                         //   (same encoding as seekAt): ignored until the step ends
+    aimDir: new Uint8Array(capacity).fill(NO_STEP), // its next step toward it (NO_STEP: none;
+                                         //   the facing in dir does not change)
   };
 }
 
@@ -138,7 +158,8 @@ const FIELDS = ['state', 'owner', 'dir', 'x', 'y', 'z', 'tx', 'ty', 'tz', 'moveT
   'moveDone', 'fallen', 'timer', 'dig', 'digDir', 'digZ', 'digTotal', 'knownAt', 'free',
   'gen', 'moving', 'followPath', 'homing', 'blocked', 'lastStep', 'action', 'actTimer',
   'actTarget', 'scroll', 'list', 'step', 'stepBegun', 'stepTicks', 'stepTiles', 'resumeStep',
-  'loadRes', 'loadAmount', 'halted', 'idle', 'homeward', 'stuckTimer', 'pacing', 'repeat'];
+  'loadRes', 'loadAmount', 'halted', 'idle', 'homeward', 'stuckTimer', 'pacing', 'repeat',
+  'toolKind', 'toolTier', 'toolUses', 'seekKind', 'seekAt', 'seekMiss', 'aimDir'];
 
 
 /** A full independent copy of a worker store (for cloneWorld). */
@@ -174,6 +195,8 @@ function resetMind(ws, i) {
   ws.stepTicks[i] = 0; ws.stepTiles[i] = 0; ws.resumeStep[i] = 0;
   ws.loadRes[i] = 0; ws.loadAmount[i] = 0;
   ws.halted[i] = 0; ws.idle[i] = 0; ws.homeward[i] = 0; ws.stuckTimer[i] = 0; ws.pacing[i] = 0;
+  ws.toolKind[i] = TOOL_NONE; ws.toolTier[i] = 0; ws.toolUses[i] = 0;
+  ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1; ws.seekMiss[i] = -1; ws.aimDir[i] = NO_STEP;
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
 }
 

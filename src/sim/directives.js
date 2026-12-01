@@ -2,52 +2,69 @@
 // by step, blindly. The brain never moves a worker itself: whenever the body (step.js) is about
 // to decide the next move, that is whenever the worker stands on a tile, it calls think(), which
 // looks at the current step and sets the fields the body obeys: the facing (dir), moving,
-// followPath, homing, the digging mode, and a standing action with its timer. When the body
-// could not take the step it wanted (a wall, a cliff, the map's edge), it raises `blocked`
-// instead of turning around, and the next think() deals with it.
+// followPath, homing, the digging mode, a step toward something it noticed (aimDir), and a
+// standing action with its timer. When the body could not take the step it wanted (a wall, a
+// cliff, the map's edge), it raises `blocked` instead of turning around, and the next think()
+// deals with it.
 //
 // Every directive is one row in directive-table.js and two functions here, found by the row's
 // key: begin (once, when the step starts: turn to a direction, set a digging mode) and run
 // (whenever the worker stands on a tile while in the step), which answers with one of:
-//   R_WALK   walk on in the facing direction (following roads if followPath is set)
+//   R_WALK   walk on (the way it faces, or toward something it noticed; see "the area")
 //   R_STAND  stand still (it started a standing action, or waits)
 //   R_END    the step is done: go on to the next
 //   R_GOTO   the step pointer was moved (Repeat): go on from there
-//   R_CANNOT trouble: the step cannot be done (wrong load, empty stock, no room for a pile)
+//   R_CANNOT trouble: the step cannot be done (empty stock, no room, nothing the building needs)
 // A time limit on a step ends it whatever it was doing; it is checked here, not by each run.
+//
+// The area (the owner's rule: "an area around each character counts towards finding the thing
+// that was instructed"). A step that looks for something (Collect, Drop at a store, Take, Build,
+// Smelt iron, Make tool) with nothing in reach looks over the square of SENSE_RADIUS tiles around
+// the worker for the nearest right thing (nearer rings first, each ring from north clockwise)
+// and takes its next step straight toward it, without following roads. The facing does not
+// change: with the work done or the thing gone, it walks on the way it faced. It finds no way
+// round anything.
 //
 // Stuck. Trouble is the body reporting `blocked`, or a step answering R_CANNOT. In the main list,
 // a scroll with a "when stuck" list runs that list, then goes back to the step and tries it
 // again. Otherwise the worker paces, back and forth in a straight line between barriers, for
-// ever (the owner's rule, no fixed distance): blocked, it turns around and carries on with the
-// same step the other way (a Collect keeps looking for its resource, a Drop or Take for the
-// store), turning again at the next barrier; a step that cannot be done makes it walk on the way
-// it faces. Either way it looks at its step afresh on every tile, and takes the work up as soon
-// as it can (starting a standing action, or the step ending, ends the pacing). While pacing it
-// neither follows roads nor digs. Every trouble sets the stuck timer to STUCK_SHOW; finishing a
-// step of the main or "when complete" list clears it.
+// ever (the owner's rule): blocked, it turns around and carries on with the same step the other
+// way, turning again at the next barrier; a step that cannot be done makes it walk on the way it
+// faces. It looks at its step afresh on every tile and takes the work up as soon as it can
+// (starting a standing action, or the step ending, ends the pacing). While pacing it neither
+// follows roads nor digs, and on the leg that leads away from the trouble (pacing 1) it does not
+// look over the area, so it really walks away and comes back (pacing 2) rather than standing at
+// the barrier facing the thing it cannot reach. Every trouble sets the stuck timer to
+// STUCK_SHOW; finishing a step of the main or "when complete" list clears it.
 //
-// Nothing to do. "An empty scroll is the same as Go home": a worker whose list has finished, or
-// that has no scroll (SCROLL_NONE), goes home as Go home does (homeward), then waits at its gate
-// (idle) until it is given something. A Move without a limit that is the last step to run never
-// ends, so that worker walks for ever instead.
+// When the lists end. "When complete" runs once; an empty one is Go home. Then the worker starts
+// the scroll on its player's gate, from the top (the owner's rule: the gate's scroll is every
+// worker's default). A worker with no scroll (SCROLL_NONE) does the same. Only with no gate
+// scroll does it go home and wait there (idle) until it is given one. A Move without a limit
+// that is the last step to run never ends, so that worker walks for ever instead.
 //
-// Whole numbers only, and nothing is created: this runs inside every tick (except when a pile
-// is put on the ground and the object arrays happen to be full, which grows them).
+// Whole numbers only, and nothing is created: this runs inside every tick (except when a pile or
+// a building site is put on the ground and the object arrays happen to be full, which grows them).
 
 import {
   LEVELS, LOAD_MAX, GATHER_TICKS, HANDOVER_TICKS, STORE_REACH, STUCK_SHOW, MAX_STEPS,
   LIST_MAIN, LIST_STUCK, LIST_DONE, LIMIT_TICKS, LIMIT_TILES, DIG_NONE,
   DIR_N, DIR_NE, DIR_E, DIR_SE, DIR_S, DIR_SW, DIR_W, DIR_NW, DIR_OPPOSITE,
-  OBJECT_TYPES, OBJ_PILE, RESOURCES, MATERIALS, AIR,
+  OBJECT_TYPES, OBJ_PILE, OBJ_SITE, OBJ_SMELTER, RESOURCES, MATERIALS, AIR, WATER,
+  RES_WOOD, RES_STONE, RES_IRON_ORE, RES_SULFUR, RES_IRON, SENSE_RADIUS, SENSE_LEVELS,
+  BUILDINGS, SMELT_TICKS, TOOLS, TOOL_TIERS, TOOL_AXE, TOOL_SHOVEL, TOOL_NONE,
 } from './constants.js';
 import { DIRECTIVES, DROP_HERE } from './directive-table.js';
-import { stepBase, holdScroll, releaseScroll } from './scrolls.js';
-import { setCell, setObjectAmount, setObjectType, removeObject, addObject } from './world.js';
+import { stepBase, holdScroll, releaseScroll, findScroll } from './scrolls.js';
+import {
+  setCell, setObjectAmount, setObjectType, removeObject, addObject, setObjectGot, addStore,
+} from './world.js';
+import { isKnown } from './known.js';
 import {
   ACT_NONE, ACT_GATHER, ACT_GATHER_CELL, ACT_TAKE, ACT_DROP, ACT_TAKE_PILE, ACT_DROP_HERE,
-  HOME_STEP, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_NONE, SCROLL_RAW, abandonWorkerDig,
-  dropUnsupported,
+  ACT_UNLOAD, ACT_BUILD, ACT_FOUND, ACT_SMELT, ACT_MAKE_TOOL, SEEK_NONE, SEEK_OBJECT, SEEK_CELL,
+  SEEK_STORE, HOME_STEP, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_NONE, SCROLL_RAW,
+  abandonWorkerDig, dropUnsupported,
 } from './workers.js';
 
 const R_WALK = 0, R_STAND = 1, R_END = 2, R_GOTO = 3, R_CANNOT = 4;
@@ -66,6 +83,27 @@ for (let r = 0; r < RES_COUNT; r++) {
 }
 for (let t = 0; t < OBJECT_TYPES.length; t++) OBJ_USED_UP[t] = OBJECT_TYPES[t].usedUp;
 const MATERIAL_COUNT = MATERIALS.length;
+// Air and water: a cell beside one of these is open (can be seen, and noticed).
+const OPEN = new Uint8Array(256);
+OPEN[AIR] = 1; OPEN[WATER] = 1;
+const SOLID = Uint8Array.from({ length: 256 }, (_, m) => (m < MATERIAL_COUNT && MATERIALS[m].solid ? 1 : 0));
+
+// Buildings: cost per kind and resource, and the finished object type per kind.
+const BUILD_COST = new Uint16Array(BUILDINGS.length * RES_COUNT);
+const BUILD_TYPE = Uint8Array.from(BUILDINGS, (b) => b.type);
+const BUILD_STORE = Uint8Array.from(BUILDINGS, (b) => (b.store ? 1 : 0));
+BUILDINGS.forEach((b, k) => { for (let r = 0; r < RES_COUNT; r++) BUILD_COST[k * RES_COUNT + r] = b.cost[r] || 0; });
+
+// Tools: which tool helps gathering each resource, and each tier's cost, durability and speed.
+const TOOL_FOR_RES = new Uint8Array(RES_COUNT).fill(TOOL_NONE);
+TOOL_FOR_RES[RES_WOOD] = TOOL_AXE;
+TOOL_FOR_RES[RES_STONE] = TOOL_SHOVEL;
+TOOL_FOR_RES[RES_IRON_ORE] = TOOL_SHOVEL;
+TOOL_FOR_RES[RES_SULFUR] = TOOL_SHOVEL;
+const TIER_COST = new Uint16Array(TOOL_TIERS.length * RES_COUNT);
+TOOL_TIERS.forEach((t, k) => { for (let r = 0; r < RES_COUNT; r++) TIER_COST[k * RES_COUNT + r] = t.cost[r] || 0; });
+export const TIER_SPEED = Uint8Array.from(TOOL_TIERS, (t) => t.speed);
+export const TIER_DURABILITY = Uint16Array.from(TOOL_TIERS, (t) => t.durability);
 
 const OPPOSITE = Uint8Array.from(DIR_OPPOSITE);
 // Compass direction by the signs of (dx, dy): index (sy + 1) * 3 + (sx + 1).
@@ -76,6 +114,37 @@ const REACH_DY = Int8Array.of(0, -1, -1, 0, 1, 1, 1, 0, -1);
 // The four sides of a cell, for cells in reach: north, east, south, west.
 const SIDE_DX = Int8Array.of(0, 1, 0, -1);
 const SIDE_DY = Int8Array.of(-1, 0, 1, 0);
+
+/**
+ * Where an offset (dx, dy) at ring d (the larger of |dx| and |dy|) comes in the ring, going
+ * clockwise from north (0 is straight north). Rings have 8 * d places.
+ */
+function ringPlace(dx, dy, d) {
+  if (dy === -d && dx >= 0) return dx;
+  if (dx === d) return 2 * d + dy;
+  if (dy === d) return 4 * d - dx;
+  if (dx === -d) return 6 * d - dy;
+  return 8 * d + dx; // dy === -d, dx < 0
+}
+// The area as a list of offsets, nearer rings first, each ring from north clockwise: scanning
+// it in order finds the nearest thing first, with ties going the documented way.
+const AREA = [];
+for (let d = 1; d <= SENSE_RADIUS; d++) {
+  const ring = [];
+  for (let dy = -d; dy <= d; dy++) {
+    for (let dx = -d; dx <= d; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) === d) ring.push([ringPlace(dx, dy, d), dx, dy]);
+    }
+  }
+  ring.sort((a, b) => a[0] - b[0]);
+  for (const [, dx, dy] of ring) AREA.push([dx, dy]);
+}
+const AREA_DX = Int8Array.from(AREA, (a) => a[0]);
+const AREA_DY = Int8Array.from(AREA, (a) => a[1]);
+const AREA_SIZE = AREA.length;
+
+// What a step looks for in the area (seekObject's `mode`).
+const LOOK_COLLECT = 0, LOOK_SITE = 1, LOOK_SMELTER = 2;
 
 // ---------------------------------------------------------------------------------------------
 // Things a worker can sense
@@ -110,7 +179,7 @@ function nearPlace(world, ws, i, x, y) {
   return dz <= STORE_REACH && dz >= -STORE_REACH;
 }
 
-/** Is worker i at one of its owner's stores (world.stores)? */
+/** Is worker i at one of its owner's stores (world.stores: the gate, finished storage huts)? */
 export function atStore(world, i) {
   const ws = world.workers;
   const p = ws.owner[i];
@@ -129,24 +198,45 @@ export function atHome(world, i) {
   return c !== null && nearPlace(world, ws, i, c.gateX, c.gateY);
 }
 
+/** The slot of the scroll on player p's gate, or -1. */
+function gateSlot(world, p) {
+  const id = world.gateScroll[p];
+  return id < 0 ? -1 : findScroll(world, p, id);
+}
+
+/** Does the object in `slot` (on tile t) match what a step looks for (see LOOK_*)? */
+function objectMatches(world, slot, mode, arg, owner, carried) {
+  const objects = world.objects;
+  const type = objects.type[slot];
+  if (mode === LOOK_COLLECT) {
+    if (objects.amount[slot] === 0) return false;
+    return type === OBJ_PILE ? objects.variant[slot] === arg : OBJ_RES[type] === arg;
+  }
+  if (objects.variant[slot] !== owner) return false;
+  if (mode === LOOK_SMELTER) return type === OBJ_SMELTER;
+  // LOOK_SITE: an unfinished site of kind `arg` that still needs what the worker carries.
+  return type === OBJ_SITE && objects.kind[slot] === arg &&
+    objects.got[slot * RES_COUNT + carried] < BUILD_COST[arg * RES_COUNT + carried];
+}
+
 /**
- * Slot of an object in reach of worker i that gives resource `res`, or -1: on its own tile or
- * one of the 8 around it, with something left, standing on ground at most one level above or
- * below the worker's feet. With `pile` set, only piles of that resource count; otherwise only
- * natural sources. The first found in a fixed order (own tile, then north clockwise).
+ * An object in reach of worker i (its own tile or one of the 8 around it, standing on ground at
+ * most one level above or below its feet) that matches (see objectMatches), or -1. For Collect,
+ * `pile` chooses piles of the resource (true) or natural sources (false).
  */
-function objectInReach(world, ws, i, res, pile) {
+function objectInReach(world, ws, i, mode, arg, pile) {
   const x = ws.x[i], y = ws.y[i], z = ws.z[i];
   const width = world.width, height = world.height;
   const objects = world.objects;
+  const owner = ws.owner[i], carried = ws.loadRes[i];
   for (let n = 0; n < 9; n++) {
     const tx = x + REACH_DX[n], ty = y + REACH_DY[n];
     if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
     const t = ty * width + tx;
     const slot = world.objectAtTile[t];
-    if (slot < 0 || objects.amount[slot] === 0) continue;
-    const type = objects.type[slot];
-    if (pile ? type !== OBJ_PILE || objects.variant[slot] !== res : OBJ_RES[type] !== res) continue;
+    if (slot < 0) continue;
+    if (mode === LOOK_COLLECT && (objects.type[slot] === OBJ_PILE) !== pile) continue;
+    if (!objectMatches(world, slot, mode, arg, owner, carried)) continue;
     const dz = world.top[t] + 1 - z;
     if (dz <= 1 && dz >= -1) return slot;
   }
@@ -156,7 +246,8 @@ function objectInReach(world, ws, i, res, pile) {
 /**
  * Index of a cell in reach of worker i that gives resource `res` (or, with `material` > 0, is
  * of that material), or -1: beside its feet or its head on the four sides, or directly above its
- * head. Never the cell it stands on.
+ * head, or the floor beside it (one level below its feet on the four sides, with air or water
+ * above it: the ground of the next tile). Never the cell it stands on.
  */
 function cellInReach(world, ws, i, res, material) {
   const x = ws.x[i], y = ws.y[i], z = ws.z[i];
@@ -171,6 +262,10 @@ function cellInReach(world, ws, i, res, material) {
       const m = cells[b + z + k];
       if (material > 0 ? m === material : CELL_RES[m] === res) return b + z + k;
     }
+    if (z >= 2 && OPEN[cells[b + z]] === 1) {
+      const m = cells[b + z - 1];
+      if (material > 0 ? m === material : CELL_RES[m] === res) return b + z - 1;
+    }
   }
   if (z + 2 < LEVELS) {
     const index = (y * width + x) * LEVELS + z + 2;
@@ -180,14 +275,138 @@ function cellInReach(world, ws, i, res, material) {
   return -1;
 }
 
+/** Is cell (x, y, z) open: is one of its four sides or the cell above it air or water? */
+function openCell(world, x, y, z) {
+  const width = world.width, height = world.height, cells = world.cells;
+  if (z + 1 < LEVELS && OPEN[cells[(y * width + x) * LEVELS + z + 1]] === 1) return true;
+  for (let n = 0; n < 4; n++) {
+    const tx = x + SIDE_DX[n], ty = y + SIDE_DY[n];
+    if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
+    if (OPEN[cells[(ty * width + tx) * LEVELS + z]] === 1) return true;
+  }
+  return false;
+}
+
 /**
- * The tile (as y * width + x) where worker i can put down `amount` units of `res` as a pile, or
- * -1: its own tile if that holds nothing or a pile of the same resource with room; if it holds
- * anything else, the first of the 8 tiles around it (north clockwise) that holds nothing. Either
- * way the tile's ground must be at most one level above or below the worker's feet (so nothing
- * dropped in a tunnel turns up on the surface above it).
+ * The tile (y * width + x) to stand on to reach the cell (x, y, cz) from: of its four side tiles,
+ * the one nearest to (wx, wy) (by the larger of the two distances; ties north, east, south,
+ * west), preferring those open at the cell's level (the cell is in the wall beside their feet);
+ * a cell open only at its top is reached from beside, as the floor of the next tile.
  */
-function pilePlace(world, ws, i, res, amount) {
+function cellApproach(world, x, y, cz, wx, wy) {
+  const width = world.width, height = world.height, cells = world.cells;
+  const aboveOpen = cz + 1 < LEVELS && OPEN[cells[(y * width + x) * LEVELS + cz + 1]] === 1;
+  let best = -1, bestKey = 0;
+  for (let n = 0; n < 4; n++) {
+    const tx = x + SIDE_DX[n], ty = y + SIDE_DY[n];
+    if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
+    // A place to stand on that side from which the cell is in reach: feet level with it, the
+    // head level with it, or standing one level above it (it is then the floor beside).
+    const b = (ty * width + tx) * LEVELS;
+    if (!standsAt(cells, b, cz) && !standsAt(cells, b, cz - 1) && !(aboveOpen && standsAt(cells, b, cz + 1))) continue;
+    const ax = tx > wx ? tx - wx : wx - tx, ay = ty > wy ? ty - wy : wy - ty;
+    const open = OPEN[cells[(ty * width + tx) * LEVELS + cz]] === 1 ? 0 : 1;
+    const key = open * 4096 + (ax > ay ? ax : ay) * 4 + n;
+    if (best < 0 || key < bestKey) { best = ty * width + tx; bestKey = key; }
+  }
+  return best;
+}
+
+/** Can a worker stand with its feet at level f in the column at b (solid below, two free)? */
+function standsAt(cells, b, f) {
+  return f >= 1 && f + 1 < LEVELS && SOLID[cells[b + f - 1]] === 1 && SOLID[cells[b + f]] === 0 &&
+    SOLID[cells[b + f + 1]] === 0;
+}
+
+/** Remembers what worker i noticed and sets its next step toward (tx, ty). */
+function aimAt(ws, i, kind, at, tx, ty) {
+  ws.seekKind[i] = kind;
+  ws.seekAt[i] = at;
+  ws.aimDir[i] = compassDir(ws.x[i], ws.y[i], tx, ty, NO_STEP);
+}
+
+/**
+ * Looks over the area around worker i for the nearest object that matches (see objectMatches)
+ * and, for Collect with `cells` set, the nearest known open cell giving the resource; ground or
+ * cell at most SENSE_LEVELS levels above or below its feet. Aims at the first found. Returns
+ * true if it found one.
+ */
+function seekObject(world, ws, i, mode, arg, cells) {
+  const x = ws.x[i], y = ws.y[i], z = ws.z[i];
+  const width = world.width, height = world.height;
+  const owner = ws.owner[i], carried = ws.loadRes[i];
+  const z0 = z - SENSE_LEVELS < 1 ? 1 : z - SENSE_LEVELS;
+  const z1 = z + SENSE_LEVELS >= LEVELS ? LEVELS - 1 : z + SENSE_LEVELS;
+  const all = world.cells;
+  for (let n = 0; n < AREA_SIZE; n++) {
+    const tx = x + AREA_DX[n], ty = y + AREA_DY[n];
+    if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
+    const t = ty * width + tx;
+    const slot = world.objectAtTile[t];
+    if (slot >= 0 && objectMatches(world, slot, mode, arg, owner, carried)) {
+      const dz = world.top[t] + 1 - z;
+      if (dz <= SENSE_LEVELS && dz >= -SENSE_LEVELS) { aimAt(ws, i, SEEK_OBJECT, t, tx, ty); return true; }
+    }
+    if (!cells) continue;
+    const b = t * LEVELS;
+    for (let cz = z0; cz <= z1; cz++) {
+      if (CELL_RES[all[b + cz]] !== arg) continue;
+      if (!openCell(world, tx, ty, cz) || !isKnown(world, owner, tx, ty, cz)) continue;
+      // Walk to the tile beside it from which it is in reach (not onto the cell's own tile).
+      const side = cellApproach(world, tx, ty, cz, x, y);
+      if (side < 0 || b + cz === ws.seekMiss[i]) continue;
+      // Standing there already, yet not in reach (it is at another level): missed.
+      if (side === y * width + x) { ws.seekMiss[i] = b + cz; continue; }
+      ws.seekKind[i] = SEEK_CELL;
+      ws.seekAt[i] = b + cz;
+      ws.aimDir[i] = compassDir(x, y, side % width, (side / width) | 0, NO_STEP);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Looks for the nearest of its player's stores within the area (by the larger of the two
+ * distances; ties: the earlier in the ring from north clockwise, then the earlier in the list)
+ * whose ground is at most SENSE_LEVELS levels above or below its feet. Aims at it. Returns true
+ * if it found one.
+ */
+function seekStore(world, ws, i) {
+  const x = ws.x[i], y = ws.y[i], z = ws.z[i], p = ws.owner[i];
+  const stores = world.stores;
+  let best = -1, bestKey = 0;
+  for (let k = 0; k < stores.length; k++) {
+    const s = stores[k];
+    if (s.owner !== p) continue;
+    const dx = s.x - x, dy = s.y - y;
+    const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    const d = ax > ay ? ax : ay;
+    if (d === 0 || d > SENSE_RADIUS) continue;
+    const dz = world.top[s.y * world.width + s.x] + 1 - z;
+    if (dz > SENSE_LEVELS || dz < -SENSE_LEVELS) continue;
+    const at = s.y * world.width + s.x;
+    if (at === ws.seekMiss[i]) continue;
+    // Near enough, yet not at it (at another level, in a tunnel under it): missed.
+    if (d <= STORE_REACH) { ws.seekMiss[i] = at; continue; }
+    const key = d * 64 + ringPlace(dx, dy, d);
+    if (best < 0 || key < bestKey) { best = k; bestKey = key; }
+  }
+  if (best < 0) return false;
+  const s = stores[best];
+  aimAt(ws, i, SEEK_STORE, s.y * world.width + s.x, s.x, s.y);
+  return true;
+}
+
+/**
+ * The tile (as y * width + x) where worker i can put something down (a pile of `res`, or a new
+ * building site when `res` is NO_RES), or -1: its own tile if that holds nothing (or, for a pile,
+ * a pile of the same resource with room); if it holds anything else, the first of the 8 tiles
+ * around it (north clockwise) that holds nothing. Either way the tile's ground must be at most one
+ * level above or below the worker's feet (so nothing put down in a tunnel turns up on the
+ * surface above it).
+ */
+function freeTile(world, ws, i, res, amount) {
   const x = ws.x[i], y = ws.y[i], z = ws.z[i];
   const width = world.width, height = world.height;
   const objects = world.objects;
@@ -199,8 +418,45 @@ function pilePlace(world, ws, i, res, amount) {
     if (dz > 1 || dz < -1) continue;
     const slot = world.objectAtTile[t];
     if (slot < 0) return t;
-    if (n === 0 && objects.type[slot] === OBJ_PILE && objects.variant[slot] === res &&
+    if (n === 0 && res !== NO_RES && objects.type[slot] === OBJ_PILE && objects.variant[slot] === res &&
       objects.amount[slot] + amount <= PILE_MAX) return t;
+  }
+  return -1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------------------------
+
+/** How many times faster worker i works with tool kind `kind` (1 without one). */
+function toolSpeed(ws, i, kind) {
+  if (kind === TOOL_NONE || ws.toolKind[i] !== kind || ws.toolUses[i] === 0) return 1;
+  return TIER_SPEED[ws.toolTier[i]];
+}
+
+/** The tool of kind `kind` worker i holds (if it does) is used n times; at zero it is gone. */
+function wearTool(ws, i, kind, n) {
+  if (kind === TOOL_NONE || ws.toolKind[i] !== kind || n <= 0) return;
+  const left = ws.toolUses[i] > n ? ws.toolUses[i] - n : 0;
+  ws.toolUses[i] = left;
+  if (left === 0) { ws.toolKind[i] = TOOL_NONE; ws.toolTier[i] = 0; }
+}
+
+/** Ticks to gather `units` units with `speed`, of which the first `helped` have the tool's help. */
+function gatherTicks(units, helped, speed) {
+  const fast = ((GATHER_TICKS + speed - 1) / speed) | 0;
+  return helped * fast + (units - helped) * GATHER_TICKS;
+}
+
+/** The best tier of tool kind `kind` player p's stock can pay for, or -1. */
+function bestTier(world, p, kind) {
+  const tiers = TOOLS[kind].tiers;
+  const stock = world.stock, base = p * RES_COUNT;
+  for (let k = tiers.length - 1; k >= 0; k--) {
+    const t = tiers[k];
+    let ok = true;
+    for (let r = 0; r < RES_COUNT; r++) if (stock[base + r] < TIER_COST[t * RES_COUNT + r]) { ok = false; break; }
+    if (ok) return t;
   }
   return -1;
 }
@@ -215,6 +471,7 @@ function leaveStep(ws, i) {
   ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
   ws.pacing[i] = 0; ws.blocked[i] = 0;
   ws.dig[i] = DIG_NONE;
+  ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1; ws.aimDir[i] = NO_STEP; ws.seekMiss[i] = -1;
   if (ws.homing[i] === HOME_STEP) ws.homing[i] = 0;
 }
 
@@ -280,6 +537,21 @@ function turnAround(ws, i) {
   ws.lastStep[i] = NO_STEP; // the road it came along is now ahead of it
 }
 
+/** May worker i look over the area now? Not on the pacing leg that leads away from trouble. */
+function mayLook(ws, i) {
+  return ws.pacing[i] !== 1;
+}
+
+/**
+ * A wrong load before Collect or Take: put it down as a pile (as "Drop here" does), then go on
+ * with the step. No room for the pile: the step cannot be done.
+ */
+function unload(world, ws, i) {
+  if (freeTile(world, ws, i, ws.loadRes[i], ws.loadAmount[i]) < 0) return R_CANNOT;
+  startAction(ws, i, ACT_UNLOAD, HANDOVER_TICKS, -1);
+  return R_STAND;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The directives: begin and run, one pair per row of the table
 // ---------------------------------------------------------------------------------------------
@@ -331,18 +603,26 @@ function runWait() {
 function runCollect(world, ws, i, steps, base) {
   const res = steps[base + 1];
   const amount = ws.loadAmount[i];
-  if (amount > 0 && ws.loadRes[i] !== res) return R_CANNOT;
+  if (amount > 0 && ws.loadRes[i] !== res) return unload(world, ws, i);
   if (amount >= LOAD_MAX) return R_END;
   // Piles first (quick to take from), then natural objects, then cells.
-  let t = objectInReach(world, ws, i, res, true);
+  let t = objectInReach(world, ws, i, LOOK_COLLECT, res, true);
   if (t >= 0) { startAction(ws, i, ACT_TAKE_PILE, HANDOVER_TICKS, t); return R_STAND; }
-  t = objectInReach(world, ws, i, res, false);
-  if (t >= 0) { startAction(ws, i, ACT_GATHER, GATHER_TICKS, t); return R_STAND; }
-  t = cellInReach(world, ws, i, res, 0);
+  const tool = TOOL_FOR_RES[res];
+  const speed = toolSpeed(ws, i, tool);
+  t = objectInReach(world, ws, i, LOOK_COLLECT, res, false);
   if (t >= 0) {
-    startAction(ws, i, ACT_GATHER_CELL, GATHER_TICKS * (LOAD_MAX - amount), t);
+    startAction(ws, i, ACT_GATHER, gatherTicks(1, speed > 1 ? 1 : 0, speed), t);
     return R_STAND;
   }
+  t = cellInReach(world, ws, i, res, 0);
+  if (t >= 0) {
+    const units = LOAD_MAX - amount;
+    const helped = speed > 1 ? (ws.toolUses[i] < units ? ws.toolUses[i] : units) : 0;
+    startAction(ws, i, ACT_GATHER_CELL, gatherTicks(units, helped, speed), t);
+    return R_STAND;
+  }
+  if (mayLook(ws, i)) seekObject(world, ws, i, LOOK_COLLECT, res, RESOURCES[res].cells.length > 0);
   return R_WALK;
 }
 
@@ -362,9 +642,12 @@ function runDig(world, ws, i, steps, base) {
 function runTake(world, ws, i, steps, base) {
   const res = steps[base + 1];
   const amount = ws.loadAmount[i];
-  if (amount > 0 && ws.loadRes[i] !== res) return R_CANNOT;
+  if (amount > 0 && ws.loadRes[i] !== res) return unload(world, ws, i);
   if (amount >= LOAD_MAX) return R_END;
-  if (!atStore(world, i)) return R_WALK;
+  if (!atStore(world, i)) {
+    if (mayLook(ws, i)) seekStore(world, ws, i);
+    return R_WALK;
+  }
   if (world.stock[ws.owner[i] * RES_COUNT + res] <= 0) return R_CANNOT;
   startAction(ws, i, ACT_TAKE, HANDOVER_TICKS, -1);
   return R_STAND;
@@ -374,11 +657,14 @@ function runDrop(world, ws, i, steps, base) {
   const amount = ws.loadAmount[i];
   if (amount === 0) return R_END;
   if (steps[base + 1] === DROP_HERE) {
-    if (pilePlace(world, ws, i, ws.loadRes[i], amount) < 0) return R_CANNOT;
+    if (freeTile(world, ws, i, ws.loadRes[i], amount) < 0) return R_CANNOT;
     startAction(ws, i, ACT_DROP_HERE, HANDOVER_TICKS, -1);
     return R_STAND;
   }
-  if (!atStore(world, i)) return R_WALK;
+  if (!atStore(world, i)) {
+    if (mayLook(ws, i)) seekStore(world, ws, i);
+    return R_WALK;
+  }
   startAction(ws, i, ACT_DROP, HANDOVER_TICKS, -1);
   return R_STAND;
 }
@@ -398,6 +684,53 @@ function runRepeat(world, ws, i, steps, base) {
   return R_END;
 }
 
+/**
+ * Build: hand what it carries to a site of that kind of its player in reach that still needs it;
+ * else walk toward such a site in the area; else found a new site where it stands.
+ */
+function runBuild(world, ws, i, steps, base) {
+  const kind = steps[base + 1];
+  const res = ws.loadRes[i];
+  if (ws.loadAmount[i] === 0 || BUILD_COST[kind * RES_COUNT + res] === 0) return R_CANNOT;
+  const site = objectInReach(world, ws, i, LOOK_SITE, kind, false);
+  if (site >= 0) { startAction(ws, i, ACT_BUILD, HANDOVER_TICKS, site); return R_STAND; }
+  if (mayLook(ws, i) && seekObject(world, ws, i, LOOK_SITE, kind, false)) return R_WALK;
+  const t = freeTile(world, ws, i, NO_RES, 0);
+  if (t < 0) return R_CANNOT;
+  startAction(ws, i, ACT_FOUND, HANDOVER_TICKS, t);
+  return R_STAND;
+}
+
+/** Smelt iron: at a smelter of its player, smelt while the stock has iron ore and wood. */
+function runSmelt(world, ws, i) {
+  const smelter = objectInReach(world, ws, i, LOOK_SMELTER, 0, false);
+  if (smelter < 0) {
+    if (mayLook(ws, i)) seekObject(world, ws, i, LOOK_SMELTER, 0, false);
+    return R_WALK;
+  }
+  const base = ws.owner[i] * RES_COUNT;
+  if (world.stock[base + RES_IRON_ORE] < 1 || world.stock[base + RES_WOOD] < 1) return R_END;
+  startAction(ws, i, ACT_SMELT, SMELT_TICKS, smelter);
+  return R_STAND;
+}
+
+/** Make tool: at one of its stores, the best tier of that kind the stock can pay for. */
+function runMakeTool(world, ws, i, steps, base) {
+  const kind = steps[base + 1];
+  if (!atStore(world, i)) {
+    if (mayLook(ws, i)) seekStore(world, ws, i);
+    return R_WALK;
+  }
+  const best = bestTier(world, ws.owner[i], kind);
+  // A tool of this kind still good (more than half its uses left, and no worse than what the
+  // stock could pay for): nothing to do.
+  if (ws.toolKind[i] === kind && ws.toolUses[i] * 2 > TIER_DURABILITY[ws.toolTier[i]] &&
+    ws.toolTier[i] >= best) return R_END;
+  if (best < 0) return R_CANNOT;
+  startAction(ws, i, ACT_MAKE_TOOL, HANDOVER_TICKS * 2, -1);
+  return R_STAND;
+}
+
 const FUNCTIONS = {
   move: [beginMove, runMove],
   home: [beginHome, runHome],
@@ -407,86 +740,161 @@ const FUNCTIONS = {
   take: [noBegin, runTake],
   drop: [noBegin, runDrop],
   repeat: [noBegin, runRepeat],
+  build: [noBegin, runBuild],
+  smelt: [noBegin, runSmelt],
+  tool: [noBegin, runMakeTool],
 };
 const BEGIN = DIRECTIVES.map((row) => FUNCTIONS[row.key][0]);
 const RUN = DIRECTIVES.map((row) => FUNCTIONS[row.key][1]);
 
+// ---------------------------------------------------------------------------------------------
+// Standing actions
+// ---------------------------------------------------------------------------------------------
+
+/** Puts worker i's load down as a pile at the place freeTile gives. Returns false if no room. */
+function putDownLoad(world, ws, i) {
+  const amount = ws.loadAmount[i];
+  if (amount === 0) return true;
+  const t = freeTile(world, ws, i, ws.loadRes[i], amount);
+  if (t < 0) return false;
+  const slot = world.objectAtTile[t];
+  if (slot >= 0) setObjectAmount(world, slot, world.objects.amount[slot] + amount);
+  else addObject(world, OBJ_PILE, t % world.width, (t / world.width) | 0, amount, ws.loadRes[i]);
+  ws.loadAmount[i] = 0;
+  ws.loadRes[i] = 0;
+  return true;
+}
+
+/**
+ * Hands what worker i carries to the site in `slot`: as much as the site still needs of it (the
+ * rest stays in its arms). A site with everything delivered becomes the building.
+ */
+function deliver(world, ws, i, slot) {
+  const objects = world.objects;
+  const kind = objects.kind[slot], res = ws.loadRes[i];
+  const k = slot * RES_COUNT + res;
+  const need = BUILD_COST[kind * RES_COUNT + res] - objects.got[k];
+  const n = need < ws.loadAmount[i] ? need : ws.loadAmount[i];
+  if (n <= 0) return;
+  setObjectGot(world, slot, res, objects.got[k] + n);
+  ws.loadAmount[i] -= n;
+  if (ws.loadAmount[i] === 0) ws.loadRes[i] = 0;
+  for (let r = 0; r < RES_COUNT; r++) {
+    if (objects.got[slot * RES_COUNT + r] < BUILD_COST[kind * RES_COUNT + r]) return;
+  }
+  // Complete: the site becomes the building; a storage hut becomes one of the owner's stores.
+  for (let r = 0; r < RES_COUNT; r++) setObjectGot(world, slot, r, 0);
+  setObjectType(world, slot, BUILD_TYPE[kind]);
+  if (BUILD_STORE[kind] === 1) addStore(world, objects.variant[slot], objects.x[slot], objects.y[slot]);
+}
+
 /**
  * A standing action has run its time: does what it was for. Returns true if that ends the step
- * (a handover at a store, a load put down); gathering does not (the step looks again: full,
- * more in reach, or walk on). Whatever it worked on may have changed meanwhile (a tree used up
- * by another worker, a blast), so everything is checked again.
+ * (a handover at a store, a load put down, a delivery to a site, a tool made); gathering,
+ * smelting and unloading do not (the step looks again). Whatever it worked on may have changed
+ * meanwhile (a tree used up by another worker, a blast), so everything is checked again.
  */
 function finishAction(world, ws, i, sc) {
   const action = ws.action[i], target = ws.actTarget[i];
   ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
   if (sc === null) return false;
-  const res = sc.steps[stepBase(ws.list[i], ws.step[i]) + 1];
+  if (action === ACT_UNLOAD) { putDownLoad(world, ws, i); return false; }
+  const arg = sc.steps[stepBase(ws.list[i], ws.step[i]) + 1];
+  const res = arg;
   const amount = ws.loadAmount[i];
   const room = amount === 0 || ws.loadRes[i] === res ? LOAD_MAX - amount : 0;
   const objects = world.objects;
-  if (action === ACT_GATHER) {
-    if (room <= 0 || target >= objects.count || OBJ_RES[objects.type[target]] !== res ||
-      objects.amount[target] === 0) return false;
-    ws.loadRes[i] = res;
-    ws.loadAmount[i] = amount + 1;
-    const left = objects.amount[target] - 1;
-    if (left > 0) setObjectAmount(world, target, left);
-    else if (OBJ_USED_UP[objects.type[target]] !== 0) {
-      setObjectAmount(world, target, 0);
-      setObjectType(world, target, OBJ_USED_UP[objects.type[target]]);
-    } else removeObject(world, target);
-    return false;
+  const p = ws.owner[i], base = p * RES_COUNT;
+  switch (action) {
+    case ACT_GATHER: {
+      if (room <= 0 || target >= objects.count || OBJ_RES[objects.type[target]] !== res ||
+        objects.amount[target] === 0) return false;
+      wearTool(ws, i, TOOL_FOR_RES[res], 1);
+      ws.loadRes[i] = res;
+      ws.loadAmount[i] = amount + 1;
+      const left = objects.amount[target] - 1;
+      if (left > 0) setObjectAmount(world, target, left);
+      else if (OBJ_USED_UP[objects.type[target]] !== 0) {
+        setObjectAmount(world, target, 0);
+        setObjectType(world, target, OBJ_USED_UP[objects.type[target]]);
+      } else removeObject(world, target);
+      return false;
+    }
+    case ACT_TAKE_PILE: {
+      if (room <= 0 || target >= objects.count || objects.type[target] !== OBJ_PILE ||
+        objects.variant[target] !== res || objects.amount[target] === 0) return false;
+      const n = room < objects.amount[target] ? room : objects.amount[target];
+      ws.loadRes[i] = res;
+      ws.loadAmount[i] = amount + n;
+      if (objects.amount[target] > n) setObjectAmount(world, target, objects.amount[target] - n);
+      else removeObject(world, target);
+      return false;
+    }
+    case ACT_GATHER_CELL: {
+      if (room <= 0 || CELL_RES[world.cells[target]] !== res) return false;
+      const column = (target / LEVELS) | 0;
+      const z = target - column * LEVELS;
+      const y = (column / world.width) | 0;
+      const x = column - y * world.width;
+      setCell(world, x, y, z, AIR);
+      dropUnsupported(world, x, y, i);
+      wearTool(ws, i, TOOL_FOR_RES[res], room);
+      ws.loadRes[i] = res;
+      ws.loadAmount[i] = LOAD_MAX;
+      return false;
+    }
+    case ACT_TAKE: {
+      const n = room < world.stock[base + res] ? room : world.stock[base + res];
+      if (n <= 0) return false;
+      world.stock[base + res] -= n;
+      ws.loadRes[i] = res;
+      ws.loadAmount[i] = amount + n;
+      return true;
+    }
+    case ACT_DROP:
+      if (amount > 0) world.stock[base + ws.loadRes[i]] += amount;
+      ws.loadAmount[i] = 0;
+      ws.loadRes[i] = 0;
+      return true;
+    case ACT_DROP_HERE:
+      return putDownLoad(world, ws, i);
+    case ACT_BUILD: {
+      // The site may have been finished or destroyed meanwhile, or need no more of this.
+      if (target >= objects.count || !objectMatches(world, target, LOOK_SITE, arg, p, ws.loadRes[i]) ||
+        amount === 0) return false;
+      deliver(world, ws, i, target);
+      return true;
+    }
+    case ACT_FOUND: {
+      if (amount === 0 || BUILD_COST[arg * RES_COUNT + ws.loadRes[i]] === 0) return false;
+      if (world.objectAtTile[target] >= 0) return false; // somebody put something there first
+      const dz = world.top[target] + 1 - ws.z[i];
+      if (dz > 1 || dz < -1) return false;
+      const slot = addObject(world, OBJ_SITE, target % world.width, (target / world.width) | 0, 0, p, arg);
+      if (slot < 0) return false;
+      deliver(world, ws, i, slot);
+      return true;
+    }
+    case ACT_SMELT:
+      if (target < objects.count && objects.type[target] === OBJ_SMELTER &&
+        world.stock[base + RES_IRON_ORE] >= 1 && world.stock[base + RES_WOOD] >= 1) {
+        world.stock[base + RES_IRON_ORE]--;
+        world.stock[base + RES_WOOD]--;
+        world.stock[base + RES_IRON]++;
+      }
+      return false;
+    case ACT_MAKE_TOOL: {
+      const tier = bestTier(world, p, arg);
+      if (tier < 0) return false;
+      for (let r = 0; r < RES_COUNT; r++) world.stock[base + r] -= TIER_COST[tier * RES_COUNT + r];
+      ws.toolKind[i] = arg;
+      ws.toolTier[i] = tier;
+      ws.toolUses[i] = TIER_DURABILITY[tier];
+      return true;
+    }
+    default:
+      return false;
   }
-  if (action === ACT_TAKE_PILE) {
-    if (room <= 0 || target >= objects.count || objects.type[target] !== OBJ_PILE ||
-      objects.variant[target] !== res || objects.amount[target] === 0) return false;
-    const n = room < objects.amount[target] ? room : objects.amount[target];
-    ws.loadRes[i] = res;
-    ws.loadAmount[i] = amount + n;
-    if (objects.amount[target] > n) setObjectAmount(world, target, objects.amount[target] - n);
-    else removeObject(world, target);
-    return false;
-  }
-  if (action === ACT_GATHER_CELL) {
-    if (room <= 0 || CELL_RES[world.cells[target]] !== res) return false;
-    const column = (target / LEVELS) | 0;
-    const z = target - column * LEVELS;
-    const y = (column / world.width) | 0;
-    const x = column - y * world.width;
-    setCell(world, x, y, z, AIR);
-    dropUnsupported(world, x, y, i);
-    ws.loadRes[i] = res;
-    ws.loadAmount[i] = LOAD_MAX;
-    return false;
-  }
-  if (action === ACT_TAKE) {
-    const s = ws.owner[i] * RES_COUNT + res;
-    const n = room < world.stock[s] ? room : world.stock[s];
-    if (n <= 0) return false;
-    world.stock[s] -= n;
-    ws.loadRes[i] = res;
-    ws.loadAmount[i] = amount + n;
-    return true;
-  }
-  if (action === ACT_DROP) {
-    if (amount > 0) world.stock[ws.owner[i] * RES_COUNT + ws.loadRes[i]] += amount;
-    ws.loadAmount[i] = 0;
-    ws.loadRes[i] = 0;
-    return true;
-  }
-  if (action === ACT_DROP_HERE) {
-    if (amount === 0) return true;
-    const t = pilePlace(world, ws, i, ws.loadRes[i], amount);
-    if (t < 0) return false; // no room any more: the step looks again (and cannot be done)
-    const slot = world.objectAtTile[t];
-    if (slot >= 0) setObjectAmount(world, slot, world.objects.amount[slot] + amount);
-    else addObject(world, OBJ_PILE, t % world.width, (t / world.width) | 0, amount, ws.loadRes[i]);
-    ws.loadAmount[i] = 0;
-    ws.loadRes[i] = 0;
-    return true;
-  }
-  return false;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -494,45 +902,70 @@ function finishAction(world, ws, i, sc) {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * The answer of Go home for a worker on the quick order "home" (halted on arrival) or with
- * nothing to do (idle on arrival).
+ * Trouble in the current step (blocked, or the step cannot be done). Returns true if the worker
+ * went into its "when stuck" list, so the caller goes on with that list's first step. Otherwise
+ * it paces: blocked, it turns around; a step that cannot be done, it walks on as it faces.
  */
-function homeResult(world, ws, i, r) {
-  if (r === R_WALK) {
-    if (ws.homing[i] !== HOME_ORDER) ws.homing[i] = HOME_STEP; // roads, no digging
-    ws.moving[i] = 1;
-    return;
-  }
-  if (r === R_END) {
-    ws.pacing[i] = 0;
-    if (ws.homing[i] === HOME_ORDER) ws.halted[i] = 1;
-    else { ws.homeward[i] = 0; ws.idle[i] = 1; }
-    ws.homing[i] = 0;
-    return;
-  }
-  // No castle to go to: wander between barriers, like any worker in trouble.
+function trouble(ws, i, sc, blocked) {
   ws.stuckTimer[i] = STUCK_SHOW;
-  if (ws.pacing[i] === 0) ws.pacing[i] = 2;
-  ws.moving[i] = 1;
+  if (ws.pacing[i] === 0 && sc !== null && ws.list[i] === LIST_MAIN && sc.len[LIST_STUCK] > 0) {
+    ws.resumeStep[i] = ws.step[i];
+    enterList(ws, i, LIST_STUCK);
+    return true;
+  }
+  if (blocked) {
+    turnAround(ws, i);
+    ws.pacing[i] = ws.pacing[i] === 1 ? 2 : 1;
+  } else {
+    ws.pacing[i] = 1;
+  }
+  return false;
 }
 
 /**
  * Runs steps until one says walk or stand, at most MAX_STEPS step-ends in all (`ends` already
- * used); after that the worker stands until the next tick. sc null: going home.
+ * used); after that the worker stands until the next tick. sc null: going home (the quick order,
+ * or with nothing to do).
  */
 function evaluate(world, ws, i, sc, ends) {
-  if (sc === null) { homeResult(world, ws, i, goHome(world, ws, i)); return; }
   for (;;) {
     if (ends >= MAX_STEPS) return;
+    if (sc === null) {
+      const r = goHome(world, ws, i);
+      if (r === R_WALK) {
+        if (ws.homing[i] !== HOME_ORDER) ws.homing[i] = HOME_STEP; // roads, no digging
+        ws.moving[i] = 1;
+        return;
+      }
+      if (r === R_CANNOT) { // no castle to go to: wander between barriers
+        trouble(ws, i, null, false);
+        ws.moving[i] = 1;
+        return;
+      }
+      // Home.
+      ws.pacing[i] = 0;
+      if (ws.homing[i] === HOME_ORDER) { ws.homing[i] = 0; ws.halted[i] = 1; return; }
+      ws.homing[i] = 0;
+      ws.homeward[i] = 0;
+      const g = gateSlot(world, ws.owner[i]);
+      if (g < 0) { ws.idle[i] = 1; return; }
+      assignScroll(world, i, g);
+      sc = world.scrolls[g];
+      ends++;
+      continue;
+    }
     const list = ws.list[i], k = ws.step[i];
     if (k >= sc.len[list]) {
-      // The end of a list: main goes on to "when complete" (once), "when stuck" back to the
-      // step it came from; after that there is nothing left to do but go home.
-      if (list === LIST_MAIN && sc.len[LIST_DONE] > 0) { enterList(ws, i, LIST_DONE); ends++; continue; }
+      // The end of a list: main goes on to "when complete" (once; an empty one is Go home),
+      // "when stuck" back to the step it came from; after "when complete", the gate's scroll.
       if (list === LIST_STUCK) { enterStep(ws, i, LIST_MAIN, ws.resumeStep[i]); ends++; continue; }
+      if (list === LIST_MAIN && sc.len[LIST_DONE] > 0) { enterList(ws, i, LIST_DONE); ends++; continue; }
+      const g = list === LIST_DONE ? gateSlot(world, ws.owner[i]) : -1;
+      if (g >= 0) { assignScroll(world, i, g); sc = world.scrolls[g]; ends++; continue; }
       ws.homeward[i] = 1;
-      homeResult(world, ws, i, goHome(world, ws, i));
-      return;
+      sc = null;
+      ends++;
+      continue;
     }
     const steps = sc.steps, base = stepBase(list, k), d = steps[base];
     if (ws.stepBegun[i] === 0) { ws.stepBegun[i] = 1; BEGIN[d](world, ws, i, steps, base); }
@@ -544,16 +977,9 @@ function evaluate(world, ws, i, sc, ends) {
     if (r === R_STAND) { ws.pacing[i] = 0; return; }   // work taken up: no longer pacing
     if (r === R_END) { finishStep(ws, i); ends++; continue; }
     if (r === R_GOTO) { ends++; continue; }
-    // R_CANNOT: trouble. "When stuck" if it applies; otherwise walk on the way it faces,
-    // looking at the step again on every tile.
-    ws.stuckTimer[i] = STUCK_SHOW;
-    if (ws.pacing[i] === 0 && list === LIST_MAIN && sc.len[LIST_STUCK] > 0) {
-      ws.resumeStep[i] = k;
-      enterList(ws, i, LIST_STUCK);
-      ends++;
-      continue;
-    }
-    if (ws.pacing[i] === 0) ws.pacing[i] = 2;
+    // R_CANNOT: "when stuck" if it applies; otherwise walk on the way it faces, looking at the
+    // step again on every tile.
+    if (trouble(ws, i, sc, false)) { ends++; continue; }
     ws.moving[i] = 1;
     return;
   }
@@ -562,23 +988,24 @@ function evaluate(world, ws, i, sc, ends) {
 /**
  * The brain of worker i, called by the body whenever the worker stands on a tile and is about
  * to decide its next move (only for workers with a brain: any but SCROLL_RAW, and raw ones
- * halted or sent home). Sets dir, moving, followPath, homing, dig and the standing action;
- * never moves the worker.
+ * halted or sent home). Sets dir, moving, followPath, homing, dig, aimDir and the standing
+ * action; never moves the worker.
  */
 export function think(world, i) {
   const ws = world.workers;
   ws.moving[i] = 0;
+  ws.aimDir[i] = NO_STEP; ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1;
   if (ws.halted[i] !== 0) { ws.blocked[i] = 0; return; }
   const order = ws.homing[i] === HOME_ORDER;
-  if (!order) {
-    if (ws.idle[i] !== 0) {
-      // Waiting at home; one carried away (a fall, a push) walks back.
+  if (!order && (ws.scroll[i] < 0 || ws.idle[i] !== 0)) {
+    // Nothing to do: the gate's scroll if there is one, otherwise home to wait.
+    const g = gateSlot(world, ws.owner[i]);
+    if (g >= 0) assignScroll(world, i, g);
+    else if (ws.idle[i] !== 0) {
       if (atHome(world, i)) { ws.blocked[i] = 0; return; }
-      ws.idle[i] = 0;
+      ws.idle[i] = 0; // carried away from the gate: walk back
       ws.homeward[i] = 1;
-    } else if (ws.scroll[i] < 0 && ws.homeward[i] === 0) {
-      ws.homeward[i] = 1;
-    }
+    } else ws.homeward[i] = 1;
   }
   const sc = order || ws.homeward[i] !== 0 ? null : world.scrolls[ws.scroll[i]];
   let ends = 0;
@@ -589,30 +1016,20 @@ export function think(world, i) {
     if (--ws.actTimer[i] > 0) return;  // still busy, standing
     if (finishAction(world, ws, i, sc)) { finishStep(ws, i); ends = 1; }
   } else if (ws.blocked[i] !== 0) {
-    ws.stuckTimer[i] = STUCK_SHOW;
-    if (ws.pacing[i] !== 0) {
-      turnAround(ws, i);
-      ws.pacing[i] = 3 - ws.pacing[i];
-    } else if (sc !== null && ws.list[i] === LIST_MAIN && sc.len[LIST_STUCK] > 0) {
-      ws.resumeStep[i] = ws.step[i];
-      enterList(ws, i, LIST_STUCK);
-      ends = 1;
-    } else {
-      turnAround(ws, i);
-      ws.pacing[i] = 1;
-    }
+    if (trouble(ws, i, sc, true)) ends = 1;
   }
   ws.blocked[i] = 0;
   evaluate(world, ws, i, sc, ends);
 }
 
 // ---------------------------------------------------------------------------------------------
-// For commands and spawning (not called during the stepping of workers)
+// For commands, spawning and the end of lists
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Worker i starts the scroll in `slot` from its first step (SCROLL_NONE: no scroll; it goes
- * home and waits there). Halting and any order to go home are lifted; the load stays.
+ * Worker i starts the scroll in `slot` from its first step (SCROLL_NONE: no scroll; it takes the
+ * gate's scroll, or goes home and waits there). Halting and any order to go home are lifted; the
+ * load and the tool stay. Creates nothing, so it may run during a tick.
  */
 export function assignScroll(world, i, slot) {
   const ws = world.workers;
@@ -627,7 +1044,7 @@ export function assignScroll(world, i, slot) {
   ws.halted[i] = 0;
   ws.homing[i] = 0;
   ws.idle[i] = 0;
-  ws.homeward[i] = slot >= 0 ? 0 : 1;
+  ws.homeward[i] = 0;
   ws.stuckTimer[i] = 0;
   ws.followPath[i] = 0;
   ws.moving[i] = 0;
@@ -685,4 +1102,14 @@ export function orderHome(world, i) {
   // A standing action is dropped; the step itself is kept and begins afresh afterwards.
   ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
   ws.stepBegun[i] = 0;
+}
+
+/** For the body: how much faster worker i digs (its shovel's speed, or 1). */
+export function digSpeed(ws, i) {
+  return toolSpeed(ws, i, TOOL_SHOVEL);
+}
+
+/** For the body: worker i dug out `cells` cells; its shovel is used that many times. */
+export function wearShovel(ws, i, cells) {
+  wearTool(ws, i, TOOL_SHOVEL, cells);
 }

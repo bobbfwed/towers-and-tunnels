@@ -7,7 +7,9 @@ import assert from 'node:assert/strict';
 import {
   LEVELS, W_NONE, W_WALK, IRON_ORE, STONE, SULFUR, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
 } from '../src/sim/constants.js';
-import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
+import {
+  D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT, D_BUILD, D_SMELT, D_MAKE_TOOL,
+} from '../src/sim/directive-table.js';
 import { isSolid } from '../src/sim/world.js';
 import { generateMap } from '../src/sim/mapgen.js';
 import { workerHandle } from '../src/sim/workers.js';
@@ -15,7 +17,7 @@ import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand, replayCommands } from '../src/sim/commands.js';
 import { createRng, rngInt } from '../src/sim/rng.js';
 import { compassDir } from '../src/sim/directives.js';
-import { OBJ_PINE, OBJ_LEAF_TREE } from '../src/sim/constants.js';
+import { OBJ_PINE, OBJ_LEAF_TREE, OBJ_SITE, TOOL_NONE } from '../src/sim/constants.js';
 
 /** The compass direction from castle c's gate to the middle of the trees near it. */
 function forestDir(w, c) {
@@ -34,13 +36,14 @@ const CHECKS = [1000, 2000, 3000];
 
 function freshWorld() {
   const w = generateMap({ seed: 7, width: 160, height: 160 });
-  w.rules = { spawnTicks: 40, workerCap: 60 };
+  // Milestone 3: workers cost food, and the players start with a stock.
+  w.rules = { spawnTicks: 40, workerCap: 60, workerFood: 3, startStock: [120, 60, 10, 400, 0, 4] };
   return w;
 }
 
 /** A random but valid step at position k of a list. */
 function randomStep(r, k) {
-  const pick = rngInt(r, k > 0 ? 8 : 7);
+  const pick = rngInt(r, k > 0 ? 11 : 10);
   const ticks = () => 10 + rngInt(r, 300);
   switch (pick) {
     case 0: {
@@ -53,6 +56,9 @@ function randomStep(r, k) {
     case 4: return [D_DIG, rngInt(r, 8), 1 + rngInt(r, 3), [0, IRON_ORE, STONE, SULFUR][rngInt(r, 4)], LIMIT_TILES, 1 + rngInt(r, 12)];
     case 5: return [D_TAKE, rngInt(r, 5), 0, 0, 0, 0];
     case 6: return [D_DROP, rngInt(r, 2), 0, 0, 0, 0];
+    case 7: return [D_BUILD, rngInt(r, 2), 0, 0, 0, 0];
+    case 8: return rngInt(r, 2) ? [D_SMELT, 0, 0, 0, LIMIT_TICKS, ticks()] : [D_SMELT, 0, 0, 0, 0, 0];
+    case 9: return [D_MAKE_TOOL, rngInt(r, 2), 0, 0, 0, 0];
     default: return [D_REPEAT, rngInt(r, k), rngInt(r, 4), 0, 0, 0];
   }
 }
@@ -94,6 +100,9 @@ function runLive() {
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Wood', colour: 1, main: [[D_MOVE, forestDir(w, w.castles[p]), 1, 0, 0, 0], [D_COLLECT, 0, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
     assert.ok(applyCommand(w, { t: 'gate', p, id: w.lastScrollId }));
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Iron', colour: 3, main: [[D_DIG, east, 1, 0, LIMIT_TILES, 6], [D_DIG, east, 2, IRON_ORE, LIMIT_TILES, 25], [D_COLLECT, 2, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    // Milestone 3: a builder (a storage hut, then a smelter), a smelting crew with tools.
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Builder', colour: 4, main: [[D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_BUILD, 0, 0, 0, 0, 0], [D_TAKE, 1, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_BUILD, 1, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Smith', colour: 5, main: [[D_MAKE_TOOL, 1, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_SMELT, 0, 0, 0, LIMIT_TICKS, 400], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
   }
   for (let t = 1; t <= TICKS; t++) {
     if (t % 500 === 225) {
@@ -130,7 +139,7 @@ test('a seeded script of commands: two live runs and the replay of the log agree
   assert.deepEqual(a.sums, b.sums, 'two live runs');
   assert.ok(a.accepted >= 40, `accepted ${a.accepted}`);
   assert.ok(a.refusedCount >= 3, `refused ${a.refusedCount}`);
-  assert.equal(a.w.commandLog.length, a.accepted + 6, 'every accepted command, and only those, in the log');
+  assert.equal(a.w.commandLog.length, a.accepted + 10, 'every accepted command, and only those, in the log');
   const log = JSON.parse(JSON.stringify(a.w.commandLog));
   for (let k = 0; k < CHECKS.length; k++) {
     const r = replayCommands(freshWorld(), log, CHECKS[k]);
@@ -143,6 +152,12 @@ test('a seeded script of commands: two live runs and the replay of the log agree
   assert.ok(ws.alive > 40, `alive ${ws.alive}`);
   assert.ok(w.stock.some((v) => v > 0), 'something reached a stock');
   assert.ok(w.scrolls.filter(Boolean).length >= 4);
+  // The economy of milestone 3 was in play: buildings or sites, tools, food spent on workers.
+  let buildings = 0, tools = 0;
+  for (let k = 0; k < w.objects.count; k++) if (w.objects.type[k] >= OBJ_SITE) buildings++;
+  for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.toolKind[i] !== TOOL_NONE) tools++;
+  assert.ok(buildings > 0, 'buildings');
+  assert.ok(tools > 0, 'tools');
   // No live worker inside solid cells, none walking on air.
   for (let i = 0; i < ws.count; i++) {
     if (ws.state[i] === W_NONE) continue;

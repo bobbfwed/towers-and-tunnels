@@ -589,6 +589,7 @@ program itself spends per frame, which shows how much room is left.
 | 2026-11-29, 0.0.02 | Game page, 160 map, 200 workers, default view: surface / cutaway / X-ray | 89 / 81 / 76 draw calls; 91,000 to 97,000 / 88,000 / 64,000 triangles; drawing work 0.3 to 0.4 ms in each; 60 frames a second in each |
 | 2026-11-29, 0.0.02 | Rebuild the cut face / one chunk's X-ray layer | 0.13 ms / 0.14 ms |
 | 2026-11-29, 0.0.03 | One tick with workers that follow scrolls, in Node (wood round and mining list, both players) | 0.007 ms with 150 workers, 0.031 ms with 800 (quiet machine) |
+| 2026-11-30, 0.0.04 | One tick with the economy rules, in Node (800 workers using every directive, the area around each worker, tools, huts, worn paths) | 0.05 ms average, 2.4 ms worst |
 | 2026-11-29, 0.0.02 | Benchmark page (surface mode) after the underground views were added | unchanged: 60 frames a second, 86,000 triangles, 75 draw calls |
 
 **On a phone** (the owner's, 2026-11-29, release 0.0.02 from the published site; graphics chip

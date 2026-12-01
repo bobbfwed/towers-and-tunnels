@@ -49,7 +49,8 @@ export const BADGE_ICONS = [
 
 // The icon of each directive, by its key in DIRECTIVES. A function gets the step's arguments
 // (a, b): Collect shows what it gathers, Dig which way it slopes. Adding a directive: add a row.
-const COLLECT_ICONS = ['axe', 'rock', 'ore', 'basket', 'crystal']; // by resource index
+// Iron is smelted, never collected from the ground; it borrows the ore picture until it has its own.
+const COLLECT_ICONS = ['axe', 'rock', 'ore', 'basket', 'crystal', 'ore']; // by resource index
 const DIG_ICONS = [null, 'pickDown', 'pickLevel', 'pickUp'];      // by slope (DIG_DOWN..DIG_UP)
 export const ICON_BY_DIRECTIVE = {
   move: 'arrow',

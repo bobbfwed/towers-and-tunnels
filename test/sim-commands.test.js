@@ -56,7 +56,7 @@ function refused(w, command, why) {
 test('the directive table: every row has an id equal to its index, a key, a category and limits', () => {
   DIRECTIVES.forEach((row, k) => {
     assert.equal(row.id, k);
-    assert.ok(row.key && row.name && ['move', 'gather', 'dig', 'carry', 'flow'].includes(row.category));
+    assert.ok(row.key && row.name && ['move', 'gather', 'dig', 'carry', 'flow', 'build', 'craft'].includes(row.category));
     assert.ok(row.args.length <= 3 && row.limits.length >= 1);
     for (const a of row.args) assert.ok(Number.isInteger(a.min) && Number.isInteger(a.max) && a.kind);
   });
@@ -98,7 +98,7 @@ test('createScroll is refused, with nothing changed, for each kind of invalid in
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[-1, 0, 0, 0, 0, 0]]) }, 'negative directive');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([move(8)]) }, 'direction out of range');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_MOVE, 0, 2, 0, 0, 0]]) }, 'follow path out of range');
-  refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_COLLECT, 5, 0, 0, 0, 0]]) }, 'resource out of range');
+  refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_COLLECT, 6, 0, 0, 0, 0]]) }, 'resource out of range');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_DIG, 0, 0, 0, 0, 0]]) }, 'slope DIG_NONE');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_DIG, 0, DIG_DOWN, MATERIALS.length, 0, 0]]) }, 'unknown material');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_HOME, 1, 0, 0, 0, 0]]) }, 'an unused argument not 0');
@@ -165,7 +165,8 @@ test('assign -1 sends a worker home, where it waits, idle', () => {
   assert.ok(applyCommand(w, { t: 'assign', p: 0, id: -1, workers: [workerHandle(w, i)] }));
   const ws = w.workers;
   assert.equal(ws.scroll[i], SCROLL_NONE);
-  assert.equal(ws.homeward[i], 1);
+  stepWorld(w);
+  assert.equal(ws.homeward[i], 1, 'with no gate scroll it heads home at once');
   runUntil(w, () => ws.idle[i] === 1);
   assert.equal(ws.x[i], 7);
   assert.equal(ws.homeward[i], 0);

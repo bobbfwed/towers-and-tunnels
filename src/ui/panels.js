@@ -20,7 +20,7 @@ import { stepIcon } from '../render/markers.js';
 const REFRESH_MS = 250;
 export const DIR_NAMES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const SLOPE_NAMES = ['', 'down', 'level', 'up'];
-const RES_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal'];   // sheet pictures by resource
+const RES_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal', 'ore'];   // sheet pictures by resource (iron borrows ore's for now)
 const ORDERS = [
   { order: 'halt', key: 'H', label: 'Halt', short: 'Halt' },
   { order: 'turn', key: 'T', label: 'Turn around', short: 'Turn' },

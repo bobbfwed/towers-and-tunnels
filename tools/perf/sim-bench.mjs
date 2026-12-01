@@ -14,11 +14,14 @@ import { markKnown } from '../../src/sim/known.js';
 import { createRng, rngInt } from '../../src/sim/rng.js';
 import {
   LEVELS, AIR, DIRT, ROCK, DIG_DOWN, DIG_LEVEL, W_DIG, IRON_ORE, OBJ_PINE, OBJ_LEAF_TREE, RES_WOOD,
-  RES_IRON_ORE, RESOURCES, LIMIT_TILES,
+  RES_IRON_ORE, RESOURCES, LIMIT_TILES, LIMIT_TICKS, TOOL_AXE, TOOL_SHOVEL, BUILD_STORAGE,
+  BUILD_SMELTER, OBJ_SITE, PATH_WEAR, RES_STONE,
 } from '../../src/sim/constants.js';
 import { applyCommand } from '../../src/sim/commands.js';
 import { compassDir } from '../../src/sim/directives.js';
-import { D_MOVE, D_HOME, D_COLLECT, D_DIG, D_DROP, D_REPEAT } from '../../src/sim/directive-table.js';
+import {
+  D_MOVE, D_HOME, D_COLLECT, D_DIG, D_DROP, D_REPEAT, D_TAKE, D_BUILD, D_SMELT, D_MAKE_TOOL,
+} from '../../src/sim/directive-table.js';
 
 /** Runs fn `runs` times (after one warm-up) and returns the best time and the last result. */
 function best(runs, fn) {
@@ -189,6 +192,59 @@ function brainRun(map, spawnTicks) {
 }
 brainRun(gen160.result, 40);
 brainRun(gen160.result, 4);
+
+// The economy of milestone 3: the 160 map, 400 workers per castle (one let out every 4 ticks),
+// each costing 2 food from a generous start stock, and four scrolls per player that use every
+// directive: a wood round that makes an axe first, a storage builder, a miner (with a shovel)
+// and a smelting crew that builds its smelter. The gate scroll cycles through the four.
+function economyRun(map) {
+  const world = cloneWorld(map);
+  world.rules = { spawnTicks: 4, workerCap: 400, workerFood: 2, startStock: [400, 200, 40, 2000, 0, 10] };
+  const ids = [];
+  for (const c of world.castles) {
+    const away = compassDir(c.x, c.y, c.gateX, c.gateY, 2);
+    const side = (away + 2) & 7;
+    const make = (name, main) => {
+      applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name, colour: 0, main } });
+      return world.lastScrollId;
+    };
+    ids.push([c.owner, [
+      make('Wood round', [[D_MAKE_TOOL, TOOL_AXE, 0, 0, 0, 0], [D_MOVE, forestDir(world, c), 1, 0, 0, 0],
+        [D_COLLECT, RES_WOOD, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+      make('Hut builder', [[D_TAKE, RES_WOOD, 0, 0, 0, 0], [D_MOVE, side, 0, 0, LIMIT_TILES, 12],
+        [D_BUILD, BUILD_STORAGE, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+      make('Miner', [[D_MAKE_TOOL, TOOL_SHOVEL, 0, 0, 0, 0], [D_DIG, away, DIG_DOWN, 0, LIMIT_TILES, 12],
+        [D_DIG, away, DIG_LEVEL, IRON_ORE, LIMIT_TILES, 30], [D_COLLECT, RES_IRON_ORE, 0, 0, 0, 0],
+        [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+      make('Smelter crew', [[D_TAKE, RES_STONE, 0, 0, 0, 0], [D_MOVE, (side + 4) & 7, 0, 0, LIMIT_TILES, 8],
+        [D_BUILD, BUILD_SMELTER, 0, 0, 0, 0], [D_TAKE, RES_WOOD, 0, 0, 0, 0], [D_MOVE, (side + 4) & 7, 0, 0, LIMIT_TILES, 8],
+        [D_BUILD, BUILD_SMELTER, 0, 0, 0, 0], [D_SMELT, 0, 0, 0, LIMIT_TICKS, 600], [D_HOME, 0, 0, 0, 0, 0],
+        [D_REPEAT, 0, 0, 0, 0, 0]]),
+    ]]);
+  }
+  let total = 0, worst = 0;
+  for (let t = 1; t <= BRAIN_TICKS; t++) {
+    if (t % 4 === 0) for (const [p, list] of ids) applyCommand(world, { t: 'gate', p, id: list[(t / 4) % 4] });
+    const t0 = performance.now();
+    stepWorld(world);
+    const dt = performance.now() - t0;
+    total += dt;
+    if (dt > worst) worst = dt;
+  }
+  const o = world.objects;
+  let finished = 0, sites = 0, worn = 0;
+  for (let k = 0; k < o.count; k++) {
+    if (o.type[k] === OBJ_SITE) sites++;
+    else if (o.type[k] > OBJ_SITE) finished++;
+  }
+  for (let t = 0; t < world.wear.length; t++) if (world.wear[t] >= PATH_WEAR) worn++;
+  const stock = (p) => RESOURCES.map((r, k) => `${r.name} ${world.stock[p * RESOURCES.length + k]}`).join(', ');
+  console.log(`${'stepWorld, economy, 400 a castle'.padEnd(34)} ${ms3(total / BRAIN_TICKS)} ms average, worst ${worst.toFixed(3)} ms, ` +
+    `${world.workers.alive} workers at the end, state checksum ${stateChecksum(world)}`);
+  console.log(`  final stock: player 0: ${stock(0)}; player 1: ${stock(1)}`);
+  console.log(`  buildings finished ${finished}, sites unfinished ${sites}, tiles worn into path ${worn}`);
+}
+economyRun(gen160.result);
 
 // The knowledge marking alone: 100,000 calls of markKnown at seeded places on the 160 map, first
 // on a fresh copy (every bit new: the most a call can cost) and again on the same places (every

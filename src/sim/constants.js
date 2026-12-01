@@ -59,7 +59,7 @@ export const FLAG_PATH = 1; // bit in world.flags: this tile is road
 // ---------------------------------------------------------------------------------------------
 
 export const OBJ_PINE = 1, OBJ_LEAF_TREE = 2, OBJ_STUMP = 3, OBJ_BOULDER = 4, OBJ_CROP = 5,
-  OBJ_BUSH = 6, OBJ_KEEP = 7, OBJ_PILE = 8;
+  OBJ_BUSH = 6, OBJ_KEEP = 7, OBJ_PILE = 8, OBJ_SITE = 9, OBJ_STORAGE = 10, OBJ_SMELTER = 11;
 
 // `usedUp`: what the object becomes when a worker has taken its last unit (0: it is removed).
 export const OBJECT_TYPES = [
@@ -74,6 +74,11 @@ export const OBJECT_TYPES = [
   // A load a worker put down on the ground ("Drop here"): variant = the resource, amount = units.
   // Collect takes from piles before natural sources. Removed when emptied.
   { name: 'pile', resource: null, amount: 0, usedUp: 0 },
+  // Buildings (see BUILDINGS): variant = the owner; objects.kind = the building kind. A site is a
+  // building whose materials are still being brought (objects.got holds what has arrived).
+  { name: 'building site', resource: null, amount: 0, usedUp: 0 },
+  { name: 'storage hut', resource: null, amount: 0, usedUp: 0 },
+  { name: 'smelter', resource: null, amount: 0, usedUp: 0 },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -82,13 +87,15 @@ export const OBJECT_TYPES = [
 // world.stock holds one counter per player per resource, at p * RESOURCES.length + id.
 // ---------------------------------------------------------------------------------------------
 
-export const RES_WOOD = 0, RES_STONE = 1, RES_IRON_ORE = 2, RES_FOOD = 3, RES_SULFUR = 4;
+export const RES_WOOD = 0, RES_STONE = 1, RES_IRON_ORE = 2, RES_FOOD = 3, RES_SULFUR = 4,
+  RES_IRON = 5;
 export const RESOURCES = [
   { name: 'wood', objects: [OBJ_PINE, OBJ_LEAF_TREE], cells: [] },
   { name: 'stone', objects: [OBJ_BOULDER], cells: [STONE] },
   { name: 'iron ore', objects: [], cells: [IRON_ORE] },
   { name: 'food', objects: [OBJ_CROP, OBJ_BUSH], cells: [] },
   { name: 'sulfur', objects: [], cells: [SULFUR] },
+  { name: 'iron', objects: [], cells: [] },          // made at a smelter from iron ore and wood
 ];
 
 export const MAX_PLAYERS = 8;   // players 0..7 (also the bits of world.known)
@@ -186,10 +193,12 @@ export const POCKET_KINDS = [
     radiusMin: 2, radiusMax: 4, heightMin: 2, heightMax: 2, nearCastlePct: 40 },
   { material: STONE, perSide: 4, fromSurface: true, depthMin: 0, depthMax: 1,  // outcrops
     radiusMin: 2, radiusMax: 3, heightMin: 2, heightMax: 2, nearCastlePct: 30 },
-  { material: IRON_ORE, perSide: 50, fromSurface: true, depthMin: 9, depthMax: 17,
-    radiusMin: 2, radiusMax: 3, heightMin: 2, heightMax: 3, nearCastlePct: 40 },
-  { material: SULFUR, perSide: 20, fromSurface: false, depthMin: 3, depthMax: 9,
-    radiusMin: 2, radiusMax: 3, heightMin: 2, heightMax: 2, nearCastlePct: 40 },
+  // Tuned (milestone 3) so that from a gate a ramp of about 8 to 12 tiles reaches iron ore and
+  // one of about 14 to 18 reaches sulfur: a match lasts 20 to 30 minutes.
+  { material: IRON_ORE, perSide: 50, fromSurface: true, depthMin: 8, depthMax: 14,
+    radiusMin: 2, radiusMax: 3, heightMin: 2, heightMax: 3, nearCastlePct: 50 },
+  { material: SULFUR, perSide: 30, fromSurface: true, depthMin: 14, depthMax: 18,
+    radiusMin: 2, radiusMax: 3, heightMin: 2, heightMax: 2, nearCastlePct: 75 },
 ];
 export const RAVINE_WALL_POCKETS = 6;    // per side, centred in the ravine walls so they show
 export const POCKET_RAGGEDNESS = 3;      // blob edges vary by up to 3/16 of the radius squared
@@ -299,4 +308,62 @@ export const LIMIT_NONE = 0, LIMIT_TICKS = 1, LIMIT_TILES = 2;
 
 // New workers (step.js): every spawnTicks ticks each castle whose owner has fewer than
 // workerCap live workers lets one out at its gate. workerCap 0 switches this off (the default).
-export const DEFAULT_RULES = { spawnTicks: 40, workerCap: 0 };
+// workerFood: food a castle takes from its owner's stock for each new worker (0: free; with
+// too little food, no worker comes out). startStock: what each player with a castle finds in his
+// stock when the match starts (given on the first tick), one number per resource.
+export const DEFAULT_RULES = {
+  spawnTicks: 40, workerCap: 0, workerFood: 0, startStock: [0, 0, 0, 0, 0, 0],
+};
+
+// ---------------------------------------------------------------------------------------------
+// Noticing things around a worker (directives.js). A worker in a step that looks for something
+// (Collect, Drop at a store, Take, Build, Smelt iron, Make tool) that has nothing in reach looks
+// over a square of SENSE_RADIUS tiles each way for the nearest right thing whose ground lies at
+// most SENSE_LEVELS levels above or below its feet, and walks straight toward it.
+// ---------------------------------------------------------------------------------------------
+
+export const SENSE_RADIUS = 6;
+export const SENSE_LEVELS = 3;
+
+// ---------------------------------------------------------------------------------------------
+// Buildings of one piece, built where the worker stands. The id is the index (the "kind" of a
+// Build step). cost: units of each resource, by resource id. A finished storage hut is a store.
+// ---------------------------------------------------------------------------------------------
+
+export const BUILD_STORAGE = 0, BUILD_SMELTER = 1;
+export const BUILDINGS = [
+  { key: 'storage', name: 'storage hut', type: OBJ_STORAGE, store: true, cost: [20, 0, 0, 0, 0, 0] },
+  { key: 'smelter', name: 'smelter', type: OBJ_SMELTER, store: false, cost: [10, 15, 0, 0, 0, 0] },
+];
+
+// Smelting: every SMELT_TICKS a worker at a smelter turns one iron ore and one wood from its
+// player's stock into one iron.
+export const SMELT_TICKS = 60;
+
+// ---------------------------------------------------------------------------------------------
+// Tools. A worker holds at most one. TOOLS: the kinds (an axe speeds up gathering wood, a shovel
+// digging and gathering stone, iron ore and sulfur) and the tiers each exists in. TOOL_TIERS:
+// the tiers, with what one costs (by resource id), how many uses it lasts and how much faster it
+// makes the work (the time is divided by speed, rounded up, never below 1 tick). Every unit
+// gathered or cell dug with a tool's help uses it once; at zero it is gone.
+// ---------------------------------------------------------------------------------------------
+
+export const TOOL_AXE = 0, TOOL_SHOVEL = 1;
+export const TIER_WOOD = 0, TIER_STONE = 1, TIER_IRON = 2;
+export const TOOL_TIERS = [
+  { name: 'wooden', cost: [2, 0, 0, 0, 0, 0], durability: 30, speed: 2 },
+  { name: 'stone', cost: [1, 1, 0, 0, 0, 0], durability: 80, speed: 3 },
+  { name: 'iron', cost: [1, 0, 0, 0, 0, 1], durability: 200, speed: 5 },
+];
+export const TOOLS = [
+  { key: 'axe', name: 'axe', tiers: [TIER_STONE, TIER_IRON] },  // the owner's list: no wooden axe
+  { key: 'shovel', name: 'shovel', tiers: [TIER_WOOD, TIER_STONE, TIER_IRON] },
+];
+export const TOOL_NONE = 255;   // workers.toolKind of a worker holding no tool
+
+// ---------------------------------------------------------------------------------------------
+// Worn paths: every time a worker arrives on a tile and stands on its open surface, the tile's
+// wear counter goes up by one; at PATH_WEAR the tile becomes path (FLAG_PATH).
+// ---------------------------------------------------------------------------------------------
+
+export const PATH_WEAR = 60;

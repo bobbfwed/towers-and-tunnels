@@ -37,11 +37,11 @@ import {
   FALL_TICKS_PER_LEVEL, DROWN_DEPTH, DROWN_TICKS, PUSH_UP_LEVELS, FLAG_PATH, MAX_PLAYERS,
   RESOURCES,
 } from './constants.js';
-import { setCell } from './world.js';
+import { setCell, wearTile } from './world.js';
 import { killWorker, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_RAW } from './workers.js';
 import { markKnownByWorker } from './known.js';
 import { hash32 } from './rng.js';
-import { think, stepTimeUp } from './directives.js';
+import { think, stepTimeUp, digSpeed, wearShovel } from './directives.js';
 import { spawnFromGates } from './spawn.js';
 import { scrollsChecksum } from './scrolls.js';
 
@@ -63,9 +63,11 @@ const OPPOSITE = Uint8Array.from(DIR_OPPOSITE);
 const STEP_TICKS = Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7],
   (d) => ((d & 1) === 0 ? WALK_TICKS : WALK_TICKS_DIAGONAL));
 const STEP_TICKS_MAX = 0xffffffff;
+const RES_COUNT = RESOURCES.length;
 
 /** Advances the whole simulation by one tick. */
 export function stepWorld(world) {
+  if (world.tick === 0) giveStartStock(world);
   world.tick++;
   const ws = world.workers;
   // ws.count can shrink during the loop (a worker dies); reading it each time is right.
@@ -85,6 +87,20 @@ export function stepWorld(world) {
   const rules = world.rules;
   if (rules.workerCap > 0 && rules.spawnTicks > 0 && world.tick % rules.spawnTicks === 0) {
     spawnFromGates(world);
+  }
+}
+
+/**
+ * The match starts: each player with a castle finds rules.startStock in his stock. Done on the
+ * first tick, because whoever creates the match sets the rules after creating the world.
+ */
+function giveStartStock(world) {
+  const start = world.rules.startStock;
+  if (!start) return;
+  const castles = world.castles;
+  for (let k = 0; k < castles.length; k++) {
+    const base = castles[k].owner * RES_COUNT;
+    for (let r = 0; r < RES_COUNT && r < start.length; r++) world.stock[base + r] += start[r] | 0;
   }
 }
 
@@ -178,14 +194,15 @@ function startDig(ws, i, d, g, work, advance) {
  * digTicks of its solid cells (feet and head). 0 if neither is solid; DIG_NEVER if one of them
  * cannot be dug (bedrock, also the floor at level 0 under a ramp at the bottom of the map).
  */
-function digWork(cells, b, g) {
+function digWork(cells, b, g, speed) {
   let work = 0;
   for (let z = g; z <= g + 1 && z < LEVELS; z++) {
     const m = cells[b + z];
     if (SOLID[m] === 0) continue;
     const t = DIG_TICKS[m];
     if (t === DIG_NEVER) return DIG_NEVER;
-    work += t;
+    // A shovel divides the time for each cell, rounded up (speed 1: bare hands).
+    work += ((t + speed - 1) / speed) | 0;
   }
   return work;
 }
@@ -240,8 +257,11 @@ function decide(world, ws, i, advance) {
   const pacing = ws.pacing[i] !== 0, homing = ws.homing[i] !== 0;
   // A pacing worker walks straight to and fro; one going home never digs.
   const mode = pacing || homing ? DIG_NONE : ws.dig[i];
-  let d = ws.dir[i];
-  if (!pacing && mode === DIG_NONE && (ws.followPath[i] !== 0 || homing) &&
+  // A brain that noticed something nearby steps straight toward it (no roads); otherwise the
+  // worker walks the way it faces.
+  const aim = ws.aimDir[i];
+  let d = aim !== NO_STEP ? aim : ws.dir[i];
+  if (aim === NO_STEP && !pacing && mode === DIG_NONE && (ws.followPath[i] !== 0 || homing) &&
     (world.flags[ws.y[i] * world.width + ws.x[i]] & FLAG_PATH) !== 0) {
     d = roadStep(world, ws, i, d);
   }
@@ -255,7 +275,7 @@ function decide(world, ws, i, advance) {
       // The place it wants: feet one lower, level or one higher. Only its two cells count; with
       // nothing solid in them it simply walks by the rules below, like anyone else.
       const g = z + DIG_RISE[mode];
-      const work = digWork(cells, b, g);
+      const work = digWork(cells, b, g, digSpeed(ws, i));
       if (work === DIG_NEVER) {
         if (brain) ws.blocked[i] = 1;
         else ws.dir[i] = OPPOSITE[d];
@@ -365,6 +385,8 @@ function stepWalker(world, ws, i) {
   stopMove(ws, i);
   // The brain counts the tiles walked in its step (for tile limits); pacing does not count.
   if (ws.pacing[i] === 0 && ws.scroll[i] >= 0 && ws.stepTiles[i] < 65535) ws.stepTiles[i]++;
+  // Feet on the open surface (not in a tunnel under it): the tile wears toward a path.
+  if (ws.z[i] === world.top[ws.y[i] * world.width + ws.x[i]] + 1) wearTile(world, ws.x[i], ws.y[i]);
   markKnownByWorker(world, i);
   if (!unstick(world, ws, i)) return;
   if (!mayWalk(world, ws, i)) return;
@@ -404,10 +426,13 @@ function finishDig(world, ws, i) {
   const b = (ny * world.width + nx) * LEVELS;
   // Whatever is solid there now goes, even if it changed during the dig (a body fell in, say);
   // only what can never be dug stays.
+  let dug = 0;
   for (let z = g; z <= g + 1 && z < LEVELS; z++) {
     const m = cells[b + z];
-    if (SOLID[m] === 1 && DIG_TICKS[m] !== DIG_NEVER) setCell(world, nx, ny, z, AIR);
+    if (SOLID[m] === 1 && DIG_TICKS[m] !== DIG_NEVER && setCell(world, nx, ny, z, AIR)) dug++;
   }
+  // Each cell dug with a shovel's help uses it once.
+  wearShovel(ws, i, dug);
   abandonDig(ws, i);
   // Workers already stepped this tick that stood on a cell that just went start falling now,
   // so no worker is left walking on air at the end of a tick. Later slots see it themselves.
@@ -483,6 +508,9 @@ function mixWorker(ws, i) {
   h = hash32((h + ws.stepTicks[i]) | 0);
   h = hash32(h ^ (ws.stepTiles[i] | (ws.stuckTimer[i] << 16)));
   h = hash32(h ^ (ws.halted[i] | (ws.idle[i] << 8) | (ws.pacing[i] << 16) | (ws.homeward[i] << 24)));
+  h = hash32(h ^ (ws.toolKind[i] | (ws.toolTier[i] << 8) | (ws.toolUses[i] << 16)));
+  h = hash32(h ^ (ws.seekKind[i] | (ws.aimDir[i] << 8)));
+  h = hash32((h + ws.seekAt[i]) | 0);
   const base = i * REPEAT_SLOTS;
   for (let r = 0; r < REPEAT_SLOTS; r++) {
     const v = ws.repeat[base + r];
@@ -529,5 +557,15 @@ export function stateChecksum(world) {
   }
   h = hash32((h + world.rules.spawnTicks) | 0);
   h = hash32((h + world.rules.workerCap) | 0);
+  h = hash32((h + (world.rules.workerFood | 0)) | 0);
+  const start = world.rules.startStock;
+  if (start) for (let r = 0; r < start.length; r++) h = hash32((h + (start[r] | 0)) | 0);
+  // How worn each tile is (flags, which hold the paths, are summed above).
+  const wear = world.wear;
+  let wearSum = 0;
+  for (let t = 0, n = wear.length; t < n; t++) {
+    if (wear[t] !== 0) wearSum = (wearSum + hash32((Math.imul(t, 256) + wear[t]) ^ 0x3ea7)) >>> 0;
+  }
+  h = hash32(h ^ wearSum);
   return h;
 }

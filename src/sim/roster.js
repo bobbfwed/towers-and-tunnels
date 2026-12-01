@@ -14,9 +14,13 @@
 //   raw       workers with no brain at all (SCROLL_RAW: the page's test crowds)
 //   workers   all of the player's live workers
 
-import { W_NONE, MAX_STEPS } from './constants.js';
+import {
+  W_NONE, MAX_STEPS, LEVELS, RESOURCES, BUILDINGS, OBJ_SITE, TOOL_NONE, TOOL_TIERS,
+} from './constants.js';
 import { cloneWorld } from './world.js';
-import { createWorkers, workerHandle, SCROLL_RAW, HOME_ORDER } from './workers.js';
+import { createWorkers, workerHandle, SCROLL_RAW, HOME_ORDER, SEEK_NONE, SEEK_CELL } from './workers.js';
+
+const RES_COUNT = RESOURCES.length;
 
 /** The record fillRoster writes into. Make it once and keep it. */
 export function createRoster(slots = 64) {
@@ -87,6 +91,7 @@ export function createWorkerInfo() {
     handle: 0, owner: 0, scrollSlot: -1, scrollId: -1, list: 0, step: 0, loadRes: 0,
     loadAmount: 0, action: 0, stuck: false, idle: false, homeward: false, halted: false,
     pacing: false, goingHome: false, raw: false,
+    toolKind: -1, toolTier: 0, toolUses: 0, toolDurability: 0,
   };
 }
 
@@ -114,6 +119,71 @@ export function workerInfo(world, i, out) {
   out.pacing = ws.pacing[i] !== 0;
   out.goingHome = ws.homing[i] === HOME_ORDER;
   out.raw = s === SCROLL_RAW;
+  // Its tool: toolKind -1 for none (else TOOL_AXE or TOOL_SHOVEL), the tier, uses left, and how
+  // many uses a new one of that tier has.
+  const kind = ws.toolKind[i];
+  out.toolKind = kind === TOOL_NONE ? -1 : kind;
+  out.toolTier = kind === TOOL_NONE ? 0 : ws.toolTier[i];
+  out.toolUses = kind === TOOL_NONE ? 0 : ws.toolUses[i];
+  out.toolDurability = kind === TOOL_NONE ? 0 : TOOL_TIERS[ws.toolTier[i]].durability;
+  return out;
+}
+
+/**
+ * What worker i is walking toward now, having noticed it in the area around it, into `out`
+ * ({ kind, x, y, z }: kind SEEK_OBJECT, SEEK_CELL or SEEK_STORE; for a cell its level, for an
+ * object or a store the level of the ground it stands on plus one). Returns out, or null when
+ * it is walking toward nothing (or the slot is free).
+ */
+export function sensedTarget(world, i, out) {
+  const ws = world.workers;
+  if (i < 0 || i >= ws.count || ws.state[i] === W_NONE || ws.seekKind[i] === SEEK_NONE) return null;
+  const at = ws.seekAt[i];
+  out.kind = ws.seekKind[i];
+  if (out.kind === SEEK_CELL) {
+    const column = (at / LEVELS) | 0;
+    out.z = at - column * LEVELS;
+    out.y = (column / world.width) | 0;
+    out.x = column - out.y * world.width;
+  } else {
+    out.y = (at / world.width) | 0;
+    out.x = at - out.y * world.width;
+    out.z = world.top[at] + 1;
+  }
+  return out;
+}
+
+/**
+ * Player p's buildings and building sites, into the array `out` (its records are reused; new
+ * ones are made only when there are more buildings than before). Each record:
+ * { slot, kind (index in BUILDINGS), type (object type), x, y, finished,
+ *   got: Int32Array (units delivered, by resource), missing: Int32Array (still needed) }.
+ * For a finished building got and missing are all 0. Returns out, its length set to the count.
+ */
+export function listBuildings(world, p, out = []) {
+  const objects = world.objects;
+  let n = 0;
+  for (let k = 0; k < objects.count; k++) {
+    const type = objects.type[k];
+    if (type < OBJ_SITE || objects.variant[k] !== p) continue;
+    let rec = out[n];
+    if (!rec) {
+      rec = { slot: 0, kind: 0, type: 0, x: 0, y: 0, finished: false,
+        got: new Int32Array(RES_COUNT), missing: new Int32Array(RES_COUNT) };
+      out[n] = rec;
+    }
+    const kind = objects.kind[k];
+    rec.slot = k; rec.kind = kind; rec.type = type; rec.x = objects.x[k]; rec.y = objects.y[k];
+    rec.finished = type !== OBJ_SITE;
+    for (let r = 0; r < RES_COUNT; r++) {
+      const got = rec.finished ? 0 : objects.got[k * RES_COUNT + r];
+      const cost = rec.finished ? 0 : BUILDINGS[kind].cost[r] || 0;
+      rec.got[r] = got;
+      rec.missing[r] = cost > got ? cost - got : 0;
+    }
+    n++;
+  }
+  out.length = n;
   return out;
 }
 

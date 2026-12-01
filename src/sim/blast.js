@@ -8,7 +8,7 @@ import {
   W_NONE,
 } from './constants.js';
 import { hash3 } from './rng.js';
-import { setCell, objectAt, removeObject } from './world.js';
+import { setCell, objectAt, removeObject, clearPath } from './world.js';
 import { killWorker } from './workers.js';
 
 // Hardness per material id, with air and water counted as soft, so the bowl test is one
@@ -60,6 +60,8 @@ export function blast(world, x, y, z, radius) {
           if (setCell(world, tx, ty, tz, AIR)) removed++;
         }
       }
+      // Ground whose top changed is no longer a path (a blasted road is no longer a road).
+      if (top[column] !== topBefore) clearPath(world, tx, ty);
       // An object goes if the ground under it went, or if its foot (the cell above the old
       // top) was inside the blast.
       const slot = objectAt(world, tx, ty);

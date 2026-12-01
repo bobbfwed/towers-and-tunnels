@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  LEVELS, DIRT, AIR, FLAG_PATH, OBJ_PINE, OBJ_LEAF_TREE, DIR_E, DIR_W, DIR_N, RES_WOOD, RES_STONE,
+  LEVELS, DIRT, AIR, FLAG_PATH, OBJ_PINE, OBJ_LEAF_TREE, DIR_E, DIR_W, DIR_N, RES_WOOD, RES_STONE, RES_FOOD,
   RESOURCES, LOAD_MAX, STUCK_SHOW, LIST_MAIN, LIST_STUCK, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
@@ -164,30 +164,41 @@ test('Take at a store with empty stock paces away and back, and takes a load onc
   assert.equal(ws.step[i], 1);
 });
 
-test('Take and Collect with the wrong load cannot be done: they walk on, stuck, and never take', () => {
+test('Take and Collect with the wrong load put it down as a pile first, then go on with the step', () => {
+  // Milestone 3 changed this rule: a wrong load no longer strands the worker.
   const w = flatWorld();
-  wall(w, 3);
-  wall(w, 30);
   castle(w, 0, 10, 8);
   w.stock[RES_WOOD] = 50;
   addObject(w, OBJ_LEAF_TREE, 20, 9, 30);
   const a = spawnWorker(w, 0, 10, 8, DIR_E);
-  const b = spawnWorker(w, 0, 15, 8, DIR_E);
+  const b = spawnWorker(w, 0, 19, 8, DIR_E);
   const ws = w.workers;
   for (const i of [a, b]) { ws.loadRes[i] = RES_STONE; ws.loadAmount[i] = 2; }
-  give(w, a, [take(RES_WOOD)]);
-  give(w, b, [collect(RES_WOOD)]);
+  give(w, a, [take(RES_WOOD), wait(5000)]);
+  give(w, b, [collect(RES_WOOD), wait(5000)]);
+  run(w, 11);
+  assert.equal(ws.loadAmount[a], 0, 'the stone is put down');
+  const pile = w.objectAtTile[8 * w.width + 10];
+  assert.ok(pile >= 0 && w.objects.variant[pile] === RES_STONE && w.objects.amount[pile] === 2, 'as a pile');
+  assert.equal(ws.stuckTimer[a], 0, 'not stuck');
+  runUntil(w, () => ws.step[a] === 1 && ws.step[b] === 1);
+  assert.equal(ws.loadRes[a], RES_WOOD);
+  assert.equal(ws.loadAmount[a], LOAD_MAX, 'then took wood');
+  assert.equal(ws.loadRes[b], RES_WOOD);
+  assert.equal(ws.loadAmount[b], LOAD_MAX, 'then gathered wood');
+  assert.equal(w.objects.amount[w.objectAtTile[8 * w.width + 19]], 2, 'the other pile');
+});
+
+test('a wrong load with no room for a pile: the step cannot be done', () => {
+  const w = flatWorld();
+  for (let y = 7; y <= 9; y++) for (let x = 9; x <= 11; x++) addObject(w, OBJ_PINE, x, y, 5);
+  wall(w, 12);
+  const i = spawnWorker(w, 0, 10, 8, DIR_E);
+  w.workers.loadRes[i] = RES_STONE; w.workers.loadAmount[i] = 2;
+  give(w, i, [collect(RES_FOOD)]);
   stepWorld(w);
-  assert.ok(ws.stuckTimer[a] > 0 && ws.stuckTimer[b] > 0, 'both marked stuck at once');
-  const seen = watchTurns(w, b, 1500);
-  assert.equal(seen.minX, 4);
-  assert.equal(seen.maxX, 29, 'past the tree and on to the wall');
-  assert.equal(w.stock[RES_WOOD], 50);
-  assert.equal(ws.loadRes[a], RES_STONE);
-  assert.equal(ws.loadAmount[a], 2);
-  assert.equal(ws.loadAmount[b], 2);
-  assert.equal(w.objects.amount[w.objectAtTile[9 * w.width + 20]], 30);
-  assert.ok(ws.stuckTimer[a] > 0 || ws.stuckTimer[b] > 0);
+  assert.equal(w.workers.stuckTimer[i], STUCK_SHOW, 'marked stuck');
+  assert.equal(w.workers.loadAmount[i], 2);
 });
 
 test('trouble inside "when stuck" or "when complete" makes it pace, not start "when stuck" again', () => {
@@ -313,16 +324,16 @@ test('the classic round: Move (follow path), Collect, Go home, Drop, Repeat; a l
 });
 
 test('the stuck mark is set by trouble and fades after STUCK_SHOW ticks', () => {
+  // Take at a store with an empty stock cannot be done: stuck, and it walks on the way it faces.
   const w = flatWorld();
+  castle(w, 0, 10, 8);
   const i = spawnWorker(w, 0, 10, 8, DIR_E);
-  w.workers.loadRes[i] = RES_STONE; w.workers.loadAmount[i] = 1;
-  give(w, i, [collect(RES_WOOD, 0), wait(1000)]);
+  give(w, i, [take(RES_WOOD), wait(1000)]);
   stepWorld(w);
   assert.equal(w.workers.stuckTimer[i], STUCK_SHOW);
-  // Give it a load it can work with: it stops having trouble, and the mark fades.
-  w.workers.loadAmount[i] = 0;
-  addObject(w, OBJ_PINE, w.workers.x[i] + 1, 8, 30);
-  run(w, STUCK_SHOW + 5);
+  // It meets the same trouble on the two more tiles it walks within the store's reach; after
+  // that, on open ground, the mark fades.
+  run(w, 2 * 10 + STUCK_SHOW + 5);
   assert.equal(w.workers.stuckTimer[i], 0);
   assert.equal(DIR_N, 0);
 });
