@@ -31,6 +31,7 @@ first thing to read and the first thing to update when something is decided.
 | 2026-11-30 | 0.0.04 | The owner decided: a worker whose lists have finished starts the gate's scroll (not: waits at home); buildings go where the worker stands; a match lasts 20 to 30 minutes; plain words for now. |
 | 2026-11-30 | 0.0.04 | **Milestone 2 built.** The scroll shelf (cards with follower and stuck counts, Hand out, drag onto a worker, the selection or the keep), the gate label, the editor (rows with option chips, a palette built from the directive table, the Repeat bracket, "when stuck" and "when complete", a direction chooser that turns with the camera, checks as you type, "all followers or only the selected"), custom orders, the path preview (the real rules on a copy of the world, under 1 ms), the roster. The player can direct his workers for the first time. 192 tests. Known: sulfur lies too deep to be fetched in a few minutes; workers handed a new scroll while carrying something else get stuck at Collect. |
 | 2026-11-30 | 0.0.04 | The owner decided: an area around each worker counts toward finding what its step looks for. **Milestone 3, the rules, built:** that area (6 tiles); a finished worker starts the gate's scroll; a wrong load is put down as a pile; workers cost food; storage huts and a smelter built where the worker stands; smelting; tools in three tiers that wear out; paths worn by walking; ore and sulfur brought within reach of a short ramp. **Milestone 3, the interface, mostly built:** icons, drawings of sites, huts, smelters and tools in the hand, iron on the resource bar, the tool on the selection line, a selected worker's area and target, site labels, the roster's buildings, the new directives in the editor, and the match with food as the price of a worker and six starter scrolls (an untouched match grows from 10 to 20 to 24 workers in five minutes on seeds 1 to 6). Still open in it: the last round of pictures, a check that a worn tile changes colour without a reload, the page's numbers on the graphics card, and the check of every control after the last change (list in `.claude/briefs/m3-ui-handover.md` on the owner's machine). 226 tests. Pushed by the owner's request at the end of the day. |
+| 2026-12-01 | 0.0.05 | The owner decided: a full castle at the start; siege weapons aimed by direction, degrees and strength carried to the weapon by a runner, each weapon with its own hidden strength; everyone defends himself; a castle is beaten when its keep is destroyed or taken. |
 
 Next step: close the open points of milestone 3's interface (last row above), then milestone 4:
 castles made of pieces, collapse, walls, doors, repair and moats (section 8).
@@ -112,6 +113,24 @@ handle it.
   drop at a store, take, build, smelt or make a tool notices the nearest right thing within
   about 6 tiles and walks straight to it, then carries on the way it was facing. It still
   finds no way round anything. Ore is noticed only where it is known and open to the air.
+- **Each castle starts whole** (decided 2026-12-01): a keep, a square ring of stone walls with
+  four corner towers, one door facing the enemy, and a smelter beside the gate.
+- **Aiming a siege weapon is a central part of the game** (decided 2026-12-01, in the owner's
+  words): "Direction (with broad and fine adjustments) and distance. Every siege weapon has a
+  random amount of strength. A runner from the castle is who carries orders for how strongly
+  to shoot and with N/NE/E/SE directions plus a number of degrees left or right from that
+  angle. When a weapon is set up, it will likely take several tries of runners giving
+  strength and angle adjustments until the castle starts getting hit. And each siege weapon
+  requires different settings to actually make shots land." So: nothing is marked on the map;
+  a weapon's settings are a compass direction, degrees left or right of it, and a strength;
+  each weapon throws a little differently from every other, in a way the player can only find
+  out by watching where its shots land; and new settings reach a weapon only when a worker
+  walks them there.
+- **Everyone defends himself** (decided 2026-12-01): a worker hit by an enemy hits back until
+  one of them is dead, then goes on with its list. Workers told to fight also seek enemies out.
+- **A castle is beaten when its keep is destroyed or taken** (decided 2026-12-01): broken by
+  bombardment or undermining, or held by enemy fighters at the keep for 30 seconds with none
+  of the defender's fighters there.
 - **Buildings go where the worker stands** (decided 2026-11-30). A "Build" step puts the
   building at the place the worker has reached; others arriving near an unfinished one add
   their load to it. Nothing is marked on the map by hand, so a badly counted walk puts the
