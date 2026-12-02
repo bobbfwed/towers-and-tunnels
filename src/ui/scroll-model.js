@@ -14,6 +14,7 @@
 import {
   RESOURCES, MATERIALS, BUILDINGS, TOOLS, PIECES, DEFENCES, REPAIR_GROUPS, LISTS, MAX_STEPS, NAME_MAX, SCROLL_COLOURS, TICKS_PER_SECOND,
   LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX, LIMIT_TILES_MAX, DIG_LEVEL, STEP_SIZE,
+  HAND_WEAPONS, ATTACK_TARGETS, ENGINES, AMMUNITION, REINFORCE_WHAT, STRENGTH_START,
 } from '../sim/constants.js';
 import { DIRECTIVES, LIMIT_RANGES, DROP_HERE, DROP_AT_STORE } from '../sim/directive-table.js';
 import { checkScrollDef, stepBase } from '../sim/scrolls.js';
@@ -23,14 +24,18 @@ export const SLOPE_NAMES = ['', 'down', 'level', 'up'];
 export const LIST_NAMES = ['Steps', 'When stuck', 'When complete'];
 export const LIST_KEYS = ['main', 'stuck', 'done'];
 /** The categories of the table, in the order the palette shows them. */
-export const CATEGORIES = ['move', 'gather', 'dig', 'carry', 'build', 'craft', 'flow'];
-export const CATEGORY_NAMES = { move: 'Move', gather: 'Gather', dig: 'Dig', carry: 'Carry', build: 'Build', craft: 'Craft', flow: 'Flow' };
+export const CATEGORIES = ['move', 'gather', 'dig', 'carry', 'build', 'craft', 'fight', 'siege', 'flow'];
+export const CATEGORY_NAMES = { move: 'Move', gather: 'Gather', dig: 'Dig', carry: 'Carry', build: 'Build', craft: 'Craft', fight: 'Fight', siege: 'Siege', flow: 'Flow' };
 /** A list may be made longer than the rules allow, so the check can say so; never longer than this. */
 export const EDIT_STEPS_MAX = MAX_STEPS + 4;
 
 // Starting values of a new step's options, by kind (the table gives the ranges). A direction
 // starts as the one pointing up the screen (ctx.up), so "Move" first means "away from me".
-const ARG_DEFAULTS = { direction: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0, building: 0, tool: 0, defence: 0, repair: 0 };
+const ARG_DEFAULTS = {
+  direction: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0, building: 0, tool: 0, defence: 0, repair: 0,
+  // Milestone 5: a spear, the door, a catapult, plain shot, straight on, half strength, the castle's pieces.
+  weapon: 1, target: 0, engine: 0, ammo: 0, degrees: 0, strength: STRENGTH_START, reinforce: 0,
+};
 // Starting value of a limit when one is switched on: 10 seconds, 10 tiles.
 export const LIMIT_DEFAULTS = [0, 10 * TICKS_PER_SECOND, 10];
 
@@ -73,15 +78,43 @@ export function argWords(arg, v) {
     case 'slope': return [SLOPE_NAMES[v] || '?', true];
     case 'material': return [v ? `until ${MATERIALS[v] ? MATERIALS[v].name : '?'}` : '', false];
     case 'step': return [`from step ${v + 1}`, true];
-    case 'count': return [v ? `${v} times` : 'for ever', false];
+    // Fire siege weapon counts shots ("10 shots"; 0: as long as there is ammunition).
+    case 'count': return arg.name === 'shots' ? [v ? `${v} ${v === 1 ? 'shot' : 'shots'}` : 'while there is ammunition', false] : [v ? `${v} times` : 'for ever', false];
     case 'place': return [v === DROP_HERE ? 'here' : 'at store', true];
     case 'building': return [BUILDINGS[v] ? BUILDINGS[v].name : '?', true];
     case 'tool': return [TOOLS[v] ? TOOLS[v].name : '?', true];
     case 'defence': return [defenceName(v), true];
     case 'repair': return [REPAIR_GROUPS[v] ? `${REPAIR_GROUPS[v]} first` : '?', false];
+    // Milestone 5.
+    case 'weapon': return [HAND_WEAPONS[v] ? HAND_WEAPONS[v].name : '?', true];
+    case 'target': return [ATTACK_TARGETS[v] || '?', true];
+    case 'engine': return [ENGINES[v] ? ENGINES[v].name : '?', true];
+    case 'ammo': return [AMMUNITION[v] ? AMMUNITION[v].name : '?', true];
+    case 'degrees': return [degreesText(v), false];
+    case 'strength': return [`strength ${v}`, false];
+    case 'reinforce': return [v ? 'ground' : '', false];
     default: return [String(v), false];
   }
 }
+
+/** Degrees left or right of a direction: "5° right", "12° left", "0°". */
+export function degreesText(v) {
+  return v === 0 ? '0°' : `${Math.abs(v)}° ${v < 0 ? 'left' : 'right'}`;
+}
+
+/** Reinforce castle's choice v (REINFORCE_*), as a capitalised name. */
+export function reinforceName(v) {
+  return REINFORCE_WHAT[v] === 'ground' ? 'Ground round the keep' : REINFORCE_WHAT[v] === 'castle' ? 'Castle pieces' : '?';
+}
+
+// Directives whose words are not "name, options" (by key): the whole text before the limit.
+// Carry orders reads as the order it carries; Assemble names the weapon; Reinforce castle names
+// what it reinforces.
+const WORDS = {
+  orders: (s) => `Carry orders: ${DIR_NAMES[s[1]] ?? '?'}, ${degreesText(s[2])}, strength ${s[3]}`,
+  assemble: (s) => `Assemble ${ENGINES[s[1]] ? ENGINES[s[1]].name : 'siege weapon'}`,
+  reinforce: (s) => (s[1] ? 'Reinforce ground' : 'Reinforce castle'),
+};
 
 /** The name of Build defence's choice v: "palisade segment", "stone wall segment". */
 export function defenceName(v) {
@@ -116,6 +149,11 @@ export function limitWords(kind, limit) {
 export function stepWords(step) {
   const row = DIRECTIVES[step[0]];
   if (!row) return 'Unknown step';
+  if (WORDS[row.key]) {
+    const lim = limitWords(step[4], step[5]);
+    const text = WORDS[row.key](step);
+    return lim ? `${text}, ${lim}` : text;
+  }
   let head = row.name;
   const tail = [];
   row.args.forEach((arg, k) => {
@@ -382,7 +420,12 @@ export function newName(taken) {
 // src/sim/directives.js: Collect, Drop at a store, Take, Build, Smelt iron, Make tool), by the
 // directive's key. A function decides from the step's first option.
 // Milestone 4: Reinforce castle and Rebuild damage look for a piece (or a ruin) the same way.
-const LOOKING = { collect: true, take: true, build: true, smelt: true, tool: true, drop: (a) => a === DROP_AT_STORE, reinforce: true, rebuild: true };
+// Milestone 5: Make weapon and Make ammunition look for a store, Fight and Guard here for an
+// enemy, Attack for what it attacks, Assemble for a site, Supply, Carry orders and Fire for a weapon.
+const LOOKING = {
+  collect: true, take: true, build: true, smelt: true, tool: true, drop: (a) => a === DROP_AT_STORE, reinforce: true, rebuild: true,
+  weapon: true, fight: true, guard: true, attack: true, assemble: true, ammo: true, supply: true, orders: true, fire: true,
+};
 
 /** Does this step look over the area around the worker for what it needs? */
 export function stepLooks(step) {

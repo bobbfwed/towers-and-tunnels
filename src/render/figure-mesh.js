@@ -14,7 +14,9 @@ export const FIGURE_PARTS = ['body', 'head', 'legL', 'legR', 'armL', 'armR'];
 export const COLOUR_ROLES = { fixed: 0, team: 1, hood: 2, load: 3 };
 // Bands 4 to 7 mark the parts of what a worker holds (PICK in models.js), so the shader can show
 // the right tool head: the bare-handed pick, an axe head, a shovel blade, the handle.
-export const BANDS = { none: 0, boot: 1, hand: 2, face: 3, pickHead: 4, axeHead: 5, shovelHead: 6, handle: 7 };
+// In the mesh of what a worker holds, 1 and 2 (painted bands only on the figure itself) mark
+// the hand weapon instead: the spear's parts and the sword's (milestone 5).
+export const BANDS = { none: 0, boot: 1, hand: 2, face: 3, pickHead: 4, axeHead: 5, shovelHead: 6, handle: 7, spear: 1, sword: 2 };
 export const FIGURE_VERTEX_BYTES = 16;
 
 const FACE_CORNERS = {

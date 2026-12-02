@@ -4,7 +4,7 @@
 // Colours are 0 to 255 per channel, as they should look on a face that the sun lights fully.
 
 import {
-  TOPSOIL, DIRT, ROCK, STONE, IRON_ORE, SULFUR, BEDROCK, BODY, RUBBLE, WALL_STONE, WALL_WOOD, DOOR,
+  TOPSOIL, DIRT, ROCK, STONE, IRON_ORE, SULFUR, BEDROCK, BODY, RUBBLE, WALL_STONE, WALL_WOOD, DOOR, PACKED_ROCK,
 } from '../sim/constants.js';
 
 export const DAY_LOOK = {
@@ -31,6 +31,9 @@ export const DAY_LOOK = {
     [WALL_STONE]: { top: [150, 150, 156], side: [136, 136, 144] },
     [WALL_WOOD]: { top: [130, 92, 56], side: [122, 86, 52] },
     [DOOR]: { top: [108, 74, 44], side: [100, 68, 40] },
+    // Reinforced ground (milestone 5): fitted stones, set flat. Greyer and smoother than rubble, a
+    // checker of lighter and darker stones tile by tile (`checker`: alt on every other tile).
+    [PACKED_ROCK]: { top: [150, 151, 158], side: [132, 133, 140], alt: [178, 179, 186], altShare: 0, checker: true },
   },
   // Grass is mixed toward a darker or a lighter green by a slow noise, so meadows have patches.
   grassDark: [92, 160, 70],

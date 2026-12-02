@@ -20,13 +20,14 @@ castle before yours falls.
 ## Status
 
 An early preview is published at https://bobbfwed.github.io/towers-and-tunnels/ and follows
-the `main` branch. It is not a game yet, but it can be played with: two castles in a 3D
-world, workers coming out of the gates and following their starting orders, and a cutaway and
-an X-ray view of what is underground. You can move the camera, select workers, write your own
-lists of orders and hand them out, and run a small economy: food to pay for workers, wood,
-stone and iron, tools that wear out, storage huts built where a worker stands. Walls that can
-be undermined, siege weapons and an opponent that fights back are still to come. The design,
-the decisions and the build order are in [PLAN.md](PLAN.md).
+the `main` branch. It is not a finished game, but it can be played with: two castles of walls,
+towers and a keep in a 3D world, workers following the lists of orders you write, an economy
+(food to pay for workers, wood, stone, iron, tools that wear out, storage huts), tunnels that
+bring walls down, repairs and moats, spears and swords, guards, and catapults and trebuchets
+that you aim by sending a runner with new orders and watching where the shot lands. The red
+castle is run by a simple stand-in that posts guards and sends small raids; a real opponent,
+fog of war and play between people are still to come. The design, the decisions and the build
+order are in [PLAN.md](PLAN.md).
 
 ## Running it locally
 

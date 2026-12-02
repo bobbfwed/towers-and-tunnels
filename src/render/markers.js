@@ -9,6 +9,11 @@
 // once the camera is close (figures taller than BADGE_ALL_PX on screen). Markers that would
 // overlap share one, with a small count on it (groupMarkers).
 //
+// Milestone 5: "!" also marks a worker being struck; a worker defending itself shows crossed
+// blades in place of its badge; a small health bar shows over a worker below full health (never
+// at full health): the player's own always, an enemy's only when the camera is close or the
+// pointer is near it. Bars that would overlap share one (the most wounded shows).
+//
 // Everything is drawn in ONE instanced draw call of small quads from one sheet of icons that is
 // painted here at start-up into a 2D canvas (no image files). Rings lie on the ground (in world
 // units, depth-tested, so a figure standing on its ring hides part of it); everything else faces
@@ -27,11 +32,12 @@
 // The pure parts (the step-to-icon table, the grouping) are exported for the tests.
 
 import {
-  W_NONE, W_FALL, W_DROWN, LEVELS, MATERIALS, SAFE_FALL, DIR_DX, DIR_DY, RESOURCES,
+  W_NONE, W_FALL, W_DROWN, LEVELS, MATERIALS, SAFE_FALL, DIR_DX, DIR_DY, RESOURCES, WORKER_HEALTH,
 } from '../sim/constants.js';
+import { onFightStep } from '../sim/directives.js';
 import { DIRECTIVES } from '../sim/directive-table.js';
 import { stepBase, findScroll } from '../sim/scrolls.js';
-import { HOME_ORDER, SCROLL_RAW } from '../sim/workers.js';
+import { HOME_ORDER, SCROLL_RAW, FIGHT_NONE } from '../sim/workers.js';
 import { createProgram, createBuffer, uniformLocations } from './gl.js';
 import { standHeight } from './standing.js';
 import { groundTop } from './ground.js';
@@ -48,6 +54,9 @@ export const BADGE_ICONS = [
   'pickDown', 'pickLevel', 'pickUp', 'take', 'give', 'pause', 'loop',
   'hammer', 'furnace', 'toolMake', 'ironBar',
   'palisade', 'stoneWall', 'reinforce', 'rebuild', 'moat',
+  // Milestone 5: fighting and siege.
+  'spear', 'sword', 'fight', 'blades', 'guard', 'attack', 'catapult', 'trebuchet', 'shot', 'firepot',
+  'supply', 'orders', 'fire', 'cobbles',
 ];
 // Pictures of buildings and tools for the panels (chips, the roster), painted on the same sheet.
 export const BUILDING_ICONS = ['hut', 'smelterIcon'];       // by index in BUILDINGS
@@ -57,12 +66,21 @@ export const TOOL_ICONS = ['axe', 'shovel'];                // by index in TOOLS
 export const PIECE_ICONS = ['keep', 'tower', 'stoneWall', 'door', 'palisade', 'stoneWall'];
 export const DEFENCE_ICONS = ['palisade', 'stoneWall'];
 export const REPAIR_ICONS = ['door', 'stoneWall', 'tower', 'keep'];
-export const RESOURCE_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal', 'ironBar', 'rock', 'rock']; // by resource (shot and fire pots: stand-ins until they have pictures)
+export const RESOURCE_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal', 'ironBar', 'shot', 'firepot']; // by resource
+// Milestone 5: hand weapons (by index in HAND_WEAPONS: bare hands, spear, sword), siege weapons
+// (by index in ENGINES), ammunition (by index in AMMUNITION), what Attack goes for (by ATTACK_*:
+// door, walls and towers, keep, huts, anything, siege weapons) and what Reinforce castle
+// reinforces (by REINFORCE_*: the pieces, the ground).
+export const WEAPON_ICONS = ['fist', 'spear', 'sword'];
+export const ENGINE_ICONS = ['catapult', 'trebuchet'];
+export const AMMO_ICONS = ['shot', 'firepot'];
+export const TARGET_ICONS = ['door', 'stoneWall', 'keep', 'hut', 'attack', 'catapult'];
+export const REINFORCE_ICONS = ['reinforce', 'cobbles'];
 
 // The icon of each directive, by its key in DIRECTIVES. A function gets the step's arguments
 // (a, b): Collect shows what it gathers, Dig which way it slopes. Adding a directive: add a row.
 // Iron is smelted, never collected from the ground; it borrows the ore picture until it has its own.
-const COLLECT_ICONS = ['axe', 'rock', 'ore', 'basket', 'crystal', 'ironBar', 'rock', 'rock']; // by resource index (shot, fire pots: stand-ins)
+const COLLECT_ICONS = ['axe', 'rock', 'ore', 'basket', 'crystal', 'ironBar', 'shot', 'firepot']; // by resource index
 const DIG_ICONS = [null, 'pickDown', 'pickLevel', 'pickUp'];      // by slope (DIG_DOWN..DIG_UP)
 export const ICON_BY_DIRECTIVE = {
   move: 'arrow',
@@ -77,9 +95,20 @@ export const ICON_BY_DIRECTIVE = {
   smelt: 'furnace',
   tool: 'toolMake',
   defence: (a) => DEFENCE_ICONS[a] || 'stoneWall',
-  reinforce: 'reinforce',
+  reinforce: (a) => REINFORCE_ICONS[a] || 'reinforce',
   rebuild: 'rebuild',
   moat: 'moat',
+  // Milestone 5a: fighting.
+  weapon: (a) => WEAPON_ICONS[a] || 'spear',
+  fight: 'fight',
+  guard: 'guard',
+  attack: 'attack',
+  // Milestone 5b: siege weapons.
+  assemble: (a) => ENGINE_ICONS[a] || 'catapult',
+  ammo: (a) => AMMO_ICONS[a] || 'shot',
+  supply: 'supply',
+  orders: 'orders',
+  fire: 'fire',
 };
 if (COLLECT_ICONS.length !== RESOURCES.length) throw new Error('markers: a resource has no Collect icon');
 
@@ -451,6 +480,132 @@ function paintSheet() {
     g.fillStyle = '#2a1e1e'; g.fillRect(-1.6, 0, 0.9, 1.2); g.fillRect(0.7, 0, 0.9, 1.2);
   });
 
+  // Milestone 5: fighting and siege. Steel is pale with a dark edge, timber brown; the red of a
+  // fight and the orange of fire are kept for those two ideas only.
+  const STEEL = '#dfe5ee', STEEL_INK = '#39404c', WOOD = '#9c6a3c', WOOD_INK = '#3e2814';
+  /** A sword from the pommel at (x0, y0) to the tip at (x1, y1). */
+  const swordAt = (x0, y0, x1, y1, w = 1) => {
+    const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len, px = -uy, py = ux;
+    const gx = x0 + ux * 3.2, gy = y0 + uy * 3.2;                  // the crossguard
+    const bw = 1.05 * w;
+    poly([gx + px * bw, gy + py * bw, x1 - ux * 1.6 + px * bw * 0.9, y1 - uy * 1.6 + py * bw * 0.9, x1, y1,
+      x1 - ux * 1.6 - px * bw * 0.9, y1 - uy * 1.6 - py * bw * 0.9, gx - px * bw, gy - py * bw], STEEL, STEEL_INK, 0.75);
+    line(gx - px * 2.6 * w, gy - py * 2.6 * w, gx + px * 2.6 * w, gy + py * 2.6 * w, '#8a6a2a', 1.5);
+    line(x0 + ux * 0.6, y0 + uy * 0.6, gx, gy, '#5a3a1e', 1.5);
+    g.fillStyle = '#c9a23c'; g.beginPath(); g.arc(x0, y0, 0.95, 0, 7); g.fill();
+  };
+  /** A spear from its butt at (x0, y0) to its point at (x1, y1). */
+  const spearAt = (x0, y0, x1, y1) => {
+    const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len, px = -uy, py = ux;
+    line(x0, y0, x1 - ux * 2.4, y1 - uy * 2.4, '#8a5a30', 1.5);
+    const bx = x1 - ux * 3.4, by = y1 - uy * 3.4;
+    poly([bx + px * 1.5, by + py * 1.5, x1, y1, bx - px * 1.5, by - py * 1.5, bx + ux * 0.6, by + uy * 0.6], STEEL, STEEL_INK, 0.75);
+  };
+  icon('spear', () => spearAt(-5.2, 5.2, 5.4, -5.4));
+  icon('sword', () => swordAt(-5, 5, 5.2, -5.2));
+  icon('fist', () => {
+    g.fillStyle = '#e9b98c'; g.strokeStyle = '#6a4630'; g.lineWidth = 0.85;
+    rr(-4.6, -3.6, 8.4, 7.4, 2.4); g.fill(); g.stroke();
+    for (const fx of [-2.4, -0.2, 2]) line(fx, -3.4, fx, -0.4, '#6a4630', 0.7);
+    rr(-5.4, -0.6, 3.6, 3.2, 1.4); g.fill(); g.stroke();                 // the thumb
+    g.fillStyle = '#b07a52'; g.fillRect(-3.6, 3.6, 6, 2.2);                // the wrist
+  });
+  icon('fight', () => {
+    // A sword raised in a swing, with the arc it cuts.
+    g.beginPath(); g.arc(-1.2, 2.6, 7.6, -Math.PI * 0.98, -Math.PI * 0.55);
+    g.strokeStyle = '#e8352b'; g.lineWidth = 1.5; g.stroke();
+    swordAt(-4.6, 5, 4.4, -4.8);
+  });
+  icon('blades', () => {
+    swordAt(-5, 5, 5, -5, 0.9);
+    swordAt(5, 5, -5, -5, 0.9);
+    // A spark where they cross.
+    poly([0, -3.6, 0.9, -1.4, 3, -1.6, 1.2, 0, 2.4, 2.2, 0, 1, -2.4, 2.2, -1.2, 0, -3, -1.6, -0.9, -1.4], '#ffcf3a', '#b5321e', 0.6);
+  });
+  icon('guard', () => {
+    // A shield: a steel rim, a red field, a pale band.
+    const shield = (inset) => { g.beginPath(); g.moveTo(-5 + inset, -5.4 + inset); g.lineTo(5 - inset, -5.4 + inset); g.lineTo(5 - inset, -0.6); g.quadraticCurveTo(4.6 - inset, 3.8 - inset * 0.6, 0, 6 - inset); g.quadraticCurveTo(-4.6 + inset, 3.8 - inset * 0.6, -5 + inset, -0.6); g.closePath(); };
+    shield(0); g.fillStyle = '#c3cad4'; g.fill(); g.strokeStyle = STEEL_INK; g.lineWidth = 0.9; g.stroke();
+    shield(1.3); g.fillStyle = '#b8332a'; g.fill();
+    line(0, -3.8, 0, 4, '#f3e2c0', 1.6); line(-3.4, -1.4, 3.4, -1.4, '#f3e2c0', 1.6);
+  });
+  icon('attack', () => {
+    // A sword striking a wall, chips flying.
+    poly([-6, 5.8, -6, 0.4, 2.4, 0.4, 2.4, 5.8], STONE, STONE_INK, 0.9);
+    line(-5.6, 3, 2, 3, '#7d7f8a', 0.7); line(-2.4, 0.6, -2.4, 3, '#7d7f8a', 0.7); line(-0.2, 3, -0.2, 5.6, '#7d7f8a', 0.7);
+    line(0.6, 0.6, -0.8, 2.6, '#3a3c46', 0.8);                                // a crack
+    swordAt(6, -5.6, 0.8, -0.2, 0.85);
+    for (const [a, b, c, d] of [[-1.6, -0.6, -3.6, -2.4], [-0.4, -1.4, -0.8, -4], [3.4, 0.2, 5.4, 0.6]]) line(a, b, c, d, '#e8352b', 0.9);
+  });
+  const wheel = (x, y, r) => { g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = '#6e4a2a'; g.fill(); g.strokeStyle = WOOD_INK; g.lineWidth = 0.7; g.stroke(); g.fillStyle = '#c99a5e'; g.beginPath(); g.arc(x, y, r * 0.35, 0, 7); g.fill(); };
+  icon('catapult', () => {
+    // A low frame on two wheels, the arm thrown up against its crossbar, a stone in the cup.
+    poly([-5.8, 2, 5.6, 2, 5.6, 3.4, -5.8, 3.4], WOOD, WOOD_INK, 0.7);       // the frame
+    poly([0.4, 2, 1.6, -3.8, 2.8, -3.8, 2.2, 2], '#b07a42', WOOD_INK, 0.7);  // the upright
+    line(-0.6, 1.4, -4.2, -4.2, '#7a4f28', 1.6);                              // the arm
+    g.beginPath(); g.arc(-4.6, -4.4, 1.5, Math.PI * 0.1, Math.PI * 1.1); g.strokeStyle = '#5a3a1e'; g.lineWidth = 1.1; g.stroke();
+    g.fillStyle = '#9a9690'; g.beginPath(); g.arc(-4.6, -5, 1.25, 0, 7); g.fill(); g.strokeStyle = '#3a3836'; g.lineWidth = 0.6; g.stroke();
+    wheel(-3.4, 3.8, 2); wheel(3.4, 3.8, 2);
+  });
+  icon('trebuchet', () => {
+    // An A-frame, the long arm across it, the counterweight box at the short end, a sling.
+    poly([-4.6, 5.6, -0.3, -2.6, 0.3, -2.6, 4.6, 5.6, 3.2, 5.6, 0, -0.2, -3.2, 5.6], WOOD, WOOD_INK, 0.7);
+    line(-5.8, 5.4, 5.8, 5.4, '#6e4a2a', 1.4);
+    line(-5.6, -5.4, 4, 0.4, '#7a4f28', 1.4);                                 // the arm
+    g.fillStyle = '#7d7f8a'; g.strokeStyle = STONE_INK; g.lineWidth = 0.7;
+    g.fillRect(2.4, 0.6, 3.4, 3.2); g.strokeRect(2.4, 0.6, 3.4, 3.2);         // counterweight
+    line(-5.6, -5.4, -5.2, -1.8, '#4a3018', 0.6);                             // the sling
+    g.fillStyle = '#9a9690'; g.beginPath(); g.arc(-5.1, -1.2, 1.1, 0, 7); g.fill();
+    g.fillStyle = '#3a3c46'; g.beginPath(); g.arc(0, -2.6, 0.8, 0, 7); g.fill();
+  });
+  const ball = (x, y, r, fill = '#9a9690', ink = '#3a3836') => {
+    g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = fill; g.fill(); g.strokeStyle = ink; g.lineWidth = 0.8; g.stroke();
+    g.beginPath(); g.arc(x - r * 0.35, y - r * 0.35, r * 0.32, 0, 7); g.fillStyle = 'rgba(255,255,255,0.55)'; g.fill();
+  };
+  icon('shot', () => { ball(-2.8, 2.6, 2.7); ball(2.8, 2.6, 2.7); ball(0, -2.2, 2.7); });
+  const pot = (x, y, k) => {
+    g.save(); g.translate(x, y); g.scale(k, k);
+    g.beginPath(); g.moveTo(-1.6, -3.4); g.lineTo(1.6, -3.4); g.lineTo(1.3, -2.2);
+    g.quadraticCurveTo(4.8, -1.2, 4.2, 2.2); g.quadraticCurveTo(3.4, 5.4, 0, 5.4); g.quadraticCurveTo(-3.4, 5.4, -4.2, 2.2);
+    g.quadraticCurveTo(-4.8, -1.2, -1.3, -2.2); g.closePath();
+    g.fillStyle = '#4a3a34'; g.fill(); g.strokeStyle = '#1e1614'; g.lineWidth = 0.8; g.stroke();
+    line(-3.6, 1, 3.6, 1, '#8a5a3a', 0.7);
+    poly([-1.4, -3.4, -0.6, -6.2, 0.2, -4.6, 0.9, -6.8, 1.6, -3.4], '#ff8a1e', '#b8401a', 0.5);
+    g.restore();
+  };
+  icon('firepot', () => pot(0, 0.4, 1));
+  icon('supply', () => {
+    // A basket of shot and an arrow toward the weapon.
+    poly([-5.6, 0.6, 1.6, 0.6, 0.6, 5.6, -4.6, 5.6], '#a8743c', '#5a3a1a', 0.8);
+    ball(-3.4, -0.6, 1.7); ball(-0.6, -0.4, 1.7);
+    line(1, -2.6, 4.8, -2.6, '#2a8a3a', 1.4); poly([6, -2.6, 3.8, -4.8, 3.8, -0.4], '#2a8a3a');
+    line(3.6, 1.4, 3.6, 5.6, '#6e4a2a', 1.4); line(2, 5.6, 6, 5.6, '#6e4a2a', 1.4);
+  });
+  icon('orders', () => {
+    // A rolled letter with a red aiming arrow on it.
+    g.fillStyle = '#f3e2b8'; g.strokeStyle = '#7a5a2a'; g.lineWidth = 0.8;
+    rr(-4.6, -4.4, 9.2, 8.8, 1); g.fill(); g.stroke();
+    g.fillStyle = '#d9c08a'; rr(-5.6, -5.4, 11.2, 2, 1); g.fill(); g.stroke(); rr(-5.6, 3.4, 11.2, 2, 1); g.fill(); g.stroke();
+    line(-2.6, 2, 2, -1.8, '#c0392b', 1.3); poly([3.4, -3, 0.4, -2.4, 2.6, -0.2], '#c0392b');
+    g.beginPath(); g.arc(-2.6, 2, 1.1, 0, 7); g.strokeStyle = '#c0392b'; g.lineWidth = 0.8; g.stroke();
+  });
+  icon('fire', () => {
+    // A stone on its arch, dots behind it, and the burst where it lands.
+    for (const [x, y] of [[-5.4, 4.4], [-4.4, 1.6], [-2.8, -0.8], [-0.8, -2.4]]) { g.fillStyle = '#5a6070'; g.beginPath(); g.arc(x, y, 0.6, 0, 7); g.fill(); }
+    ball(1.8, -3.2, 1.8);
+    poly([4, 1.2, 4.8, 3, 6.4, 2.6, 5.4, 4, 6.4, 5.6, 4.6, 5, 3.6, 6.2, 3.2, 4.8, 1.6, 4.6, 3, 3.6], '#ff9a2e', '#b8401a', 0.6);
+  });
+  icon('cobbles', () => {
+    // Fitted stones, set tight in rows (reinforced ground).
+    g.fillStyle = '#7d7f8a'; g.fillRect(-6, -5.6, 12, 11.2);
+    const stones = [[-6, -5.6, 4, 3.4], [-1.8, -5.6, 3.6, 3.4], [2, -5.6, 4, 3.4], [-6, -2, 2.6, 3.6], [-3.2, -2, 4.2, 3.6], [1.2, -2, 4.8, 3.6], [-6, 1.8, 4.6, 3.8], [-1.2, 1.8, 3.2, 3.8], [2.2, 1.8, 3.8, 3.8]];
+    for (const [x, y, w, h] of stones) { g.fillStyle = '#b4b6bd'; g.strokeStyle = '#4a4c56'; g.lineWidth = 0.6; rr(x + 0.2, y + 0.2, w - 0.4, h - 0.4, 1); g.fill(); g.stroke(); }
+  });
+
+  // The health bar over a wounded worker: a dark back and a fill stretched to the health left.
+  cell('barBack', 26, 6, () => { g.fillStyle = 'rgba(20, 22, 30, 0.85)'; rr(-12.5, -2.5, 25, 5, 2.5); g.fill(); });
+  cell('barFill', 6, 6, () => { g.fillStyle = '#fff'; g.fillRect(-3, -3, 6, 6); });
+
   // The "?" and "!" bubbles: round, white, dark rim, a tail down to the left, red mark.
   for (const [name, mark] of [['stuck', '?'], ['danger', '!']]) {
     cell(name, BUBBLE + 4, BUBBLE + BUBBLE_TAIL + 2, () => {
@@ -522,6 +677,11 @@ const BADGE_GROUP = 20;            // badges closer than this (both ways) share 
 const BUBBLE_GROUP = 22;
 const PILL_GROUP = 44;
 const RING_RADIUS = 0.62;          // in tiles
+const BAR_W = 22, BAR_H = 4;       // the health bar, CSS pixels
+const BAR_GROUP = 13;              // bars closer than this (both ways) share one
+const STRUCK = 0.08;               // a worker whose blow flash is above this is being struck ("!")
+const ENEMY_BAR_PX = 32;           // enemy bars show on figures at least this tall on screen...
+const ENEMY_HOVER_PX = 34;         // ...or this near the pointer
 const RING_MIN_PX = 9;             // the smallest radius on screen, CSS pixels
 
 const VS = `#version 300 es
@@ -683,10 +843,10 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
     kind: new Int32Array(n), flag: new Int32Array(n), order: new Int32Array(n), sx: new Float32Array(n), sy: new Float32Array(n),
     leader: new Int32Array(n), count: new Int32Array(n), ax: new Float32Array(n), ay: new Float32Array(n), az: new Float32Array(n),
   });
-  let badges = makeList(256), bubbles = makeList(256), pills = makeList(256);
+  let badges = makeList(256), bubbles = makeList(256), pills = makeList(256), bars = makeList(256);
   const scratch = createGroupScratch();
   const G = new Float64Array(3);
-  const stats = { ms: 0, quads: 0, badges: 0, bubbles: 0, pills: 0, rings: 0 };
+  const stats = { ms: 0, quads: 0, badges: 0, bubbles: 0, pills: 0, rings: 0, bars: 0 };
   const teamRgb = TEAM_COLOURS.map((c) => c.map((v) => Math.round(v * 0.82)));
 
   function push(list, slot, sx, sy, depth, kind, flag, ax, ay, az) {
@@ -694,7 +854,7 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
       const bigger = makeList(list.n * 2);
       for (const key of Object.keys(bigger)) if (key !== 'n') bigger[key].set(list[key]);
       bigger.n = list.n;
-      if (list === badges) badges = bigger; else if (list === bubbles) bubbles = bigger; else pills = bigger;
+      if (list === badges) badges = bigger; else if (list === bubbles) bubbles = bigger; else if (list === bars) bars = bigger; else pills = bigger;
       list = bigger;
     }
     const k = list.n++;
@@ -739,13 +899,15 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
   function update(cam, cssW, cssH, figures, o, view) {
     const t0 = performance.now();
     count = 0;
-    badges.n = 0; bubbles.n = 0; pills.n = 0;
+    badges.n = 0; bubbles.n = 0; pills.n = 0; bars.n = 0;
     screen.n = 0;
     let rings = 0;
     const ws = world.workers, m = cam.viewProj;
     const X = figures.drawnX, Y = figures.drawnY, Z = figures.drawnZ;
     if (!X) { stats.ms = performance.now() - t0; return; }
     const player = o.player, selected = o.selected, hover = o.hover;
+    const hit = figures.hitFlash, health = ws.health;
+    const px = o.px === undefined ? -1e9 : o.px, py = o.py === undefined ? -1e9 : o.py;
     const surface = view.mode === 0, cut = view.mode === 1;
     const plane = view.plane, W = world.width;
     const pxUnit = figures.pxPerUnit;
@@ -777,14 +939,19 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
       screen.slot[k] = i; screen.fx[k] = fx; screen.fy[k] = fy; screen.hx[k] = hx; screen.hy[k] = hy; screen.depth[k] = depth;
 
       const st = ws.state[i];
-      const danger = st === W_DROWN || (st === W_FALL && fallsTooFar(world, ws, i));
+      const struck = hit !== null && hit[i] > STRUCK;
+      const danger = st === W_DROWN || struck || (st === W_FALL && fallsTooFar(world, ws, i));
       const stuck = !danger && ws.stuckTimer[i] > 0;
       const figurePx = FIGURE_HEIGHT * pxUnit / depth;
       const sel = selected !== null && i < selected.length && selected[i] !== 0;
       // Close up everyone gets a badge, except a worker already showing "?" or "!".
       let icon = NO_ICON;
-      if (sel || i === hover || (figurePx > BADGE_ALL_PX && !danger && !stuck)) icon = workerIcon(world, i);
+      if (sel || i === hover || (figurePx > BADGE_ALL_PX && !danger && !stuck)) {
+        // Defending itself (fighting, not on a Fight or Guard step): crossed blades.
+        icon = ws.fight[i] !== FIGHT_NONE && !onFightStep(world, i) ? ICON_INDEX.blades : workerIcon(world, i);
+      }
       if (icon !== NO_ICON) badges = push(badges, i, hx, hy, depth, 0, icon, x, y, hz);
+      if (health[i] < WORKER_HEALTH) bars = push(bars, i, hx, hy, depth, health[i], icon !== NO_ICON ? 1 : 0, x, y, hz);
       if (danger || stuck) {
         // Beside the badge if there is one, else straight above the head.
         const beside = icon !== NO_ICON ? 1 : 0;
@@ -800,7 +967,24 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
       }
     }
 
-    // Badges, then bubbles, then pills, each grouped; drawn far to near within a kind.
+    // Enemy workers: only their health bars, and only close up or near the pointer.
+    for (let i = 0, end = ws.count; i < end; i++) {
+      if (ws.state[i] === W_NONE || ws.owner[i] === player || health[i] >= WORKER_HEALTH) continue;
+      const z = Z[i];
+      if (z !== z) continue;
+      const x = X[i], y = Y[i];
+      if (cut && plane[0] * x + plane[1] * y + plane[2] * (z + 0.85) > plane[3]) continue;
+      if (surface && groundTop(world, ws.y[i] * W + ws.x[i]) > ws.z[i]) continue;
+      const hz = z + FIGURE_HEIGHT + 0.12;
+      if (!project(m, x, y, hz, cssW, cssH)) continue;
+      const hx = P[0], hy = P[1], depth = P[2];
+      if (hx < -40 || hx > cssW + 40 || hy < -40 || hy > cssH + 40) continue;
+      const near = Math.abs(hx - px) < ENEMY_HOVER_PX && Math.abs(hy + 14 - py) < ENEMY_HOVER_PX * 1.4;
+      if (!near && FIGURE_HEIGHT * pxUnit / depth < ENEMY_BAR_PX) continue;
+      bars = push(bars, i, hx, hy, depth, health[i], 0, x, y, hz);
+    }
+
+    // Badges, then health bars, then bubbles, then pills, each grouped; drawn far to near within a kind.
     const nb = sortAndGroup(badges, BADGE_GROUP);
     for (let k = badges.n - 1; k >= 0; k--) {
       if (badges.leader[k] !== k) continue;
@@ -823,6 +1007,21 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
       }
       sprite(ax, ay, az, 0, oy, iconCells[icon], turn);
       if (badges.count[k] > 1) chipNumber(ax, ay, az, BADGE / 2 + 1, oy - BADGE / 2 + 1, badges.count[k]);
+    }
+    // Health bars: the most wounded first (kind = health left), over the head or over its badge.
+    const nh = sortAndGroup(bars, BAR_GROUP);
+    for (let k = bars.n - 1; k >= 0; k--) {
+      if (bars.leader[k] !== k) continue;
+      const c = bars.order[k];
+      const ax = bars.ax[c], ay = bars.ay[c], az = bars.az[c];
+      const share = Math.max(0, Math.min(1, bars.kind[c] / WORKER_HEALTH));
+      const oy = bars.flag[c] ? -(BADGE + BADGE_TAIL + 6) : -5;
+      const enemy = ws.owner[bars.slot[c]] !== player;
+      const w = BAR_W * (enemy ? 0.85 : 1);
+      quad(ax, ay, az, 0, oy * scale, (w + 3) * scale, (BAR_H + 3) * scale, 0, cells.barBack, 255, 255, 255, 255, MODE_SPRITE);
+      const fw = w * share;
+      const [r, g, b] = share > 0.55 ? [118, 214, 120] : share > 0.3 ? [244, 200, 64] : [255, 84, 60];
+      if (fw > 0.5) quad(ax, ay, az, (-w / 2 + fw / 2) * scale, oy * scale, fw * scale, BAR_H * scale, 0, cells.barFill, r, g, b, 255, MODE_SPRITE);
     }
     const nu = sortAndGroup(bubbles, BUBBLE_GROUP);
     for (let k = bubbles.n - 1; k >= 0; k--) {
@@ -854,7 +1053,7 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
       }
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, u8, 0, count * RECORD);
     }
-    stats.quads = count; stats.badges = nb; stats.bubbles = nu; stats.pills = np; stats.rings = rings;
+    stats.quads = count; stats.badges = nb; stats.bubbles = nu; stats.pills = np; stats.rings = rings; stats.bars = nh;
     // Smoothed: the browser's clock is coarse (often a tenth of a millisecond).
     stats.ms += (performance.now() - t0 - stats.ms) * 0.05;
   }

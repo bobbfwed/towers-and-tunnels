@@ -32,10 +32,12 @@ import { createPanels } from './ui/panels.js';
 import { createShelf, GATE_SVG, esc } from './ui/shelf.js';
 import { createEditor } from './ui/editor.js';
 import { createRosterPanel } from './ui/roster.js';
-import { createWorldLabel } from './ui/labels.js';
+import { createWorldLabel, projectPoint } from './ui/labels.js';
 import { createAreaView } from './ui/area.js';
 import { createSiteLabels } from './ui/sites.js';
 import { createCastlePanels } from './ui/castle.js';
+import { createSiegePanel } from './ui/siege.js';
+import { createEndPanel } from './ui/endpanel.js';
 import { groundTop } from './render/ground.js';
 import { handOut, setGate, shelfSlots } from './ui/orders.js';
 import { runPreview, workerStart, gateStart } from './ui/preview.js';
@@ -89,7 +91,7 @@ const home = world.castles[0] || { x: size / 2, y: size / 2 };
 placeCamera(cam, { x: home.x + 22, y: home.y + 6, distance: 92, turn: 0, tilt: 50 * DEG });
 
 const bot = createDemoBot({ world, player: BOT, issue });
-const ticker = createTicker(world, () => bot.afterTick());
+const ticker = createTicker(world, () => { bot.afterTick(); endPanel.afterTick(); });
 renderer.setView({ player: PLAYER, allKnown });
 
 const hud = createHud(hudRoot, { cam, renderer, ticker, world, version: versionText(), debug, touch });
@@ -135,9 +137,17 @@ const roster = createRosterPanel(hudRoot, {
   ctx, pic, select: selectSlots,
   edit: (o) => openEditor(o),
   focus: focusAt,
+  selectEngine: (slot) => { siege.select(slot); const en = world.engines; if (slot >= 0) focusAt(en.x[slot] + 0.5, en.y[slot] + 0.5); },
 });
 // The castle line beside the resource bar, messages when a piece falls, labels over ruins.
-const castlePanels = createCastlePanels(hudRoot, panels.bar, { world, player: PLAYER, pic, focus: focusAt, cam });
+const castlePanels = createCastlePanels(hudRoot, panels.bar, { world, player: PLAYER, pic, focus: focusAt, cam, renderer });
+// The player's siege weapons: selecting one, its line, landing rings, messages (milestone 5).
+const siege = createSiegePanel(hudRoot, {
+  world, player: PLAYER, cam, renderer, pic, touch, selection,
+  say: (text, x, y) => castlePanels.say(text, x, y),
+  focus: focusAt,
+  openRunner: ({ steps, name }) => openEditor({ mode: 'new', steps, name }),
+});
 const shelf = createShelf(hudRoot, {
   ctx, selection, pic,
   edit: (o) => openEditor(o),
@@ -181,6 +191,12 @@ scrollButtons.querySelector('.sel-custom').addEventListener('click', (e) => {
   const s = selectedScrollSlot();
   openEditor({ mode: 'custom', id: s >= 0 ? world.scrolls[s].id : -1 });
   e.currentTarget.blur();
+});
+
+// The end of the match: a panel with who won, how, how long, the workers lost (milestone 5).
+const endPanel = createEndPanel(hudRoot, {
+  world, player: PLAYER,
+  newMatch: () => { const u = new URL(location.href); u.searchParams.set('seed', String(seed + 1)); location.href = u.toString(); },
 });
 
 // The area around one selected worker, and the labels over unfinished building sites.
@@ -307,15 +323,21 @@ const input = createInput(canvas, cam, {
       if (pickAt(sx, sy)) issue({ t: 'blast', x: hit.x, y: hit.y, z: hit.z, radius: BLAST_RADIUS });
       return;
     }
+    // A siege weapon of the player's: right on it, it wins over its crew beside it.
+    const r = canvas.getBoundingClientRect();
+    const close = siege.pick(sx, sy, isTouch, r.width, r.height, isTouch ? 22 : 16);
+    if (close >= 0 && !shift) { siege.select(close); return; }
     const i = workerAt(sx, sy, isTouch);
-    if (i >= 0) { if (shift) selection.toggle(i); else selection.set([i]); return; }
+    if (i >= 0) { siege.select(-1); if (shift) selection.toggle(i); else selection.set([i]); return; }
+    const e = siege.pick(sx, sy, isTouch, r.width, r.height);
+    if (e >= 0 && !shift) { siege.select(e); return; }
     // A count pill over workers underground: those workers.
     pillList.length = 0;
     if (renderer.markers.pillMembers(sx, sy, pillList) > 0) {
       if (shift) selection.add(pillList); else selection.set(pillList);
       return;
     }
-    if (!shift) selection.clear();
+    if (!shift) { selection.clear(); siege.select(-1); }
   },
   onDoubleTap(sx, sy, { touch: isTouch }) {
     if (panels.blast) return;
@@ -347,6 +369,7 @@ window.addEventListener('keydown', (e) => {
     // The topmost thing goes first: the editor, then the roster, then the selection.
     if (editor.isOpen) editor.close();
     else if (roster.isOpen) roster.setOpen(false);
+    else if (siege.selected >= 0) siege.select(-1);
     else selection.clear();
   }
   else if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) panels.setPaused(!panels.paused); }
@@ -356,7 +379,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyG') panels.quick('home');
 });
 
-const overlay = { player: PLAYER, selected: null, hover: -1 };
+const overlay = { player: PLAYER, selected: null, hover: -1, px: -1e9, py: -1e9 };
 let last = performance.now();
 function frame(now) {
   const ms = now - last;
@@ -369,6 +392,8 @@ function frame(now) {
   selection.refresh();
   overlay.selected = selection.slots;
   overlay.hover = hoverX !== null && !touch ? workerAt(hoverX, hoverY, false) : -1;
+  overlay.px = hoverX !== null && !touch ? hoverX : -1e9;
+  overlay.py = hoverY !== null && !touch ? hoverY : -1e9;
   renderer.draw(cam, now / 1000, alpha, dt, overlay);
   hud.update(now);
   panels.update(now);
@@ -380,6 +405,8 @@ function frame(now) {
   editor.update(now, cssW, cssH);
   roster.update(now);
   castlePanels.update(now, cssW, cssH, renderer.pieces.takeEvents());
+  siege.update(now, cssW, cssH);
+  endPanel.update();
   updateGateLabel(cssW, cssH);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
@@ -486,7 +513,15 @@ const api = {
   get undergroundStats() { return renderer.underground ? { ...renderer.underground.stats } : null; },
   // The order scrolls. These go through the interface's own functions (the ones its buttons
   // call), never the rules directly.
-  shelf, editor, roster,
+  shelf, editor, roster, siege, castlePanels, endPanel,
+  /** Selects player 0's siege weapon in slot e (-1: none), as a tap on it does. */
+  selectEngine(e) { return siege.select(e); },
+  /** Where weapon slot e is drawn on the screen (its middle), in CSS pixels, or null. */
+  engineScreen(e) {
+    const en = world.engines, r = canvas.getBoundingClientRect(), P = new Float64Array(2);
+    if (e < 0 || e >= en.count || !en.state[e]) return null;
+    return projectPoint(cam.viewProj, en.x[e] + 0.5, en.y[e] + 0.5, world.top[en.y[e] * world.width + en.x[e]] + 1.9, r.width, r.height, P) ? [P[0], P[1]] : null;
+  },
   /** Player 0's named scrolls: [{ id, name, followers, stuck, gate }]. */
   get scrolls() {
     const c = shelf.counts;

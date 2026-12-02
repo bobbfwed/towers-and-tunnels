@@ -248,7 +248,7 @@ test('the new option kinds (building, tool): defaults, limits, words', async () 
   assert.equal(stepWords([D_MAKE_TOOL, TOOL_SHOVEL, 0, 0, LIMIT_TICKS, 40]), 'Make shovel, 2 s');
   assert.equal(TOOLS.length, 2);
   // Every category of the table has a place in the palette.
-  for (const row of DIRECTIVES) assert.ok(CATEGORIES.includes(row.category) || row.category === 'fight' || row.category === 'siege', row.category); // 'fight' (5a), 'siege' (5b): under "More" until the interface adds them
+  for (const row of DIRECTIVES) assert.ok(CATEGORIES.includes(row.category), row.category);
   // The steps that look over the area around the worker.
   assert.equal(stepLooks([D_BUILD, 0, 0, 0, 0, 0]), true);
   assert.equal(stepLooks([D_COLLECT, 0, 0, 0, 0, 0]), true);
@@ -276,7 +276,8 @@ test('the castle option kinds (defence, repair): defaults, limits, words, the ar
   assert.equal(setLimit(m, 0, 3, LIMIT_TILES, 5), false, 'Dig moat takes no distance');
   assert.equal(stepWords([D_DEFEND, 0, 0, 0, 0, 0]), 'Build palisade segment');
   assert.equal(stepWords([D_DEFEND, DEFENCE_STONE_WALL, 0, 0, LIMIT_TICKS, 600]), 'Build stone wall segment, 30 s');
-  assert.equal(stepWords([D_REINFORCE, 0, 0, 0, 0, 0]), 'Reinforce castle, 0'); // milestone 5b: its new option 'reinforce' has no words in argWords yet
+  assert.equal(stepWords([D_REINFORCE, 0, 0, 0, 0, 0]), 'Reinforce castle');
+  assert.equal(stepWords([D_REINFORCE, 1, 0, 0, LIMIT_TICKS, 200]), 'Reinforce ground, 10 s');
   assert.equal(stepWords([D_REBUILD, REPAIR_DOOR, 0, 0, 0, 0]), 'Rebuild damage, door first');
   assert.equal(stepWords([D_REBUILD, REPAIR_KEEP, 0, 0, 0, 0]), 'Rebuild damage, keep first');
   assert.equal(stepWords([D_MOAT, 0, 0, 0, 0, 0]), 'Dig moat');

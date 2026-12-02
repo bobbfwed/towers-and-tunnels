@@ -6,13 +6,19 @@
 // storage huts, smelters and building sites, a site with what has been delivered and what is
 // missing; tapping one brings the camera there. A Castle part (milestone 4) lists the player's
 // damaged pieces, most damaged first, and the fallen ones waiting to be rebuilt, with what has
-// been delivered; tapping one goes there too. It is rewritten twice a second while open, and
-// only where a number changed.
+// been delivered; tapping one goes there too. A Siege part (milestone 5) lists the player's siege
+// weapons with their orders, crew, ammunition and wear (tapping one selects it), and the foot
+// counts the armed workers. It is rewritten twice a second while open, and only where a number
+// changed.
 
 import { DIRECTIVES } from '../sim/directive-table.js';
 import { LISTS, MAX_STEPS, STEP_SIZE, W_NONE, PIECES, RESOURCES } from '../sim/constants.js';
 import { stepBase } from '../sim/scrolls.js';
-import { createRoster, fillRoster, scrollStepCounts, listBuildings, listRuins } from '../sim/roster.js';
+import { createRoster, fillRoster, scrollStepCounts, listBuildings, listRuins, listEngines } from '../sim/roster.js';
+import { ENGINES, AMMUNITION, WEAPON_HANDS } from '../sim/constants.js';
+import { ENGINE_ICONS, AMMO_ICONS } from '../render/markers.js';
+import { settingsWords } from './aim.js';
+import { weaponName } from './siege.js';
 import { P_STANDING } from '../sim/piece-store.js';
 import { BUILDING_ICONS, PIECE_ICONS } from '../render/markers.js';
 import { pieceName } from './castle.js';
@@ -29,7 +35,7 @@ const LIST_MARKS = ['', '▲', '⚑'];
  * root: the HUD element. ctx: { world, player }. pic(name, px). select(slots, focus): make these
  * the selection. edit({ mode, id }): open the editor.
  */
-export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => {} }) {
+export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => {}, selectEngine = () => {} }) {
   const { world, player } = ctx;
   const el = document.createElement('div');
   el.className = 'panel roster';
@@ -94,6 +100,7 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
       ['custom', 'On custom orders', counts.onCustom], ['stuckAll', 'Stuck', counts.stuckTotal],
     ];
     if (counts.raw) f.push(['raw', 'Without orders', counts.raw]);
+    f.push(['armed', 'Armed', counts.fighters], ['fighting', 'Fighting now', counts.fighting]);
     const footHtml = f.map(([key, label, n]) => `<button type="button" class="ro-group${key === 'stuckAll' && n ? ' warn' : ''}${n ? '' : ' zero'}" data-group="${key}">${label} <b>${n}</b></button>`).join('');
     const gateSc = slots.find((s) => world.scrolls[s].id === gate);
     const gateHtml = `${GATE_SVG}new workers: <b>${gateSc !== undefined ? esc(world.scrolls[gateSc].name) : 'go home'}</b>`;
@@ -108,7 +115,7 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     put(foot, footHtml);
     put(gateEl, gateHtml);
     put(sum, sumText, true);
-    put(bldEl, bldHtml + castleHtml());
+    put(bldEl, bldHtml + castleHtml() + siegeHtml());
   }
 
   /**
@@ -132,6 +139,24 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     });
     const fallen = ruins.map((r) => `<button type="button" class="ro-bld ro-ruin" ${at(r.x, r.y, r.sx, r.sy)} title="Go there">${pic(PIECE_ICONS[r.kind] || 'stoneWall', 15)}<b>${esc(pieceName(r.kind))}</b><span>fallen · ${r.got} of ${r.cost} ${esc(RESOURCES[PIECES[r.kind].material].name)} to raise it</span></button>`);
     return `<h3>Castle</h3><div class="ro-bld-list">${damaged.join('')}${fallen.join('')}</div>`;
+  }
+
+  /** The player's siege weapons (milestone 5): orders, crew, ammunition, wear. Tapping one selects it. */
+  const engines = [];
+  function siegeHtml() {
+    listEngines(world, player, engines);
+    if (!engines.length) return '<h3>Siege</h3><p class="ro-none">No siege weapons yet. "Assemble siege weapon" builds one where the worker stands.</p>';
+    return `<h3>Siege</h3><div class="ro-bld-list">${engines.map((e, k) => {
+      const name = esc(weaponName(e.kind, k + 1));
+      if (!e.ready) {
+        const parts = [];
+        ENGINES[e.kind].cost.forEach((c, r) => { if (c) parts.push(`${e.got[r]}/${c}`); });
+        return `<button type="button" class="ro-bld site ro-engine" data-engine="${e.slot}" title="Select it">${pic(ENGINE_ICONS[e.kind], 15)}<b>${name}</b><span>being assembled · ${parts.join(', ')}</span></button>`;
+      }
+      const ammo = AMMUNITION.map((a, j) => `${pic(AMMO_ICONS[j], 12)}${j ? e.firePots : e.shot}`).join(' ');
+      const crew = e.crew < e.crewNeeded ? `<span class="warn-t">crew ${e.crew}/${e.crewNeeded}</span>` : `crew ${e.crew}/${e.crewNeeded}`;
+      return `<button type="button" class="ro-bld ro-engine${e.shotsLeftPct < 25 ? ' warn' : ''}" data-engine="${e.slot}" title="Select it">${pic(ENGINE_ICONS[e.kind], 15)}<b>${name}</b><span>${esc(settingsWords(e.dir, e.degrees, e.strength))} · ${crew} · ${ammo}</span><span class="ro-health" title="${e.shotsLeft} shots left"><i style="width:${e.shotsLeftPct}%"></i></span></button>`;
+    }).join('')}</div>`;
   }
 
   // While a finger or the mouse is held down on the roster nothing is rewritten, so the button
@@ -168,6 +193,8 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     else if (kind === 'custom') list = workersWhere(world, player, (i, ws) => ws.scroll[i] >= 0 && world.scrolls[ws.scroll[i]].custom);
     else if (kind === 'stuckAll') list = workersWhere(world, player, stuckOf);
     else if (kind === 'raw') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === -2 && ws.state[i] !== W_NONE);
+    else if (kind === 'armed') list = workersWhere(world, player, (i, ws) => ws.weapon[i] !== WEAPON_HANDS);
+    else if (kind === 'fighting') list = workersWhere(world, player, (i, ws) => ws.fight[i] !== 0);
     else list = [];
     select(list, kind === 'stuck' || kind === 'stuckAll');
     return list.length;
@@ -178,6 +205,7 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     if (!b) return;
     if (b.classList.contains('ro-close')) { setOpen(false); return; }
     if (b.dataset.group) { selectGroup(b.dataset.group); b.blur(); return; }
+    if (b.dataset.engine !== undefined) { setOpen(false); selectEngine(Number(b.dataset.engine)); b.blur(); return; }
     if (b.classList.contains('ro-bld')) { focus(Number(b.dataset.x) + 0.5, Number(b.dataset.y) + 0.5); b.blur(); return; }
     const row = b.closest('.ro-row');
     if (!row) return;

@@ -22,17 +22,24 @@ import {
   RESOURCES, MATERIALS, DIG_NEVER, DIR_DX, DIR_DY, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, BUILDINGS, TOOLS,
   TOOL_TIERS, SENSE_RADIUS, PIECES, DEFENCES, REPAIR_GROUPS,
   SCROLL_COLOURS, NAME_MAX, MAX_SCROLLS, TICKS_PER_SECOND,
+  HAND_WEAPONS, ATTACK_TARGETS, ENGINES, AMMUNITION, REINFORCE_WHAT, AIM_DEGREES_MAX, STRENGTH_MIN, STRENGTH_MAX,
 } from '../sim/constants.js';
+import { listEngines } from '../sim/roster.js';
 import { findScroll, countScrolls } from '../sim/scrolls.js';
-import { stepIcon, RESOURCE_ICONS, BUILDING_ICONS, TOOL_ICONS, DEFENCE_ICONS, REPAIR_ICONS } from '../render/markers.js';
+import {
+  stepIcon, RESOURCE_ICONS, BUILDING_ICONS, TOOL_ICONS, DEFENCE_ICONS, REPAIR_ICONS,
+  WEAPON_ICONS, ENGINE_ICONS, AMMO_ICONS, TARGET_ICONS, REINFORCE_ICONS,
+} from '../render/markers.js';
 import { standHeight } from '../render/standing.js';
 import { createMarkList, SHAPE_DOT, SHAPE_ARROW, SHAPE_RING, SHAPE_CROSS, SHAPE_SQUARE } from '../render/trail.js';
 import {
   createModel, modelFromRecord, toDef, addStep, removeStep, moveStep, setArg, setLimit,
   checkModel, argMax, argWords, limitWords, stepWords, secondsText, secondsToTicks, ticksToSeconds,
   screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, newName, copyName, stepLooks,
-  defenceName, defenceCost, repairName,
+  defenceName, defenceCost, repairName, degreesText, reinforceName,
 } from './scroll-model.js';
+import { createAimView } from './aimview.js';
+import { projectPoint } from './labels.js';
 import { saveScroll, shelfNames } from './orders.js';
 import { createPreviewRun, workerStart, gateStart, sameStart, PV_WALK, PV_GATHER, PV_DIG, PV_STAND, END_WORDS } from './preview.js';
 import { createWorldLabel } from './labels.js';
@@ -149,7 +156,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
    * Opens the editor. mode 'new' (a new scroll on the shelf), 'edit' (scroll `id`), 'custom'
    * (one-off orders for the selection, starting from `id`'s steps if given).
    */
-  function openEditor({ mode: m = 'new', id = -1 } = {}) {
+  function openEditor({ mode: m = 'new', id = -1, steps = null, name = null } = {}) {
     mode = m;
     editId = id;
     const slot = id >= 0 ? findScroll(world, player, id) : -1;
@@ -160,9 +167,18 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       model.custom = true;
       model.name = '';
     } else model = createModel({ name: newName(shelfNames(world, player)), colour: countScrolls(world, player, false) % SCROLL_COLOURS });
+    // Steps to start from (a selected weapon's "Edit a runner's orders"); the scroll is new.
+    if (steps) {
+      model.lists[0] = steps.map((st) => st.slice());
+      if (name) { const taken = shelfNames(world, player); model.name = taken.includes(name) ? copyName(name, taken) : name; }
+    }
     original = JSON.stringify(model);
     focus = { list: 0, k: model.lists[0].length ? 0 : -1, arg: -1 };
     tab = 'palette';
+    if (steps) {
+      const k = model.lists[0].findIndex((st) => DIRECTIVES[st[0]] && DIRECTIVES[st[0]].key === 'orders');
+      if (k >= 0) { focus = { list: 0, k, arg: 2 }; tab = 'options'; }
+    }
     open = true;
     el.hidden = false;
     root.classList.add('editing');
@@ -184,6 +200,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     preview = null; previewResult = null;
     renderer.trail.setFixed(null);
     renderer.trail.setMoving(null);
+    aimView.hide();
     arrowsOn = false; previewShown = false;
     endLabel.show(false);
     if (document.activeElement && el.contains(document.activeElement)) document.activeElement.blur();
@@ -228,6 +245,14 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       case 'count': return `<button type="button" class="${cls} loop" data-arg="${a}" title="How many times">${v ? `${v} times` : 'for ever'}</button>`;
       case 'defence': return `<button type="button" class="${cls}" data-arg="${a}" title="Which defence">${pic(DEFENCE_ICONS[v] || 'stoneWall', 14)}${esc(defenceName(v))}</button>`;
       case 'repair': return `<button type="button" class="${cls}" data-arg="${a}" title="What it mends first">${pic(REPAIR_ICONS[v] || 'stoneWall', 14)}${esc(repairName(v))} first</button>`;
+      // Milestone 5.
+      case 'weapon': return `<button type="button" class="${cls}" data-arg="${a}" title="Which weapon">${pic(WEAPON_ICONS[v] || 'spear', 14)}${esc(HAND_WEAPONS[v] ? HAND_WEAPONS[v].name : '?')}</button>`;
+      case 'target': return `<button type="button" class="${cls}" data-arg="${a}" title="What it attacks">${pic(TARGET_ICONS[v] || 'attack', 14)}${esc(ATTACK_TARGETS[v] || '?')}</button>`;
+      case 'engine': return `<button type="button" class="${cls}" data-arg="${a}" title="Which siege weapon">${pic(ENGINE_ICONS[v] || 'catapult', 14)}${esc(ENGINES[v] ? ENGINES[v].name : '?')}</button>`;
+      case 'ammo': return `<button type="button" class="${cls}" data-arg="${a}" title="Which ammunition">${pic(AMMO_ICONS[v] || 'shot', 14)}${esc(AMMUNITION[v] ? AMMUNITION[v].name : '?')}</button>`;
+      case 'reinforce': return `<button type="button" class="${cls}" data-arg="${a}" title="What it reinforces">${pic(REINFORCE_ICONS[v] || 'reinforce', 14)}${esc(REINFORCE_WHAT[v] || '?')}</button>`;
+      case 'degrees': return `<button type="button" class="${cls} aim" data-arg="${a}" title="Degrees left or right of the direction">${esc(degreesText(v))}</button>`;
+      case 'strength': return `<button type="button" class="${cls} aim" data-arg="${a}" title="How hard it throws">strength ${v}</button>`;
       default: {
         const [text] = argWords(arg, v);
         return `<button type="button" class="${cls}" data-arg="${a}" title="${esc(arg.name)}">${esc(text || `no ${arg.name}`)}</button>`;
@@ -356,7 +381,8 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     if (!row) { optionsEl.innerHTML = '<p class="ed-tip">This step is not known.</p>'; return; }
     const k = focus.k;
     let html = `<div class="opt-title cat-${row.category}"><span class="ico">${pic(stepIcon(step[0], step[1], step[2]), 14)}</span>Step ${k + 1} · ${esc(row.name)}</div>`;
-    row.args.forEach((arg, a) => {
+    if (row.key === 'orders') html += aimHtml(step);
+    else row.args.forEach((arg, a) => {
       const v = step[1 + a], f = focus.arg === a ? ' focus' : '';
       html += `<div class="opt${f}" data-arg="${a}"><h4>${esc(arg.name)}</h4>`;
       switch (arg.kind) {
@@ -404,6 +430,26 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
           html += `<div class="choices col">${REPAIR_GROUPS.map((g, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(REPAIR_ICONS[i] || 'stoneWall', 16)}<span><b>${esc(repairName(i))} first</b><small>${esc(repairWhat(i))}</small></span></button>`).join('')}</div>`;
           html += '<small>mends what is made of what it carries (wood or stone) within 6 tiles; with nothing damaged, it brings the load to a fallen piece</small>';
           break;
+        // Milestone 5.
+        case 'weapon':
+          html += `<div class="choices col">${HAND_WEAPONS.map((w, i) => ({ w, i })).filter(({ i }) => i >= arg.min && i <= arg.max).map(({ w, i }) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(WEAPON_ICONS[i] || 'spear', 16)}<span><b>${esc(w.name[0].toUpperCase() + w.name.slice(1))}</b><small>${esc(costWords(w.cost))} · ${w.damage} a blow · lasts ${w.blows} blows</small></span></button>`).join('')}</div>`;
+          html += '<small>made at a store; the worker carries it in its other hand and fights with it</small>';
+          break;
+        case 'target':
+          html += `<div class="choices col">${ATTACK_TARGETS.map((t, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(TARGET_ICONS[i] || 'attack', 16)}<span><b>${esc(t[0].toUpperCase() + t.slice(1))}</b></span></button>`).join('')}</div>`;
+          html += `<small>the nearest enemy one within ${SENSE_RADIUS} tiles; the step ends when there is none</small>`;
+          break;
+        case 'engine':
+          html += `<div class="choices col">${ENGINES.map((e, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(ENGINE_ICONS[i] || 'catapult', 16)}<span><b>${esc(e.name[0].toUpperCase() + e.name.slice(1))}</b><small>${esc(costWords(e.cost))} · throws ${e.rangeMin} to ${e.rangeMax} tiles · crew of ${e.crew}</small></span></button>`).join('')}</div>`;
+          html += '<small>it goes where the worker stands; others carrying what it needs join it</small>';
+          break;
+        case 'ammo':
+          html += `<div class="choices col">${AMMUNITION.map((m, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(AMMO_ICONS[i] || 'shot', 16)}<span><b>${esc(m.name[0].toUpperCase() + m.name.slice(1))}</b><small>${esc(costWords(m.cost))} each${m.crater ? ' · a bigger crater' : ''}</small></span></button>`).join('')}</div>`;
+          html += '<small>made at a store, a load at a time</small>';
+          break;
+        case 'reinforce':
+          html += `<div class="choices col">${REINFORCE_WHAT.map((w, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(REINFORCE_ICONS[i] || 'reinforce', 16)}<span><b>${esc(reinforceName(i))}</b><small>${i ? 'stone packed into the ground near the keep: shots hardly dent it' : 'stone to the keep, walls and towers'}</small></span></button>`).join('')}</div>`;
+          break;
         case 'place':
           html += `<div class="choices">${[0, 1].filter((p) => p >= arg.min && p <= arg.max).map((p) => `<button type="button" class="${p === v ? 'on' : ''}" data-v="${p}">${p ? 'here (a pile)' : 'at a store'}</button>`).join('')}</div>`;
           break;
@@ -433,6 +479,134 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     const f = optionsEl.querySelector('.opt.focus');
     if (f) f.scrollIntoView({ block: 'nearest' });
   }
+
+  /**
+   * The aiming chooser of Carry orders (the owner's decision: a compass direction, degrees left or
+   * right of it with broad and fine steps, and a strength): the compass turned with the camera, a
+   * dial for the degrees (1 or 5 at a time, or drag the needle), a slider for the strength (1 or 10
+   * at a time). While it is open the "as ordered" line shows from each of the player's ready
+   * weapons in view.
+   */
+  function aimHtml(step) {
+    const d = step[1], deg = step[2], str = step[3];
+    const f = (a) => (focus.arg === a ? ' focus' : '');
+    return `<div class="opt${f(0)}" data-arg="0"><h4>Direction</h4>
+        <div class="rose" data-arg="0"><span class="rose-me">${pic('catapult', 18)}</span>${DIR_NAMES.map((n, k) => `<button type="button" class="rose-dir${k === d ? ' on' : ''}" data-v="${k}" data-dir="${k}" title="${n}">${ARROW_SVG}<b>${n}</b></button>`).join('')}</div><small class="rose-up"></small></div>
+      <div class="opt aim-deg${f(1)}" data-arg="1"><h4>Degrees left or right <b class="aim-val">${esc(degreesText(deg))}</b></h4>
+        ${dialSvg(deg)}
+        <div class="num-row aim-steps"><button type="button" class="nb" data-step="-5" title="5° more to the left">«5</button><button type="button" class="nb" data-step="-1" title="1° more to the left">‹1</button><button type="button" class="nb zero" data-v="0" title="Straight along the direction">0°</button><button type="button" class="nb" data-step="1" title="1° more to the right">1›</button><button type="button" class="nb" data-step="5" title="5° more to the right">5»</button></div></div>
+      <div class="opt aim-str${f(2)}" data-arg="2"><h4>Strength <b class="aim-val">${str}</b></h4>
+        <input type="range" class="aim-range" min="${STRENGTH_MIN}" max="${STRENGTH_MAX}" step="1" value="${str}" aria-label="Strength">
+        <div class="num-row aim-steps"><button type="button" class="nb" data-step="-10" title="10 weaker">−10</button><button type="button" class="nb" data-step="-1" title="1 weaker">−1</button><button type="button" class="nb" data-step="1" title="1 stronger">+1</button><button type="button" class="nb" data-step="10" title="10 stronger">+10</button></div>
+        <small>${ENGINES.map((e) => `${e.name} ${e.rangeMin} to ${e.rangeMax} tiles`).join(' · ')}, as ordered. Each weapon throws a little differently: watch where its shots land.</small></div>`;
+  }
+
+  /** The degrees dial: a fan from 22° left to 22° right (drawn three times as wide) and a needle. */
+  function dialSvg(deg) {
+    const R = 44, K = 3, cx = 60, cy = 56, ticks = [];
+    for (let v = -AIM_DEGREES_MAX; v <= AIM_DEGREES_MAX; v++) {
+      if (v % 5 !== 0 && Math.abs(v) !== AIM_DEGREES_MAX) continue;
+      const a = (v * K * Math.PI) / 180, long = v % 10 === 0;
+      const r0 = long ? R - 9 : R - 5;
+      ticks.push(`<line x1="${(cx + Math.sin(a) * r0).toFixed(1)}" y1="${(cy - Math.cos(a) * r0).toFixed(1)}" x2="${(cx + Math.sin(a) * R).toFixed(1)}" y2="${(cy - Math.cos(a) * R).toFixed(1)}"/>`);
+    }
+    const a0 = (-AIM_DEGREES_MAX * K * Math.PI) / 180, a1 = -a0;
+    const p0 = `${(cx + Math.sin(a0) * R).toFixed(1)} ${(cy - Math.cos(a0) * R).toFixed(1)}`, p1 = `${(cx + Math.sin(a1) * R).toFixed(1)} ${(cy - Math.cos(a1) * R).toFixed(1)}`;
+    const na = (deg * K * Math.PI) / 180;
+    return `<svg class="dial" viewBox="0 0 120 68" data-cx="${cx}" data-cy="${cy}" data-k="${K}" role="slider" aria-label="Degrees left or right" aria-valuemin="${-AIM_DEGREES_MAX}" aria-valuemax="${AIM_DEGREES_MAX}" aria-valuenow="${deg}">
+      <path class="dial-fan" d="M${cx} ${cy} L${p0} A${R} ${R} 0 0 1 ${p1} Z"/><g class="dial-ticks">${ticks.join('')}</g>
+      <line class="dial-zero" x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy - R - 4}"/>
+      <line class="dial-needle" x1="${cx}" y1="${cy}" x2="${(cx + Math.sin(na) * (R + 4)).toFixed(1)}" y2="${(cy - Math.cos(na) * (R + 4)).toFixed(1)}"/><circle cx="${cx}" cy="${cy}" r="3.5" class="dial-hub"/>
+      <text x="4" y="66" class="dial-l">left</text><text x="116" y="66" class="dial-r">right</text></svg>`;
+  }
+
+  /** The value of the dial at client point (x, y) (degrees, rounded), from its svg element. */
+  function dialValue(svg, x, y) {
+    const r = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+    const sx = vb.width / r.width, sy = vb.height / r.height;
+    const px = (x - r.left) * sx - Number(svg.dataset.cx), py = (y - r.top) * sy - Number(svg.dataset.cy);
+    const a = Math.atan2(px, -py) * 180 / Math.PI / Number(svg.dataset.k);
+    return Math.max(-AIM_DEGREES_MAX, Math.min(AIM_DEGREES_MAX, Math.round(a)));
+  }
+
+  /** While the dial or the slider is dragged: the model, the shown values and the lines; no rebuild. */
+  function aimLive(a, v) {
+    const { list, k } = focus;
+    const got = setArg(model, list, k, a, v);
+    const opt = optionsEl.querySelector(`.opt[data-arg="${a}"]`);
+    if (opt) {
+      const val = opt.querySelector('.aim-val');
+      if (val) val.textContent = a === 1 ? degreesText(got) : String(got);
+      if (a === 1) {
+        const needle = opt.querySelector('.dial-needle'), svg = opt.querySelector('.dial');
+        if (needle && svg) {
+          const cx = Number(svg.dataset.cx), cy = Number(svg.dataset.cy), K = Number(svg.dataset.k), na = (got * K * Math.PI) / 180;
+          needle.setAttribute('x2', (cx + Math.sin(na) * 48).toFixed(1));
+          needle.setAttribute('y2', (cy - Math.cos(na) * 48).toFixed(1));
+          svg.setAttribute('aria-valuenow', String(got));
+        }
+      }
+      if (a === 2) { const r = opt.querySelector('.aim-range'); if (r && Number(r.value) !== got) r.value = String(got); }
+    }
+    aimCheck = 0; // the lines follow at once
+    return got;
+  }
+
+  // --- the "as ordered" lines while the aiming chooser is open ---
+  const aimView = createAimView({ world, renderer, part: 3, root, cam });
+  const engineList = [], aimOrders = [], AP = new Float64Array(2);
+  let aimCheck = 0;
+  function updateAim(now, cssW, cssH) {
+    const step = focusedStep();
+    const row = step ? DIRECTIVES[step[0]] : null;
+    if (!open || tab !== 'options' || !row || row.key !== 'orders') { aimView.hide(); return; }
+    if (now - aimCheck > 250 || !aimView.shown) {
+      aimCheck = now;
+      listEngines(world, player, engineList);
+      aimOrders.length = 0;
+      let key = `${step[1]},${step[2]},${step[3]}:`;
+      for (const e of engineList) {
+        if (!e.ready) continue;
+        // In view: its tile on the canvas (with a margin).
+        if (!projectPoint(cam.viewProj, e.x + 0.5, e.y + 0.5, e.z, cssW, cssH, AP) || AP[0] < -60 || AP[1] < -60 || AP[0] > cssW + 60 || AP[1] > cssH + 60) continue;
+        aimOrders.push({ weapon: e, dir: step[1], deg: step[2], strength: step[3] });
+        key += `${e.slot}@${e.x},${e.y};`;
+      }
+      if (aimOrders.length) aimView.show(aimOrders, key); else aimView.hide();
+    }
+    aimView.place(cssW, cssH);
+  }
+
+  // The dial and the slider: dragged live, saved into the lists when let go.
+  let dialDrag = null;
+  optionsEl.addEventListener('pointerdown', (e) => {
+    const svg = e.target.closest('.dial');
+    if (!svg || !focusedStep()) return;
+    dialDrag = { id: e.pointerId, svg };
+    aimLive(1, dialValue(svg, e.clientX, e.clientY));
+    e.preventDefault();
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!dialDrag || e.pointerId !== dialDrag.id) return;
+    aimLive(1, dialValue(dialDrag.svg, e.clientX, e.clientY));
+  });
+  const endDial = (e) => {
+    if (!dialDrag || e.pointerId !== dialDrag.id) return;
+    dialDrag = null;
+    focus.arg = 1;
+    edited();
+  };
+  window.addEventListener('pointerup', endDial);
+  window.addEventListener('pointercancel', endDial);
+  optionsEl.addEventListener('input', (e) => {
+    const r = e.target.closest('.aim-range');
+    if (r && focusedStep()) aimLive(2, Number(r.value));
+  });
+  optionsEl.addEventListener('change', (e) => {
+    if (!e.target.closest('.aim-range') || !focusedStep()) return;
+    focus.arg = 2;
+    edited();
+  });
 
   function renderChecks() {
     check = checkModel(model);
@@ -853,6 +1027,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     }
     updatePreview(now);
     updateArrows();
+    updateAim(now, cssW, cssH);
     turnChips(false);
     if (endLabel.visible && endLabel.anchor) endLabel.place(cam, endLabel.anchor[0], endLabel.anchor[1], endLabel.anchor[2], cssW, cssH);
   }

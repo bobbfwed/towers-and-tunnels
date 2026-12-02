@@ -48,6 +48,7 @@ const TOP = new Uint8Array(256 * 3);
 const SIDE = new Uint8Array(256 * 3);
 const ALT = new Uint8Array(256 * 3);
 const ALT_SHARE = new Uint8Array(256);
+const CHECKER = new Uint8Array(256);   // 1: the alt colour on every other tile (fitted stones)
 const TURF = 255; // a colour slot no material uses: short grass banks (see palette.js)
 let GRASS_DARK = [0, 0, 0], GRASS_LIGHT = [0, 0, 0], ROAD = [0, 0, 0], FIELD = [0, 0, 0];
 let SHALLOW = [0, 0, 0], DEEP = [0, 0, 0];
@@ -55,12 +56,13 @@ let VARIATION = 0, DARK_PER_HALF = 0, DARK_ALLOW = 0, DARK_MAX = 0;
 
 /** Reads a look (see palette.js) into the tables the mesher uses. */
 export function setMeshLook(look) {
-  TOP.fill(255); SIDE.fill(255); ALT_SHARE.fill(0);
+  TOP.fill(255); SIDE.fill(255); ALT_SHARE.fill(0); CHECKER.fill(0);
   for (const [id, m] of Object.entries(look.materials)) {
     const i = Number(id) * 3;
     TOP.set(m.top, i);
     SIDE.set(m.side, i);
     if (m.alt) { ALT.set(m.alt, i); ALT_SHARE[Number(id)] = m.altShare; }
+    if (m.checker) CHECKER[Number(id)] = 1;
   }
   SIDE.set(look.turf, TURF * 3);
   GRASS_DARK = look.grassDark; GRASS_LIGHT = look.grassLight; ROAD = look.road; FIELD = look.field;
@@ -311,6 +313,7 @@ export function buildChunkMesh(world, cx, cy, out) {
         const i = m * 3;
         r = TOP[i]; g = TOP[i + 1]; b = TOP[i + 2];
         if (ALT_SHARE[m] > 0 && (hash4(x, y, tA, 7) & 15) < ALT_SHARE[m]) { r = ALT[i]; g = ALT[i + 1]; b = ALT[i + 2]; }
+        else if (CHECKER[m] && ((x + y) & 1)) { r = ALT[i]; g = ALT[i + 1]; b = ALT[i + 2]; }
       }
       const kNW = dark(pNW, hNW), kNE = dark(pNE, hNE), kSW = dark(pSW, hSW), kSE = dark(pSE, hSE);
       const ht = hash4(x, y, tA, 0);

@@ -5,9 +5,14 @@
 //     section has fallen"), which fades; a tap on it moves the camera there;
 //   - labels over the player's ruins waiting to be rebuilt: what it was and what has been
 //     delivered ("Wall section 12/30 stone"), shown when the camera is near.
+//   - (milestone 5) while enemy fighters hold the player's keep, "Keep held: 22 s" in the warning
+//     colour on the castle line, a message, and a red countdown ring round the keep in the 3D view;
+//     the same in a friendly colour while the player's fighters hold an enemy keep;
+//   - "Your door has fallen" when the door breaks.
 // Nothing here changes the world. Everything is written to the page only when it changed.
 
-import { PIECES, RESOURCES } from '../sim/constants.js';
+import { PIECES, RESOURCES, PIECE_DOOR, TICKS_PER_SECOND } from '../sim/constants.js';
+import { FX_ARC } from '../render/effects.js';
 import { castleInfo, createCastleInfo, listRuins } from '../sim/roster.js';
 import { P_STANDING } from '../sim/piece-store.js';
 import { pieceWords } from '../render/pieces.js';
@@ -40,7 +45,7 @@ export function healthShare(health, full) {
  * root: the HUD; bar: the resource bar's element (the castle line goes beside it). world, player,
  * pic(name, px). focus(x, y): move the camera there. cam: for the ruin labels.
  */
-export function createCastlePanels(root, bar, { world, player, pic, focus, cam }) {
+export function createCastlePanels(root, bar, { world, player, pic, focus, cam, renderer = null }) {
   // --- the castle line ---
   const row = document.createElement('div');
   row.className = 'top-row';
@@ -51,7 +56,9 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam }
   line.setAttribute('role', 'status');
   line.innerHTML = `
     <button type="button" class="cl-item" data-part="keep" title="The keep: tap to look at it">${pic('keep', 18)}<span class="cl-name">Keep</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>
-    <button type="button" class="cl-item" data-part="door" title="The door: tap to look at it">${pic('door', 18)}<span class="cl-name">Door</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>`;
+    <button type="button" class="cl-item" data-part="door" title="The door: tap to look at it">${pic('door', 18)}<span class="cl-name">Door</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>
+    <button type="button" class="cl-item cl-hold" data-part="held" hidden title="Enemy fighters stand by your keep: drive them off before the time runs out. Tap to look.">${pic('blades', 18)}<b class="cl-text"></b></button>
+    <button type="button" class="cl-item cl-hold friend" data-part="theirs" hidden title="Your fighters hold the enemy keep. Tap to look.">${pic('blades', 18)}<b class="cl-text"></b></button>`;
   row.appendChild(line);
   const parts = ['keep', 'door'].map((key) => {
     const el = line.querySelector(`[data-part="${key}"]`);
@@ -76,6 +83,12 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam }
   line.addEventListener('click', (e) => {
     const b = e.target.closest('.cl-item');
     if (!b) return;
+    if (b.dataset.part === 'held' || b.dataset.part === 'theirs') {
+      const c = world.castles[b.dataset.part === 'held' ? k : enemyHeld];
+      if (c) focus(c.x + 0.5, c.y + 0.5);
+      b.blur();
+      return;
+    }
     const at = partAt(b.dataset.part);
     if (at) focus(at.x, at.y);
     b.blur();
@@ -105,17 +118,60 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam }
     }
   }
 
+  // --- keeps being held (milestone 5) ---
+  const heldEl = line.querySelector('[data-part="held"]'), theirsEl = line.querySelector('[data-part="theirs"]');
+  const holdInfo = createCastleInfo();
+  let ringKey = '', enemyHeld = -1;
+  const wasHeld = [];
+  /** The hold counters of every castle: the line, the messages, the rings round the keeps. */
+  function refreshHolds() {
+    const rings = [];
+    let key = '', mine = 0, theirs = 0;
+    enemyHeld = -1;
+    for (let c = 0; c < world.castles.length; c++) {
+      castleInfo(world, c, holdInfo);
+      const hold = holdInfo.beaten ? 0 : holdInfo.hold;
+      const own = holdInfo.owner === player;
+      if (hold > 0) {
+        const left = Math.max(0, Math.ceil((holdInfo.holdTicks - hold) / TICKS_PER_SECOND));
+        if (own) mine = left; else { theirs = left; enemyHeld = c; }
+        const start = world.tick - hold;
+        key += `${c}:${start};`;
+        const pc = world.pieces, kp = holdInfo.keep;
+        if (kp >= 0) {
+          const x = pc.x[kp] + pc.sx[kp] / 2, y = pc.y[kp] + pc.sy[kp] / 2;
+          const r = Math.max(pc.sx[kp], pc.sy[kp]) / 2 + 2.6;
+          rings.push({ x, y, z: pc.z[kp] + 0.12, size: r / 0.86, rgb: own ? [255, 70, 48] : [120, 226, 130], alpha: 0.95, t0: start, life: holdInfo.holdTicks, shape: FX_ARC });
+        }
+        if (!wasHeld[c]) {
+          const cc = world.castles[c];
+          if (own) say('Your keep is being held', cc.x + 0.5, cc.y + 0.5);
+          else say('Your fighters hold the enemy keep', cc.x + 0.5, cc.y + 0.5, true);
+        }
+      }
+      wasHeld[c] = hold > 0;
+    }
+    const show = (el, secs, words) => {
+      const on = secs > 0;
+      if (el.hidden === on) el.hidden = !on;
+      if (on) { const t = `${words}: ${secs} s`; const b = el.querySelector('.cl-text'); if (b.textContent !== t) b.textContent = t; }
+    };
+    show(heldEl, mine, 'Keep held');
+    show(theirsEl, theirs, 'Enemy keep held');
+    if (key !== ringKey && renderer) { ringKey = key; renderer.effects.setMarks('keep', rings); }
+  }
+
   // --- messages ---
   const box = document.createElement('div');
   box.className = 'messages';
   box.setAttribute('aria-live', 'polite');
   root.appendChild(box);
   const shownMsgs = [];   // { el, until, x, y }
-  /** Shows a message; a tap on it calls focus(x, y). */
-  function say(text, x, y) {
+  /** Shows a message; a tap on it calls focus(x, y). good: good news (a friendly colour). */
+  function say(text, x, y, good = false) {
     const el = document.createElement('button');
     el.type = 'button';
-    el.className = 'panel message';
+    el.className = `panel message${good ? ' good' : ''}`;
     el.innerHTML = `<span>${esc(text)}</span><small>tap to look</small>`;
     el.addEventListener('click', () => { focus(x, y); el.blur(); });
     box.prepend(el);
@@ -139,7 +195,7 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam }
     }
     if (!mine) return;
     const at = (ev) => [ev.x + ev.sx / 2, ev.y + ev.sy / 2];
-    if (mine === 1) { const [x, y] = at(first); say(pieceMessage(first), x, y); return; }
+    if (mine === 1) { const [x, y] = at(first); say(first.kind === PIECE_DOOR ? 'Your door has fallen' : pieceMessage(first), x, y); return; }
     const [x, y] = at(first);
     say(`${mine} pieces of your castle have fallen`, x, y);
   }
@@ -175,7 +231,7 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam }
   function update(now, cssW, cssH, events) {
     if (events && events.length) onEvents(events);
     if (shownMsgs.length) ageMessages(now);
-    if (last < 0 || now - last >= REFRESH_MS) { last = now; refreshLine(); }
+    if (last < 0 || now - last >= REFRESH_MS) { last = now; refreshLine(); refreshHolds(); }
     if (lastRuins < 0 || now - lastRuins >= RUIN_REFRESH_MS) { lastRuins = now; refreshRuins(); }
     placeRuins(cssW, cssH);
   }

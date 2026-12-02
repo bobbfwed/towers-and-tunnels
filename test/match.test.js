@@ -28,20 +28,20 @@ function run(ticks, options = { seed: 1 }) {
   return { world, scrollIds, rises };
 }
 
-test('the match starts with eight valid starter scrolls per player, the first on the gate, recorded', () => {
+test('the match starts with ten valid starter scrolls per player, the first on the gate, recorded', () => {
   const { world, scrollIds } = createMatch({ seed: 1 });
   assert.equal(world.recording, true);
   assert.equal(world.rules.workerCap, 30);
   for (const c of world.castles) {
     const p = c.owner;
-    assert.equal(scrollIds[p].length, 8);
+    assert.equal(scrollIds[p].length, 10);
     assert.deepEqual(world.scrolls.filter((s) => s && s.owner === p).map((s) => s.name),
-      ['Woodcutter', 'Food gatherer', 'Stone hauler', 'Miner', 'Hut builder', 'Smelter crew', 'Wall mender', 'Moat digger']);
+      ['Woodcutter', 'Food gatherer', 'Stone hauler', 'Miner', 'Hut builder', 'Smelter crew', 'Wall mender', 'Moat digger', 'Gate guard', 'Siege crew']);
     assert.equal(world.gateScroll[p], scrollIds[p][0]);
     for (const def of starterScrolls(world, c)) assert.ok(checkScrollDef(def), def.name);
   }
-  // Eight creations and one gate per player, all at tick 0.
-  assert.equal(world.commandLog.length, 18);
+  // Ten creations and one gate per player, all at tick 0.
+  assert.equal(world.commandLog.length, 22);
   assert.ok(world.commandLog.every((e) => e.tick === 0));
   // ?workers=N: N in all, half per castle.
   assert.equal(buildMatchWorld({ seed: 1, workers: 200 }).rules.workerCap, 100);
@@ -93,7 +93,7 @@ test('the economy match starts with ten workers spread over the jobs, a smelter 
     const p = c.owner;
     const followers = scrollIds[p].map((id) => world.scrolls.find((s) => s && s.owner === p && s.id === id).followers);
     assert.deepEqual(followers.slice(0, ECONOMY.startJobs.length), ECONOMY.startJobs);
-    assert.deepEqual(followers.slice(ECONOMY.startJobs.length), [0, 0], 'nobody on the wall mender and the moat digger');
+    assert.deepEqual(followers.slice(ECONOMY.startJobs.length), [0, 0, 0, 0], 'nobody on the wall mender, the moat digger, the gate guard and the siege crew');
     const smelters = listBuildings(world, p).filter((b) => b.type === OBJ_SMELTER && b.finished);
     // Milestone 4: the map generator puts one beside each gate; the match adds none of its own.
     assert.equal(smelters.length, 1, 'a finished smelter beside the gate');
@@ -191,3 +191,38 @@ test('the wall mender mends a damaged door with wood and a damaged wall section 
   assert.equal(pc.health[c.door], pc.full[c.door], 'the door is mended');
   assert.equal(pc.health[wall], pc.full[wall], 'the wall section is mended');
 });
+
+// ---------------------------------------------------------------------------------------------
+// Milestone 5: ten untouched minutes, with the stand-in opponent's guards and raiders.
+// ---------------------------------------------------------------------------------------------
+
+for (const seed of [1, 2, 3]) {
+  test(`the economy, seed ${seed}: ten untouched minutes still grow player 0's castle; the stand-in opponent posts guards and sends raiders; the log replays`, async () => {
+    const { GUARDS_FROM, RAID_FROM } = await import('../src/bots/demo.js');
+    const { world } = createMatch({ seed, economy: true });
+    const bot = createDemoBot({ world, player: 1, issue: (c) => applyCommand(world, c) });
+    const R = RESOURCES.length, rises = new Int32Array(R);
+    let prev = world.stock.slice(0, R);
+    for (let t = 0; t < 12000; t++) {
+      stepWorld(world);
+      bot.afterTick();
+      for (let r = 0; r < R; r++) if (world.stock[r] > prev[r]) rises[r]++;
+      prev = world.stock.slice(0, R);
+    }
+    let alive = 0;
+    const ws = world.workers;
+    for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === 0) alive++;
+    // (The raiders may kill a few at the gate: on seed 2 they kill nine and break the door.)
+    assert.ok(alive >= 15, `player 0: ${alive} workers after ten minutes`);
+    for (const r of [RES_WOOD, RES_FOOD, RES_STONE]) assert.ok(rises[r] > 6, `player 0: no ${RESOURCES[r].name} coming in`);
+    assert.equal(world.over, null, 'the match runs on');
+    // The opponent's commands: guards from about four minutes, a party from about eight.
+    const log = world.commandLog;
+    assert.ok(log.some((e) => e.tick >= GUARDS_FROM && e.command.t === 'assign' && e.command.p === 1), 'gate guards handed out');
+    const raid = log.find((e) => e.command.t === 'createScroll' && e.command.p === 1 && e.command.scroll.name === 'Raiders');
+    assert.ok(raid && raid.tick >= RAID_FROM, 'a raiding party written');
+    assert.ok(log.some((e) => e.tick >= RAID_FROM && e.command.t === 'assign' && e.command.p === 1 && e.command.workers.length > 1), 'and sent');
+    const replay = replayCommands(buildMatchWorld({ seed, economy: true }), JSON.parse(JSON.stringify(log)), 12000);
+    assert.equal(stateChecksum(replay), stateChecksum(world));
+  });
+}

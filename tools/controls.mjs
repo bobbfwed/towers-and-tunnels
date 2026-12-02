@@ -262,7 +262,7 @@ async function main() {
   });
   await check('Save keeps the scroll on the shelf', async () => {
     await press('.ed-save');
-    const ok = !(await js('__tt.editor.isOpen')) && (await js('__tt.scrolls.length')) === 9;
+    const ok = !(await js('__tt.editor.isOpen')) && (await js('__tt.scrolls.length')) === 11;
     return ok;
   });
   await check('Cancel and Escape close the editor', async () => { await press('.card-new'); await press('.ed-cancel'); const a = !(await js('__tt.editor.isOpen')); await press('.card-new'); await key('Escape', 'Escape'); return a && !(await js('__tt.editor.isOpen')); });
@@ -317,6 +317,96 @@ async function main() {
   });
   await check('the roster selects the workers on a scroll', async () => { await press('.shelf-roster'); await js('__tt.select([])'); await js('(() => { const b = [...document.querySelectorAll(".ro-count")].sort((x, y) => Number(y.textContent) - Number(x.textContent))[0]; b.dataset.pick = "1"; })()'); await press('.ro-count[data-pick]'); const n = await js('__tt.selected.length'); await press('.ro-close'); return n > 0; });
 
+  // --- milestone 5: fighting and siege ---
+  const lastRow = '.ed-list.main .row:nth-last-child(1 of .row)';
+  /** Adds directive d from the palette and opens the chooser of its option `arg`. */
+  async function addAndOpen(d, arg = 0) {
+    await press('.ed-tabs [data-tab="palette"]');
+    await press(`.pal[data-d="${d}"]`);
+    await press(`${lastRow} .chip[data-arg="${arg}"]`);
+  }
+  const lastStep = () => js('__tt.editor.model.lists[0].at(-1)');
+  await check('the palette has Fight and Siege groups', async () => {
+    await key('Escape', 'Escape'); await press('.card-new');
+    const g = await js('[...document.querySelectorAll(".pal-group > b")].map((b) => b.textContent)');
+    return { ok: g.includes('Fight') && g.includes('Siege') && !g.includes('More'), note: g.join(', ') };
+  });
+  await check('Make weapon\'s chooser picks a sword', async () => { await addAndOpen(15); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="2"]'); const s = await lastStep(); return { ok: s[0] === 15 && s[1] === 2, note: String(s) }; });
+  await check('Attack\'s chooser picks siege weapons', async () => { await addAndOpen(18); const n = await js('document.querySelectorAll(".ed-options .opt[data-arg=\\"0\\"] .choices button").length'); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="5"]'); const s = await lastStep(); return { ok: n === 6 && s[1] === 5, note: `${n} choices, ${s}` }; });
+  await check('Assemble\'s chooser picks a trebuchet', async () => { await addAndOpen(19); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="1"]'); return (await lastStep())[1] === 1; });
+  await check('Make ammunition\'s chooser picks fire pots', async () => { await addAndOpen(20); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="1"]'); return (await lastStep())[1] === 1; });
+  await check('Reinforce castle\'s chooser picks the ground', async () => { await addAndOpen(12); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="1"]'); return (await lastStep())[1] === 1; });
+  await check('Carry orders: the compass picks E', async () => { await addAndOpen(22, 0); await press('.ed-options .rose-dir[data-v="2"]'); return (await lastStep())[1] === 2; });
+  await check('Carry orders: the degree buttons step by 5 and by 1', async () => {
+    await press('.ed-options .aim-deg .nb[data-step="5"]'); await press('.ed-options .aim-deg .nb[data-step="5"]'); await press('.ed-options .aim-deg .nb[data-step="-1"]');
+    const s = await lastStep(); return { ok: s[2] === 9, note: String(s) };
+  });
+  await check('Carry orders: dragging the dial sets the degrees', async () => {
+    const r = await js('(() => { const e = document.querySelector(".ed-options .dial"); const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()');
+    const x0 = r[0] + r[2] * 0.5, y0 = r[1] + r[3] * 0.3, x1 = r[0] + r[2] * 0.12, y1 = r[1] + r[3] * 0.55;
+    if (touch) await swipe([[x0, y0]], [[x1, y1]], { steps: 6 }); else await drag(x0, y0, x1, y1, { steps: 6 });
+    const s = await lastStep(); return { ok: s[2] < -10, note: String(s) };
+  });
+  await check('Carry orders: the 0° button and the strength buttons and slider', async () => {
+    await press('.ed-options .aim-deg .nb.zero');
+    await press('.ed-options .aim-str .nb[data-step="10"]'); await press('.ed-options .aim-str .nb[data-step="-1"]');
+    const a = await lastStep();
+    const r = await js('(() => { const e = document.querySelector(".ed-options .aim-range"); const b = e.getBoundingClientRect(); return [b.left, b.top + b.height / 2, b.width]; })()');
+    await (touch ? tap(r[0] + r[2] * 0.9, r[1]) : click(r[0] + r[2] * 0.9, r[1]));
+    const b = await lastStep();
+    return { ok: a[2] === 0 && a[3] === 59 && b[3] > 80, note: `${a} then ${b}` };
+  });
+  await check('Carry orders: the "as ordered" line shows from a weapon in view', async () => {
+    await js(`(async () => { const m = await import('/tools/scenes.js'); window.__cat = m.weapon(0, 0, 70, 73, 2, 0, 50, 6, 0); __tt.setCamera({ x: 80, y: 74, distance: 60, turn: 0, tilt: 55 }); await __tt.frames(30); })()`);
+    const n = await js('document.querySelectorAll(".aim-label:not([hidden])").length');
+    await press('.ed-cancel');
+    return { ok: n >= 1, note: `${n} lines` };
+  });
+  await check('a tap on a siege weapon selects it and shows its line', async () => {
+    await js('__tt.select([]); __tt.setCamera({ x: 74, y: 76, distance: 26, turn: 0, tilt: 50 })'); await frames(8);
+    const p = await js('__tt.engineScreen(window.__cat)');
+    if (!p) throw new Error('weapon not on screen');
+    await click(p[0], p[1]);
+    const sel = await js('__tt.siege.selected'), text = await js('__tt.siege.lineText');
+    return { ok: sel === (await js('window.__cat')) && text.includes('Orders'), note: text.slice(0, 80) };
+  });
+  await check('"Edit a runner\'s orders" opens the editor with the weapon\'s orders', async () => {
+    await press('.en-runner');
+    const m = await js('__tt.editor.isOpen && __tt.editor.model.lists[0].some((s) => s[0] === 22)');
+    await press('.ed-cancel');
+    return m;
+  });
+  await check('Escape deselects the weapon', async () => {
+    if (touch) { await js('__tt.selectEngine(window.__cat)'); await click(W * 0.5, H * 0.3); return (await js('__tt.siege.selected')) === -1; }
+    await js('__tt.selectEngine(window.__cat)'); await frames(2); await key('Escape', 'Escape'); return (await js('__tt.siege.selected')) === -1;
+  });
+  await check('the roster\'s Siege part selects a weapon', async () => {
+    await press('.shelf-roster');
+    const n = await js('document.querySelectorAll(".ro-engine").length');
+    if (n) await press('.ro-engine');
+    return { ok: n > 0 && (await js('__tt.siege.selected')) >= 0 && !(await js('__tt.roster.isOpen')), note: `${n} weapons` };
+  });
+  await check('a weapon ready gives a message', async () => {
+    await js(`(async () => { const { addEngineSite, deliverToEngine } = await import('/src/sim/engines.js'); const W = __tt.world; const e = addEngineSite(W, 0, 0, 66, 72, 2); __tt.pause(false); await __tt.frames(20); deliverToEngine(W, e, 0, 30); await __tt.frames(30); __tt.pause(true); })()`);
+    const msgs = await js('[...document.querySelectorAll(".message span")].map((e) => e.textContent)');
+    return { ok: msgs.some((t) => t.includes('is ready')), note: msgs.join(' / ') };
+  });
+  await check('a keep being held shows on the castle line; a tap goes there', async () => {
+    await js(`(async () => { const m = await import('/tools/scenes.js'); m.scene('hold'); __tt.pause(false); for (let k = 0; k < 60; k++) { __tt.runTicks(2); await __tt.frames(1); } __tt.pause(true); __tt.setCamera({ x: 120, y: 120 }); await __tt.frames(4); })()`);
+    const t = await js('document.querySelector(".cl-hold[data-part=held]").hidden ? "" : document.querySelector(".cl-hold[data-part=held]").textContent.trim()');
+    if (t) await press('.cl-hold[data-part="held"]');
+    const c = await camera(), k = await js('__tt.world.castles[0]');
+    return { ok: t.startsWith('Keep held') && Math.hypot(c.x - k.x, c.y - k.y) < 6, note: t };
+  });
+  await check('the end panel: Look around closes it, the view still moves', async () => {
+    await js(`(async () => { const c = await import('/src/sim/conquest.js'); c.beatCastle(__tt.world, 1, 2); await __tt.frames(6); })()`);
+    const open = await js('__tt.endPanel.open');
+    await press('.end-look');
+    const a = await camera();
+    if (touch) await swipe([[mx, my]], [[mx + 100, my + 30]]); else await drag(mx, my, mx + 100, my + 30);
+    return { ok: open && !(await js('__tt.endPanel.open')) && moved(a, await camera(), ['x', 'y']) };
+  });
+
   // --- underground ---
   if (!touch) for (const [code, k, mode] of [['Digit2', '2', 1], ['Digit3', '3', 2], ['Digit1', '1', 0]]) await check(`key ${k} switches the view`, async () => { await key(code, k); return (await js('__tt.view.mode')) === ['surface', 'cut', 'xray'][mode]; });
   for (const [m, mode] of [['1', 1], ['2', 2], ['0', 0]]) await check(`the ${['Surface', 'Cutaway', 'X-ray'][mode]} button`, async () => { await press(`.ug-switch [data-mode="${m}"]`); await frames(4); return (await js('__tt.view.mode')) === ['surface', 'cut', 'xray'][mode]; });
@@ -331,6 +421,17 @@ async function main() {
   });
   if (!touch) await check('F3 shows the statistics', async () => { const a = await js('document.querySelector(".stats").hidden'); await key('F3', 'F3'); const b = await js('document.querySelector(".stats").hidden'); await key('F3', 'F3'); return a !== b; });
   await check('the statistics button shows them', async () => { const a = await js('document.querySelector(".stats").hidden'); await press('.stats-toggle'); const b = await js('document.querySelector(".stats").hidden'); await press('.stats-toggle'); return a !== b; });
+
+  await check('the end panel: New match starts again with another seed', async () => {
+    await js('__tt.endPanel.element.hidden = false');
+    // (No frames waited for after the press: the page goes away.)
+    const c = await centre('.end-new');
+    if (!c) throw new Error('no New match button');
+    if (touch) { await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touchPoint(c[0], c[1])] }); await sleep(40); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
+    else { await mouse('mouseMoved', c[0], c[1]); await mouse('mousePressed', c[0], c[1], { button: 'left', buttons: 1, clickCount: 1 }); await mouse('mouseReleased', c[0], c[1], { button: 'left', clickCount: 1 }); }
+    for (let i = 0; i < 60; i++) { await sleep(250); try { if (await js('location.search.includes("seed=2") && !!(window.__tt && __tt.ready)')) return true; } catch { /* loading */ } }
+    return { ok: false, note: await js('location.search').catch(() => '?') };
+  });
 
   let fail = 0;
   for (const r of results) { if (!r.ok) fail++; console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.note ? `  (${r.note})` : ''}`); }

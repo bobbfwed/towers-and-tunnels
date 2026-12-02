@@ -13,6 +13,8 @@ import { createPieceLayer } from './pieces.js';
 import { createFigureLayer } from './figures.js';
 import { createMarkerLayer } from './markers.js';
 import { createTrailLayer } from './trail.js';
+import { createEngineLayer } from './engines.js';
+import { createEffectsLayer } from './effects.js';
 import { createUnderground } from './underground.js';
 import { setAspect } from './camera.js';
 import { deviceName, VARIANT_PLAIN, VARIANT_CUT, VARIANT_GHOST } from './gl.js';
@@ -54,6 +56,8 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   const figures = createFigureLayer(gl, world, look);
   const markers = createMarkerLayer(gl, world, { scale: markerScale });
   const trail = createTrailLayer(gl); // the scroll editor's marks on the ground (empty otherwise)
+  const engines = createEngineLayer(gl, world, look); // siege weapons and their sites (milestone 5)
+  const effects = createEffectsLayer(gl, world);      // shots, hits, landing rings, keep rings
   let underground = null; // made the first time a view needs it
   const haze = look.haze;
 
@@ -163,6 +167,8 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     terrain.update(cam.x, cam.y, terrain.ready ? REBUILD_BUDGET_MS : START_BUDGET_MS, stats);
     objects.update(stats);
     pieces.update(time, alpha, view.player);
+    engines.update();
+    effects.update(alpha);
     figures.update(cam, alpha, dt, canvas.clientHeight || 1);
     stats.figures = figures.stats.drawn;
     stats.figureMs = figures.stats.ms;
@@ -203,6 +209,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     gl.disable(gl.CULL_FACE); // models may hang parts upside down
     objects.draw(cam, stats, view);
     pieces.draw(cam, stats, view);
+    engines.draw(cam, alpha, stats, view);
     if (mode === VIEW_CUT) underground.drawCutFace(cam, stats, view);
 
     if (mode !== VIEW_XRAY) {
@@ -231,6 +238,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     gl.enable(gl.CULL_FACE);
     terrain.drawWater(cam, time, stats, view);
     gl.disable(gl.CULL_FACE);
+    effects.draw(cam, alpha, stats, view);
     if (mode === VIEW_XRAY) {
       // The plan of what is known underground, over the ghost; then the workers on top of
       // everything (bright underground, faint on the surface), so the depth starts afresh.
@@ -262,7 +270,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   }
 
   return {
-    gl, stats, draw, figures, markers, trail, pieces, setView, view,
+    gl, stats, draw, figures, markers, trail, pieces, engines, effects, setView, view,
     get underground() { return underground; },
     get ready() { return terrain.ready && objects.ready && pieces.ready; },
     get lost() { return lost; },

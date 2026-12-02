@@ -43,11 +43,15 @@ export const COLOURS = {
   glow: [255, 168, 60],
   glowHot: [255, 232, 140],
   soot: [76, 74, 78],
+  // Milestone 5: siege weapons (engine-models.js).
+  iron: [104, 108, 120],
+  wheel: [110, 76, 46],
 };
 
-// The colour of each resource (by index in RESOURCES: wood, stone, iron ore, food, sulfur): the
+// The colour of each resource (by index in RESOURCES: wood, stone, iron ore, food, sulfur, iron,
+// shot, fire pots): the
 // boxes a worker carries, piles on the ground, the icons of the resource bar.
-export const RESOURCE_COLOURS = [[206, 150, 86], [172, 174, 180], [118, 86, 78], [222, 72, 66], [242, 208, 60], [196, 204, 216]];
+export const RESOURCE_COLOURS = [[206, 150, 86], [172, 174, 180], [118, 86, 78], [222, 72, 66], [242, 208, 60], [196, 204, 216], [128, 130, 138], [96, 62, 50]];
 
 // Team colours by owner (the keep's variant): 0 blue, 1 red, then more for 8 players.
 export const TEAM_COLOURS = [
@@ -318,7 +322,10 @@ export const FIGURE = {
 // tier, and the bare pick head only when a worker with no tool digs. Same units as FIGURE.
 export const PICK = {
   scale: FIGURE.scale,
-  colours: { wood: [150, 104, 62], iron: [132, 136, 146] },
+  colours: {
+    wood: [150, 104, 62], iron: [132, 136, 146],
+    shaft: [128, 88, 52], steel: [218, 226, 236], grip: [70, 46, 30], gold: [196, 160, 66],
+  },
   boxes: [
     { part: 'armR', colour: 'wood', band: 'handle', min: [-0.235, -0.06, 0.63], max: [-0.165, 0.8, 0.7],
       faces: 'top bottom front left right' },                                       // handle
@@ -326,9 +333,18 @@ export const PICK = {
     { part: 'armR', colour: 'iron', band: 'axeHead', min: [-0.23, 0.54, 0.36], max: [-0.17, 0.8, 0.66], top: [0.03, 0.06] },   // axe blade
     { part: 'armR', colour: 'iron', band: 'shovelHead', min: [-0.33, 0.78, 0.62], max: [-0.07, 1.12, 0.7], top: [0.1, 0.17] }, // shovel blade
     { part: 'body', colour: 'load', min: [-0.21, 0.27, 0.7], max: [0.21, 0.6, 1.0] },          // the load
+    // Milestone 5: the hand weapon, in the left hand (the tool is in the right). In the rest pose
+    // both point forward from the hand; the shader turns them about `handL`: a spear carried
+    // upright and levelled at the foe in a fight, a sword carried point down and swung.
+    { part: 'armL', colour: 'shaft', band: 'spear', min: [0.335, -0.62, 0.64], max: [0.395, 1.3, 0.7] },       // spear shaft
+    { part: 'armL', colour: 'steel', band: 'spear', spike: { from: [0.365, 1.22, 0.67], to: [0.365, 1.66, 0.67], width: 0.17 } }, // its point
+    { part: 'armL', colour: 'grip', band: 'sword', min: [0.335, -0.1, 0.635], max: [0.395, 0.13, 0.705] },     // sword grip
+    { part: 'armL', colour: 'gold', band: 'sword', min: [0.3, 0.13, 0.565], max: [0.43, 0.19, 0.775] },        // crossguard
+    { part: 'armL', colour: 'steel', band: 'sword', min: [0.342, 0.19, 0.615], max: [0.388, 0.98, 0.725] },  // blade
   ],
   loadAnchor: [0, 0.43, 0.85],
   hand: [-0.2, 0, 0.665],
+  handL: [0.365, 0, 0.67],
   holdShift: [-0.27, 0.14, 0.05],   // where a held tool goes from there: out beside the arm, a little forward
   // Tool heads by tier (wooden, stone, iron): wood brown, stone grey, pale steel.
   tierColours: [[150, 104, 62], [146, 148, 154], [204, 212, 224]],

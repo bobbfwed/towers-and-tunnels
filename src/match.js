@@ -19,7 +19,13 @@
 //                  a ditch of five tiles, dug one tile at a time toward the road, then home. It
 //                  is measured from the gate tile, so it is for a worker standing on the gate (a
 //                  new one, or one waiting there); handed out twice, the second walks into the ditch
-// (The last two are for trying the castle directives at once; nobody follows them at the start.)
+//   Gate guard     (milestone 5) a spear made at the gate, a few tiles out of the gate, Guard here
+//   Siege crew     Fire siege weapon for as long as there is ammunition, Go home, Make ammunition
+//                  (plain shot), Supply weapon, Repeat. Supply and Fire find a weapon within the
+//                  area around the worker, so this suits a weapon standing near the castle (or a
+//                  worker handed it beside one)
+// (The last four are for trying the castle, fighting and siege directives at once; nobody follows
+// them at the start, and the stand-in bot never puts them on the gate.)
 //
 // With the economy on (the page's match; the benchmark leaves it off) a new worker costs food,
 // each player starts with some stock and ten workers, and the first workers are spread over the
@@ -46,8 +52,9 @@ import { spawnWorker, workerHandle } from './sim/workers.js';
 import { compassDir } from './sim/directives.js';
 import {
   D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT, D_BUILD, D_SMELT, D_MAKE_TOOL,
-  D_REBUILD, D_MOAT, DROP_AT_STORE,
+  D_REBUILD, D_MOAT, DROP_AT_STORE, D_MAKE_WEAPON, D_GUARD, D_FIRE, D_MAKE_AMMO, D_SUPPLY,
 } from './sim/directive-table.js';
+import { WEAPON_SPEAR, AMMO_SHOT } from './sim/constants.js';
 
 export const DEFAULT_WORKERS_PER_CASTLE = 30;
 // The economy of the page's match. Tuned (by running untouched matches on seeds 1 to 6) so that a
@@ -96,6 +103,8 @@ const MINER_GALLERY_MORE = 16;   // room for the gallery to go on once the first
 // a tower, where the map generator puts no tree, crop or boulder, so Dig moat always can dig.
 const FRONT_WALL = 7, GATE_OUT = 11;
 const MOAT_FROM = 6, MOAT_TILES = 5;
+const GUARD_OUT = 3;             // tiles out of the gate a gate guard stands
+const WEAPON_TRY_TICKS = 6 * TICKS_PER_SECOND; // making a spear takes two seconds at the store; room to walk to it
 
 /** The one of the 8 compass directions closest in angle to the vector (vx, vy). */
 export function nearestDir(vx, vy) {
@@ -343,6 +352,16 @@ export function starterScrolls(world, castle) {
       step(D_MOVE, (out + 4) & 7, 0, 0, LIMIT_TILES, GATE_OUT - FRONT_WALL - 1),
       step(D_MOVE, (moatSide + 4) & 7, 0, 0, LIMIT_TILES, 1), step(D_MOAT), step(D_REPEAT, 2, MOAT_TILES - 1),
       HOME,
+    ] },
+    // Milestone 5. A spear at the gate (a moment's try: a stock that cannot pay costs a moment),
+    // a few tiles out, then it stands guard there for good.
+    { name: 'Gate guard', colour: 1, main: [
+      step(D_MAKE_WEAPON, WEAPON_SPEAR, 0, 0, LIMIT_TICKS, WEAPON_TRY_TICKS),
+      step(D_MOVE, out, 0, 0, LIMIT_TILES, GUARD_OUT),
+      step(D_GUARD),
+    ] },
+    { name: 'Siege crew', colour: 3, main: [
+      step(D_FIRE, 0), HOME, step(D_MAKE_AMMO, AMMO_SHOT), step(D_SUPPLY), step(D_REPEAT, 0, 0),
     ] },
   ];
 }

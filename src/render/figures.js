@@ -9,11 +9,21 @@
 // figure, and blends figure into pin by its size on screen. No work per limb on the main
 // thread, and nothing is allocated per frame.
 //
-// Record: x y z (the drawn soles), turn (radians, as in boxes.js), walk phase (radians),
-// shadow height, shadow slope east and south (float32 each); then four bytes: team | seed << 3,
-// gait (how much it walks, 0 to 255), fall pose, drown pose; then four more: dig pose,
+// Record (48 bytes): x y z (the drawn soles), turn (radians, as in boxes.js), walk phase
+// (radians), shadow height, shadow slope east and south (float32 each); then four bytes: team |
+// seed << 3, gait (how much it walks, 0 to 255), fall pose, drown pose; then four more: dig pose,
 // underground (255 when the worker has a roof over its head, for the X-ray), load (0 for none,
-// else the resource + 1), tool (0 for none, else 1 + kind * 3 + tier).
+// else the resource + 1), tool (0 for none, else 1 + kind * 3 + tier); then (milestone 5) four
+// more: its hand weapon (HAND_WEAPONS index), the fighting pose (0 to 255: 255 trading blows,
+// about 150 walking at its foe), how far its blow has gone (255 at the blow, running down to 0
+// before the next), the flash of being struck; and four more: dying (0 to 255) and three spare.
+//
+// Fighting (milestone 5): a worker with a foe turns to face it; the left arm, which holds the
+// weapon (a spear levelled at the foe, a sword raised and brought down, or a fist), strikes in
+// time with its real blows (the rules' blow timer). A worker struck flashes red for a moment. A
+// worker that dies tips over backward and fades out in under a second: a small fixed pool of
+// "dying" records drawn after the live ones (nothing is done when nobody dies). The crew of a
+// siege weapon turn to face it.
 //
 // The second small mesh (PICK in models.js) holds what a worker has in its hands: its tool (an
 // axe or a shovel, the head coloured by tier; held upright, swung when digging), the bare pick of
@@ -35,8 +45,9 @@
 // at a capped speed a little above the walking pace, so jumps become short glides; the facing
 // turns over a few frames; the poses fade in and out.
 
-import { W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIR_DX, DIR_DY, DROWN_TICKS, LEVELS, WATER, TOOL_NONE, RESOURCES } from '../sim/constants.js';
-import { workerPosition } from '../sim/workers.js';
+import { W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIR_DX, DIR_DY, DROWN_TICKS, LEVELS, WATER, TOOL_NONE, RESOURCES, BLOW_TICKS, WEAPON_HANDS } from '../sim/constants.js';
+import { workerPosition, workerFromHandle, FIGHT_NONE, FIGHT_STRIKE, NO_FOE } from '../sim/workers.js';
+import { ENGINE_READY } from '../sim/engine-store.js';
 import {
   createVariants, createBuffer, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms, VIEW_GLSL,
   setViewUniforms, VARIANT_PLAIN,
@@ -46,7 +57,7 @@ import { buildFigureMesh, FIGURE_VERTEX_BYTES } from './figure-mesh.js';
 import { standHeight, floorBelow } from './standing.js';
 import { groundTop } from './ground.js';
 
-export const RECORD_BYTES = 40;
+export const RECORD_BYTES = 48;
 
 const RECORD_FLOATS = RECORD_BYTES / 4;
 
@@ -71,12 +82,17 @@ const TURN_RATE = 16;      // per second: how quickly the facing catches up
 const GAIT_RATE = 9;       // per second: walking pose in and out
 const POSE_RATE = 10;      // per second: falling and drowning poses in and out
 const STRIDE = 2 * Math.PI * 1.05; // walk phase per tile walked: about one full stride a tile
+const FIGHT_RATE = 9;      // per second: the fighting pose in and out
+const FLASH_FADE = 3.2;    // per second: the red flash of a blow fades
+const GHOSTS = 24;         // dying figures drawn at once at most (a fixed budget)
+const GHOST_LIFE = 0.85;   // seconds a dying figure takes to tip over and fade
 
 const TWO_PI = 2 * Math.PI;
 // The figure faces +y in its own space; turn t sends +y to (-sin t, cos t).
 const TURN_OF_DIR = Float64Array.from(DIR_DX, (dx, d) => Math.atan2(-dx, DIR_DY[d]));
 
 const s = FIGURE.scale, J = FIGURE.joints, B = FIGURE.bands, C = FIGURE.colours;
+const HAND_L = PICK.handL;
 const LOAD_ANCHOR = PICK.loadAnchor;
 const v3 = (a) => `vec3(${(a[0] * s).toFixed(4)}, ${(a[1] * s).toFixed(4)}, ${(a[2] * s).toFixed(4)})`;
 const rgb = (c) => `vec3(${(c[0] / 255).toFixed(4)}, ${(c[1] / 255).toFixed(4)}, ${(c[2] / 255).toFixed(4)})`;
@@ -88,6 +104,8 @@ layout(location = 4) in vec4 iPlace;  // x y z turn
 layout(location = 5) in vec4 iMore;   // phase, shadow height, shadow slope x, y
 layout(location = 6) in vec4 iFlags;  // team and seed, gait, fall, drown
 layout(location = 7) in vec4 iPose;   // dig, underground, load (resource + 1), tool (1 + kind * 3 + tier)
+layout(location = 8) in vec4 iFight;  // hand weapon, fighting pose, blow, flash of being struck
+layout(location = 9) in vec4 iDie;    // dying, spare
 uniform mat4 uViewProj;
 uniform float uPxPerUnit;             // CSS pixels per world unit at distance 1
 // 1 when the figure is big enough on screen to draw, 0 when only its pin should show.
@@ -119,6 +137,8 @@ flat out float vBand;
 flat out float vDetail;
 flat out float vUnder;
 flat out vec3 vTeam;
+flat out float vFlash;
+flat out float vDie;
 
 // Swing about the side axis through o: a positive angle moves what hangs below o forward.
 vec3 swing(vec3 p, vec3 o, float a) {
@@ -140,7 +160,9 @@ void main() {
   float carry = iPose.z > 0.002 ? 1.0 : 0.0;
   vColour = role == 1 ? uTunic[team] : role == 2 ? uHood[team] : role == 3 ? uLoad[loadRes] : aColour.rgb;
   vTeam = uHood[team];
-  if (uSeeThrough > 0.5 && (float(team) != uPlayer || iPose.y > 0.5)) {
+  vFlash = iFight.w;
+  vDie = iDie.x;
+  if (uSeeThrough > 0.5 && (float(team) != uPlayer || iPose.y > 0.5 || iDie.x > 0.0)) {
     // The see-through pass shows only the player's own workers above ground.
     vWorld = vec3(0.0); vLocal = vec3(0.0); vBand = 0.0; vDetail = 0.0; vUnder = 0.0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
@@ -207,12 +229,37 @@ void main() {
   nod = mix(nod, 0.35, drown); // a positive swing tips what is above the neck back
   dz = mix(dz, 0.07 * sin(t * 4.5), drown);
 
+  // Fighting: the left arm, which holds the weapon, strikes in time with the real blows (blow is
+  // 1 just after one, running down to 0 before the next): a spear drawn back and thrust, a sword
+  // raised over the head and brought down, a fist pulled back and punched. Feet planted apart,
+  // leaning into the blow; the right arm up a little for balance.
+  int wcode = int(iFight.x * 255.0 + 0.5);
+  float fk = iFight.y, blow = iFight.z;
+  float hitOut = smoothstep(0.5, 0.92, blow);
+  float armFight = wcode == 2 ? mix(2.75, 0.7, hitOut) : wcode == 1 ? mix(0.9, 1.6, hitOut) : mix(0.5, 1.65, hitOut);
+  float still = fk * (1.0 - gait);
+  armL = mix(armL, armFight, fk);
+  armR = mix(armR, 0.55 - 0.2 * hitOut, fk * (1.0 - carry));
+  legL = mix(legL, 0.3, still);
+  legR = mix(legR, -0.22, still);
+  lean = mix(lean, 0.04 + 0.2 * hitOut, fk);
+  roll = mix(roll, (wcode == 2 ? 0.1 : 0.05) * (hitOut - 0.5), fk);
+
   vec3 p = aPos;
   // The pick shrinks into the shoulder when the worker is not digging; the box into the chest
   // when it carries nothing (or is digging, falling or drowning).
   if (uTool > 0.5) {
     if (role == 3) p = ${v3(LOAD_ANCHOR)} + (p - ${v3(LOAD_ANCHOR)}) * carry * (1.0 - max(dig, max(fall, drown)));
-    else {
+    else if (part == 4) {
+      // The hand weapon (band 1 the spear's parts, band 2 the sword's), shown by the weapon held.
+      // Turned about the left hand: a spear carried upright and levelled at the foe in a fight
+      // (turned against the arm, so it stays level as the arm thrusts); a sword resting on the
+      // shoulder, then following the arm through the swing.
+      float show = (band == 1 ? (wcode == 1 ? 1.0 : 0.0) : band == 2 ? (wcode == 2 ? 1.0 : 0.0) : 0.0) * (1.0 - max(fall, drown));
+      float hold = band == 1 ? mix(1.45, 0.06 - armL, fk) : mix(2.0, mix(-0.15, -0.85, hitOut), fk);
+      p = swing(p, ${v3(HAND_L)}, hold);
+      p = ${v3(J.armL)} + (p - ${v3(J.armL)}) * show;
+    } else {
       // The tool: 0 none, else 1 + kind * 3 + tier (kind 0 axe, 1 shovel). The bare pick head
       // shows only on a digger with no tool; the handle on a digger or anyone holding a tool.
       int code = int(iPose.w * 255.0 + 0.5);
@@ -239,6 +286,11 @@ void main() {
   if (part != 2 && part != 3) p = swing(p, ${v3(J.hip)}, -lean);
   p = tip(p, ${v3(J.hip)}, roll);
   p.z += dz;
+  // Dying: the whole figure tips over backward about its heels (and fades: the fragment shader).
+  if (iDie.x > 0.0) {
+    float d = iDie.x;
+    p = swing(p, vec3(0.0, -0.2, 0.0), 1.5 * (1.0 - (1.0 - d) * (1.0 - d) * (1.0 - d)));
+  }
   p *= k; // shrinks away under the pin when far off
 
   float c = cos(iPlace.w), s = sin(iPlace.w);
@@ -260,15 +312,24 @@ flat in float vBand;
 flat in float vDetail;
 flat in float vUnder;
 flat in vec3 vTeam;
+flat in float vFlash;
+flat in float vDie;
 uniform float uSeeThrough;
+uniform float uTool;
 out vec4 outColour;
 ${VIEW_GLSL}
 ${LIGHT_GLSL}
 void main() {
   CUT_AWAY(vWorld);
   if (uSeeThrough > 0.5) { outColour = vec4(mix(vTeam, vec3(1.0), 0.3), 0.36); return; }
+  // A dying figure fades out: more and more of its pixels are left out (no blending needed).
+  if (vDie > 0.35) {
+    float h = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
+    if (h < (vDie - 0.35) / 0.6) discard;
+  }
   vec3 col = vColour;
   int band = int(vBand + 0.5);
+  if (uTool > 0.5) band = 0; // bands 1 to 3 mean the hand weapon there, not boots, hands and face
   if (band == 1) { if (vLocal.z < ${f(B.boot * s)}) col = ${rgb(C.boot)}; }
   else if (band == 2) { if (vLocal.z < ${f(B.hand * s)}) col = ${rgb(C.skin)}; }
   else if (band == 3 && vDetail > 40.0) {
@@ -276,9 +337,11 @@ void main() {
     float ex = abs(abs(vLocal.x) - ${f(B.eyeX * s)});
     if (ex < ${f(B.eyeHalf * s)} && vLocal.z > ${f(B.eyeLow * s)} && vLocal.z < ${f(B.eyeHigh * s)}) col = ${rgb(C.eye)};
   }
+  // Struck: a red flash, fading.
+  col = mix(col, vec3(1.0, 0.36, 0.3), vFlash * 0.8);
   vec3 n = flatNormal(vWorld);
   // A touch brighter than the world, so the small figures read against the ground.
-  vec3 c = lit(col, n) * 1.06 + 0.015;
+  vec3 c = lit(col, n) * 1.06 + 0.015 + vFlash * 0.12;
 #ifdef GHOST
   // X-ray: a worker underground glows a little, so it stands out over the plan; one on the
   // surface is a faint shape like the rest of the surface.
@@ -312,7 +375,7 @@ void main() {
 #endif
   // Fainter and wider the higher the worker is above it; none in the water.
   float h = max(iPlace.z - iMore.y, 0.0);
-  float a = 0.42 / (1.0 + 0.3 * h) * k * (1.0 - iFlags.w);
+  float a = 0.42 / (1.0 + 0.3 * h) * k * (1.0 - iFlags.w) * (1.0 - iDie.x);
   vUv = aCorner;
   vAlpha = a;
   if (a < 0.01 || iMore.y < -100.0) { vWorld = vec3(0.0); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
@@ -469,6 +532,8 @@ export function createFigureLayer(gl, world, look) {
     attr(5, 4, gl.FLOAT, false, 16);
     attr(6, 4, gl.UNSIGNED_BYTE, true, 32);
     attr(7, 4, gl.UNSIGNED_BYTE, true, 36);
+    attr(8, 4, gl.UNSIGNED_BYTE, true, 40);
+    attr(9, 4, gl.UNSIGNED_BYTE, true, 44);
   }
 
   const figVao = gl.createVertexArray();
@@ -551,6 +616,7 @@ export function createFigureLayer(gl, world, look) {
   // The smoothed drawing state of every worker slot.
   let slots = 0;
   let dx, dy, dz, turn, phase, gait, fall, drown, digging, seen, genSeen;
+  let fightK, flash, lastHealth, lastTeam, lastWeapon;
   function growSlots(n) {
     const grow = (Old, T) => { const a = new T(n); if (Old) a.set(Old); return a; };
     dx = grow(dx, Float32Array); dy = grow(dy, Float32Array); dz = grow(dz, Float32Array);
@@ -559,7 +625,24 @@ export function createFigureLayer(gl, world, look) {
     digging = grow(digging, Float32Array);
     seen = grow(seen, Uint8Array);
     genSeen = grow(genSeen, Uint16Array);
+    fightK = grow(fightK, Float32Array); flash = grow(flash, Float32Array);
+    lastHealth = grow(lastHealth, Uint8Array); lastTeam = grow(lastTeam, Uint8Array); lastWeapon = grow(lastWeapon, Uint8Array);
     slots = n;
+  }
+
+  // The dying figures: a ring of GHOSTS records, each where a worker was last drawn.
+  const gX = new Float32Array(GHOSTS), gY = new Float32Array(GHOSTS), gZ = new Float32Array(GHOSTS);
+  const gTurn = new Float32Array(GHOSTS), gT0 = new Float64Array(GHOSTS).fill(-1e9);
+  const gTeam = new Uint8Array(GHOSTS), gWeapon = new Uint8Array(GHOSTS);
+  let ghostNext = 0, ghostsLive = 0, lastCount = 0, clock = 0;
+  /** Slot i's worker is gone: if it was in view, above water, it tips over where it was drawn. */
+  function addGhost(i) {
+    if (dz[i] !== dz[i] || drown[i] > 0.5) return;
+    const g = ghostNext;
+    ghostNext = (ghostNext + 1) % GHOSTS;
+    gX[g] = dx[i]; gY[g] = dy[i]; gZ[g] = dz[i]; gTurn[g] = turn[i]; gT0[g] = clock;
+    gTeam[g] = lastTeam[i]; gWeapon[g] = lastWeapon[i];
+    ghostsLive = GHOSTS;
   }
 
   const P = new Float64Array(3), G = new Float64Array(3);
@@ -575,13 +658,16 @@ export function createFigureLayer(gl, world, look) {
    */
   function update(cam, alpha, dt, cssHeight) {
     const t0 = performance.now();
+    clock = t0 / 1000;
     const ws = world.workers;
     if (ws.capacity > slots) growSlots(ws.capacity);
-    if (ws.alive > capacity) growRecords(ws.alive);
+    if (ws.alive + GHOSTS > capacity) growRecords(ws.alive + GHOSTS);
     if (dt > 0.25) dt = 0.25; else if (!(dt >= 0)) dt = 0;
     const maxStep = MAX_SPEED * dt, zStep = Z_SPEED * dt;
     const turnK = 1 - Math.exp(-TURN_RATE * dt), gaitK = 1 - Math.exp(-GAIT_RATE * dt);
     const poseK = 1 - Math.exp(-POSE_RATE * dt);
+    const fightRate = 1 - Math.exp(-FIGHT_RATE * dt), flashFade = FLASH_FADE * dt;
+    const foe = ws.foe, fightState = ws.fight, health = ws.health, crewOf = ws.crewOf, en = world.engines;
     const planes = cam.planes, e = cam.eye, fw = cam.forward;
     const fogEnd = cam.fogEnd;
     pxPerUnit = cam.proj[5] * cssHeight / 2;
@@ -591,13 +677,33 @@ export function createFigureLayer(gl, world, look) {
     let n = 0, dig = 0, carry = 0, tools = 0;
     const gen = ws.gen, loadAmount = ws.loadAmount, loadRes = ws.loadRes;
 
-    for (let i = 0, end = ws.count; i < end; i++) {
+    // (Up to the last count too: the count shrinks when the last slots die.)
+    for (let i = 0, end = Math.max(ws.count, lastCount); i < end; i++) {
       const st = state[i];
-      if (st === W_NONE) { seen[i] = 0; continue; }
+      if (st === W_NONE) { if (seen[i]) addGhost(i); seen[i] = 0; continue; }
       // A new worker in the slot (it died and another came out between two frames): start afresh.
-      if (genSeen[i] !== gen[i]) { seen[i] = 0; genSeen[i] = gen[i]; }
+      if (genSeen[i] !== gen[i]) { if (seen[i]) addGhost(i); seen[i] = 0; genSeen[i] = gen[i]; }
       workerPosition(world, i, alpha, P);
-      const target = TURN_OF_DIR[ws.dir[i]];
+      let target = TURN_OF_DIR[ws.dir[i]];
+      // It faces its foe while it fights, and its weapon while it serves as crew.
+      const fs = fightState[i];
+      if (fs !== FIGHT_NONE && foe[i] !== NO_FOE) {
+        const j = workerFromHandle(world, foe[i]);
+        if (j >= 0) {
+          const fx = (seen[j] ? dx[j] : ws.x[j] + 0.5) - P[0], fy = (seen[j] ? dy[j] : ws.y[j] + 0.5) - P[1];
+          if (fx * fx + fy * fy > 0.04) target = Math.atan2(-fx, fy);
+        }
+      } else if (crewOf[i] >= 0 && crewOf[i] < en.count && en.state[crewOf[i]] === ENGINE_READY) {
+        const c = crewOf[i], fx = en.x[c] + 0.5 - P[0], fy = en.y[c] + 0.5 - P[1];
+        if (fx * fx + fy * fy > 0.04) target = Math.atan2(-fx, fy);
+      }
+      // Struck since the last frame: the flash starts.
+      const h = health[i];
+      if (seen[i] !== 0 && h < lastHealth[i]) flash[i] = 1;
+      else if (flash[i] > 0) flash[i] = flash[i] > flashFade ? flash[i] - flashFade : 0;
+      lastHealth[i] = h;
+      lastTeam[i] = (ws.owner[i] & 7) | (((i * 13) & 31) << 3);
+      lastWeapon[i] = ws.weapon[i];
       let x = dx[i], y = dy[i];
       const ox = P[0] - x, oy = P[1] - y, d2 = ox * ox + oy * oy;
       let snapZ = false;
@@ -606,6 +712,8 @@ export function createFigureLayer(gl, world, look) {
         turn[i] = target; phase[i] = 0; gait[i] = 0;
         fall[i] = st === W_FALL ? 1 : 0; drown[i] = st === W_DROWN ? 1 : 0;
         digging[i] = st === W_DIG ? 1 : 0;
+        fightK[i] = fs === FIGHT_STRIKE ? 1 : fs !== FIGHT_NONE ? 0.6 : 0;
+        flash[i] = 0;
         seen[i] = 1; snapZ = true;
       } else {
         // Follow the true place at a capped speed: jumps become short glides.
@@ -627,6 +735,7 @@ export function createFigureLayer(gl, world, look) {
         fall[i] += ((st === W_FALL ? 1 : 0) - fall[i]) * poseK;
         drown[i] += ((st === W_DROWN ? 1 : 0) - drown[i]) * poseK;
         digging[i] += ((st === W_DIG ? 1 : 0) - digging[i]) * poseK;
+        fightK[i] += ((fs === FIGHT_STRIKE ? 1 : fs !== FIGHT_NONE ? 0.6 : 0) - fightK[i]) * fightRate;
       }
       dx[i] = x; dy[i] = y;
 
@@ -690,7 +799,44 @@ export function createFigureLayer(gl, world, look) {
       const tk = ws.toolKind[i];
       ru8[ob + 7] = tk === TOOL_NONE ? 0 : 1 + tk * 3 + ws.toolTier[i];
       if (tk !== TOOL_NONE && sizeClass[n] !== 2) tools++;
+      const wk = ws.weapon[i];
+      ru8[ob + 8] = wk;
+      if (wk !== WEAPON_HANDS && sizeClass[n] !== 2) tools++;
+      ru8[ob + 9] = fightK[i] * 255;
+      // How far the blow has gone: the blow timer runs down from BLOW_TICKS after each blow.
+      const bt = fs === FIGHT_STRIKE ? ws.blowTimer[i] - alpha : 0;
+      ru8[ob + 10] = bt > 0 ? Math.min(255, (bt / BLOW_TICKS) * 255) : 0;
+      ru8[ob + 11] = flash[i] * 255;
+      ru8[ob + 12] = 0; ru8[ob + 13] = 0; ru8[ob + 14] = 0; ru8[ob + 15] = 0;
       n++;
+    }
+    lastCount = ws.count;
+    // The dying figures, after the live ones.
+    if (ghostsLive > 0) {
+      let live = 0;
+      for (let g = 0; g < GHOSTS; g++) {
+        const age = (clock - gT0[g]) / GHOST_LIFE;
+        if (age < 0 || age >= 1) continue;
+        live++;
+        const x = gX[g], y = gY[g], mz = gZ[g] + 0.85;
+        let visible = true;
+        for (let k = 0; k < 24; k += 4) {
+          if (planes[k] * x + planes[k + 1] * y + planes[k + 2] * mz + planes[k + 3] < -2.2) { visible = false; break; }
+        }
+        const depth = fw[0] * (x - e[0]) + fw[1] * (y - e[1]) + fw[2] * (mz - e[2]);
+        if (!visible || depth > fogEnd || depth > farOnly) continue;
+        sizeClass[n] = depth < nearFull ? 0 : 1;
+        const o = n * RECORD_FLOATS, ob = n * RECORD_BYTES + 32;
+        rf32[o] = x; rf32[o + 1] = y; rf32[o + 2] = gZ[g]; rf32[o + 3] = gTurn[g];
+        rf32[o + 4] = 0; rf32[o + 5] = gZ[g]; rf32[o + 6] = 0; rf32[o + 7] = 0;
+        ru8[ob] = gTeam[g]; ru8[ob + 1] = 0; ru8[ob + 2] = 0; ru8[ob + 3] = 0;
+        ru8[ob + 4] = 0; ru8[ob + 5] = 0; ru8[ob + 6] = 0; ru8[ob + 7] = 0;
+        ru8[ob + 8] = gWeapon[g]; ru8[ob + 9] = 0; ru8[ob + 10] = 0; ru8[ob + 11] = 0;
+        ru8[ob + 12] = Math.max(1, age * 255); ru8[ob + 13] = 0; ru8[ob + 14] = 0; ru8[ob + 15] = 0;
+        if (gWeapon[g] !== WEAPON_HANDS) tools++;
+        n++;
+      }
+      ghostsLive = live;
     }
     // Sort by size class (figures, blending, pins): a counting sort, copying whole records.
     let c0 = 0, c1 = 0;
@@ -824,6 +970,10 @@ export function createFigureLayer(gl, world, look) {
      */
     get drawnX() { return dx; }, get drawnY() { return dy; }, get drawnZ() { return dz; },
     get pxPerUnit() { return pxPerUnit; },
+    /** The red flash of a blow on each worker slot (0 to 1): a worker struck just now. Read only. */
+    get hitFlash() { return flash; },
+    /** How many dying figures are being drawn. */
+    get dying() { return ghostsLive; },
   };
 }
 

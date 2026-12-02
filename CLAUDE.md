@@ -32,15 +32,20 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
-Building. The page can be played with in a small way: the player selects workers, writes
-scrolls and hands them out, runs a small economy, and has a castle of real pieces that can be
-damaged, undermined, repaired and added to. There is no opponent and no fighting yet.
+Building. The published preview can be played with: the player selects workers, writes
+scrolls and hands them out, runs an economy, has a castle of real pieces, can arm workers,
+post guards, set up siege weapons and aim them by sending runners. A simple stand-in opponent
+posts guards and raids; the real bot does not exist yet.
 - Built: milestone 1 (the engine proof), 2 (selection, markers, scrolls, the editor, the path
-  preview), 3 (the economy), and 4 (castles of pieces, collapse, walls, doors,
-  repair, moats).
-- Next, with briefs written: fighting and taking a keep (`m5a-sim.md`), then siege weapons,
-  runners with aiming orders and reinforced ground (`m5b-sim.md`). (All these files are on
-  the owner's machine, in `.claude/briefs/`.)
+  preview), 3 (the economy), 4 (castles of pieces, collapse, walls, doors, repair, moats), and
+  the rules of milestone 5 (fighting, taking a keep, siege weapons, runners with aiming orders,
+  reinforced ground).
+- Stopped part way: the drawing and interface of milestone 5. It works and is published; what
+  is still open (pictures of the new things, a played-through siege, measurements, one phone
+  control that the check could not find) is listed in `.claude/briefs/m5-ui-handover.md`,
+  and its brief is `.claude/briefs/m5-ui.md` (both on the owner's machine).
+- After that: tuning fighting and siege by playing, then milestone 6 (fog of war, minimap),
+  7 (the bot, replays) and the first playable version.
 - `PLAN.md` has the build order and, in its "Status" table, how far it has got. The first
   playable version (0.1.00) is solo against one bot on a small, dense two-castle map; online
   play, with chat, follows as 0.2.

@@ -118,9 +118,11 @@ export function createTrailLayer(gl) {
   gl.bindVertexArray(null);
 
   // The parts, in buffer order: 0 the preview, 1 the area around a selected worker, 2 the
-  // direction arrows (they follow walking workers, so they come last: rewriting them uploads only
-  // their own range). Each keeps its own copy; the buffer holds them one after another.
-  const PARTS = 3;
+  // direction arrows (they follow walking workers: rewriting them uploads only their own range),
+  // 3 and 4 the "as ordered" lines of siege weapons (the editor's, a selected weapon's: aimview.js;
+  // rebuilt only when the orders change). Each keeps its own copy; the buffer holds them one after
+  // another.
+  const PARTS = 5;
   const partN = new Int32Array(PARTS), partData = [];
   for (let k = 0; k < PARTS; k++) partData.push(new Float32Array(0));
   let gpuFloats = 0, total = 0;

@@ -969,3 +969,74 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
 .ro-piece.warn { border-color: #ff5a3c; }
 .ro-piece.warn .ro-health i { background: #ff7a5c; }
 .ro-ruin { border-style: dashed; border-color: rgba(255, 255, 255, 0.55); }
+
+/* ---- Milestone 5: fighting and siege (src/ui/editor.js, aimview.js, siege.js, endpanel.js) ---- */
+:root { --cat-fight: #d8433a; --cat-siege: #6d7f99; --friend: #7fd08a; }
+.cat-fight { --cat: var(--cat-fight); }
+.cat-siege { --cat: var(--cat-siege); }
+/* The aiming chooser of Carry orders: the degrees dial and the strength slider. */
+.dial { display: block; width: 100%; max-width: 230px; margin: 2px auto 0; touch-action: none; cursor: pointer; }
+.dial-fan { fill: rgba(255, 196, 72, 0.13); stroke: rgba(255, 196, 72, 0.5); stroke-width: 1; }
+.dial-ticks line { stroke: rgba(255, 255, 255, 0.7); stroke-width: 1.2; }
+.dial-zero { stroke: rgba(255, 255, 255, 0.35); stroke-width: 1; stroke-dasharray: 2 2; }
+.dial-needle { stroke: #ffc448; stroke-width: 3; stroke-linecap: round; }
+.dial-hub { fill: #ffc448; }
+.dial text { fill: var(--muted); font-size: 9px; }
+.dial .dial-r { text-anchor: end; }
+.aim-val { margin-left: 6px; color: #ffc448; font-variant-numeric: tabular-nums; }
+.aim-steps { justify-content: center; gap: 4px; }
+.aim-steps .nb { min-width: 34px; }
+.aim-range { width: 100%; accent-color: #ffc448; height: 26px; }
+.chip.aim { font-variant-numeric: tabular-nums; }
+.aim-label .wl-in {
+  bottom: 4px; padding: 1px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 700; white-space: nowrap;
+  background: rgba(28, 32, 42, 0.86); border: 1.5px solid #ffc448; color: #ffe3a0;
+}
+/* Keeps being held, on the castle line; the message in a friendly colour for good news. */
+.cl-item.cl-hold[hidden] { display: none; }
+.cl-item.cl-hold { background: rgba(255, 80, 50, 0.3); box-shadow: inset 0 0 0 1.5px #ff5a3c; }
+.cl-item.cl-hold .cl-text { color: #ffc2b4; min-width: 0; }
+.cl-item.cl-hold.friend { background: rgba(90, 200, 110, 0.24); box-shadow: inset 0 0 0 1.5px #7fd08a; }
+.cl-item.cl-hold.friend .cl-text { color: #c8f2cf; }
+.messages .message.good { border-color: rgba(127, 208, 138, 0.75); background: rgba(26, 50, 32, 0.92); }
+/* The selected siege weapon's line (src/ui/siege.js). */
+.engine-line .sel-mid { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.engine-line .en-orders, .engine-line .en-stats, .engine-line .en-last { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+.engine-line .en-k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; margin-right: 3px; }
+.engine-line .en-orders b { color: #ffe3a0; }
+.engine-line small { color: var(--muted); }
+.engine-line .en-crew.warn, .engine-line .en-warn { color: #ffb4a4; font-weight: 700; }
+.engine-line .en-wear.low i { background: #ff7a5c; }
+.engine-line .en-pic { display: inline-flex; }
+.en-runner { white-space: nowrap; }
+.en-num .wl-in {
+  bottom: 2px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: grid; place-items: center;
+  font-size: 12px; font-weight: 800; color: #2a2f3a; background: #ffd65c; border: 1.5px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+}
+.en-num.ring .wl-in { background: #fff3c8; }
+.engine-selected .help { opacity: 0; }
+.ro-engine .warn-t { color: #ffb4a4; font-weight: 700; }
+/* The end of a match (src/ui/endpanel.js). */
+.end-panel {
+  position: absolute; z-index: 40; left: 50%; top: 42%; transform: translate(-50%, -50%);
+  min-width: min(380px, 86vw); padding: 18px 22px 16px; text-align: center; background: rgba(28, 32, 42, 0.96);
+  border: 2px solid #ff7a5c;
+}
+.end-panel.won { border-color: #7fd08a; }
+.end-panel[hidden] { display: none; }
+.end-panel h2 { margin: 0 0 6px; font-size: 30px; letter-spacing: 0.02em; color: #ffb4a4; }
+.end-panel.won h2 { color: #b8f0c2; }
+.end-how { margin: 0 0 12px; color: var(--text); font-size: 14.5px; }
+.end-lost { display: flex; gap: 14px; justify-content: center; align-items: baseline; margin-bottom: 16px; font-size: 13.5px; }
+.end-lost span { color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: 0.06em; }
+.end-btns { display: flex; gap: 10px; justify-content: center; }
+.end-btns button { font: inherit; font-weight: 700; padding: 8px 16px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.08); color: var(--text); cursor: pointer; }
+.end-btns button.main { background: var(--gold); color: #2a1e08; border-color: transparent; }
+/* After the end no orders are taken: the order controls are dimmed. */
+.match-over .shelf, .match-over .sel-orders, .match-over .sel-extra { opacity: 0.45; pointer-events: none; }
+@media (max-height: 460px) {
+  .end-panel { padding: 10px 16px 10px; }
+  .end-panel h2 { font-size: 22px; }
+  .end-how { margin-bottom: 6px; font-size: 13px; }
+  .end-lost { margin-bottom: 8px; }
+}
