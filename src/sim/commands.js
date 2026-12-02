@@ -16,6 +16,8 @@
 // scroll = { name, colour, custom, main, stuck, done }, each list an array of steps
 // [directive, a, b, c, limitKind, limit] (directive-table.js). Handles that are dead, stale or
 // not the player's are skipped silently; a command that is malformed is refused whole.
+// Milestone 5a: a beaten player's commands are refused, and once the match is over (world.over)
+// all are, except the blast, which comes from no player.
 // Commands may create objects (they are not part of the per-tick stepping).
 
 import {
@@ -30,6 +32,7 @@ import {
 } from './directives.js';
 import { blast } from './blast.js';
 import { stepWorld } from './step.js';
+import { playerBeaten } from './conquest.js';
 
 const isInt = (v) => typeof v === 'number' && Number.isInteger(v);
 const validPlayer = (p) => isInt(p) && p >= 0 && p < MAX_PLAYERS;
@@ -39,6 +42,9 @@ export function applyCommand(world, command) {
   if (command === null || typeof command !== 'object') return false;
   const fn = HANDLERS[command.t];
   if (typeof fn !== 'function' || !Object.prototype.hasOwnProperty.call(HANDLERS, command.t)) return false;
+  // Milestone 5a: a beaten player's commands are refused, and once the match is over every
+  // command is, except one from nobody (the development blast has no player).
+  if (!FROM_NOBODY[command.t] && (world.over !== null || (validPlayer(command.p) && playerBeaten(world, command.p)))) return false;
   // A copy taken first, so the log holds the command exactly as it was applied.
   const copy = world.recording ? JSON.parse(JSON.stringify(command)) : null;
   if (!fn(world, command)) return false;
@@ -144,6 +150,8 @@ const HANDLERS = {
 };
 
 const ORDERS = { halt: orderHalt, resume: orderResume, turn: orderTurn, home: orderHome };
+// Commands that come from no player: still accepted from beaten players' pages and after the end.
+const FROM_NOBODY = { blast: true };
 
 /**
  * Steps `world` (a fresh world, built the same way as the recorded one: same seed, same rules)

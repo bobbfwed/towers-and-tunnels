@@ -26,7 +26,15 @@
 //     way), a brained one raises `blocked` and stands, and its brain decides what to do.
 // A worker without a brain walks in its direction and turns around when blocked, as before.
 //
-// After the workers, new workers come out of the gates when world.rules switch that on.
+// Fighting (milestone 5a, fight.js). Every worker that has a foe (it was struck, or its Fight or
+// Guard step chose an enemy) asks the fight before its brain whenever it decides: it stands and
+// strikes, or takes a step straight toward the foe (no digging, no roads; blocked, it gives the foe
+// up), or forgets the foe and goes on. A digger that is struck abandons its dig. The workers of a
+// beaten player (conquest.js) only defend themselves and otherwise stand still.
+//
+// After the workers, the pieces (pieces.js), then the castles (conquest.js: keeps held by enemy
+// fighters, beaten castles, the end of the match); then new workers come out of the gates when
+// world.rules switch that on.
 // Workers are stepped in slot order and look at nothing but the world, so every device that
 // runs the same ticks from the same state reaches the same state. Whole numbers only, and
 // nothing is created per tick.
@@ -38,14 +46,19 @@ import {
   RESOURCES, DOOR,
 } from './constants.js';
 import { setCell, wearTile } from './world.js';
-import { killWorker, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_RAW } from './workers.js';
+import {
+  killWorker, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_RAW, NO_FOE, FIGHT_NONE, FIGHT_STRIKE,
+  FIGHT_CHASE, ACT_NONE, SEEK_NONE,
+} from './workers.js';
 import { markKnownByWorker } from './known.js';
 import { hash32 } from './rng.js';
-import { think, stepTimeUp, digSpeed, wearShovel } from './directives.js';
+import { think, stepTimeUp, digSpeed, wearShovel, onFightStep } from './directives.js';
 import { spawnFromGates } from './spawn.js';
 import { scrollsChecksum } from './scrolls.js';
 import { stepPieces } from './pieces.js';
 import { doorBlocks, piecesChecksum } from './piece-store.js';
+import { fightTurn, forgetFoe } from './fight.js';
+import { stepConquest } from './conquest.js';
 
 // Lookup tables built once, so the rules read a byte instead of an object property.
 const SOLID = new Uint8Array(256);
@@ -72,15 +85,20 @@ export function stepWorld(world) {
   if (world.tick === 0) giveStartStock(world);
   world.tick++;
   const ws = world.workers;
+  const beaten = world.beaten;
   // ws.count can shrink during the loop (a worker dies); reading it each time is right.
   for (let i = 0; i < ws.count; i++) {
     const s = ws.state[i];
     if (s === W_NONE) continue;
     // The brain's clocks: the stuck mark fades; the time in the current step runs (not while
-    // halted or sent home, when the step is put aside, nor once the list has finished).
+    // halted or sent home, when the step is put aside, nor once the list has finished, nor for a
+    // beaten player's workers; milestone 5a: nor while it fights in self-defence, outside a
+    // Fight or Guard step).
     if (ws.stuckTimer[i] !== 0) ws.stuckTimer[i]--;
+    if (ws.blowTimer[i] !== 0) ws.blowTimer[i]--;
     if (ws.scroll[i] >= 0 && ws.halted[i] === 0 && ws.idle[i] === 0 && ws.homeward[i] === 0 &&
-      ws.homing[i] !== HOME_ORDER && ws.stepTicks[i] !== STEP_TICKS_MAX) ws.stepTicks[i]++;
+      ws.homing[i] !== HOME_ORDER && ws.stepTicks[i] !== STEP_TICKS_MAX && beaten[ws.owner[i]] === 0 &&
+      (ws.fight[i] === FIGHT_NONE || onFightStep(world, i))) ws.stepTicks[i]++;
     if (s === W_WALK) stepWalker(world, ws, i);
     else if (s === W_FALL) stepFaller(world, ws, i);
     else if (s === W_DROWN) stepDrowner(world, ws, i);
@@ -88,6 +106,8 @@ export function stepWorld(world) {
   }
   // Pieces after the workers: a wall undermined this tick drops now (pieces.js).
   stepPieces(world);
+  // Then the castles: keeps held by enemy fighters, beaten castles, the end of the match.
+  stepConquest(world);
   const rules = world.rules;
   if (rules.workerCap > 0 && rules.spawnTicks > 0 && world.tick % rules.spawnTicks === 0) {
     spawnFromGates(world);
@@ -261,13 +281,27 @@ function mayWalk(world, ws, i) {
  */
 function decide(world, ws, i, advance) {
   const brain = hasBrain(ws, i);
-  if (brain) think(world, i);
-  if (ws.moving[i] === 0) { stopMove(ws, i); return; }
-  const pacing = ws.pacing[i] !== 0, homing = ws.homing[i] !== 0;
-  // A pacing worker walks straight to and fro; one going home never digs.
-  const mode = pacing || homing ? DIG_NONE : ws.dig[i];
-  // A brain that noticed something nearby steps straight toward it (no roads); otherwise the
-  // worker walks the way it faces.
+  // Milestone 5a: a worker with a foe fights first (fight.js), whatever its list says; the brain
+  // only thinks when it does not. A time limit on a Fight or Guard step still ends that step.
+  let fight = FIGHT_NONE;
+  if (ws.foe[i] !== NO_FOE) {
+    if (ws.scroll[i] >= 0 && onFightStep(world, i) && stepTimeUp(world, i)) forgetFoe(ws, i);
+    else fight = fightTurn(world, ws, i);
+  }
+  if (fight === FIGHT_NONE) {
+    // A beaten player's workers drop what they are doing and stand where they are.
+    if (world.beaten[ws.owner[i]] === 1) { standBeaten(ws, i); return; }
+    if (brain) think(world, i);
+    // The step chose an enemy (Fight, Guard here): the fight starts now.
+    if (ws.foe[i] !== NO_FOE) fight = fightTurn(world, ws, i);
+  }
+  if (fight === FIGHT_STRIKE || (fight === FIGHT_NONE && ws.moving[i] === 0)) { stopMove(ws, i); return; }
+  const chase = fight === FIGHT_CHASE;
+  const pacing = !chase && ws.pacing[i] !== 0, homing = !chase && ws.homing[i] !== 0;
+  // A pacing worker walks straight to and fro; one going home never digs, nor one chasing a foe.
+  const mode = chase || pacing || homing ? DIG_NONE : ws.dig[i];
+  // A brain that noticed something nearby (or a foe) steps straight toward it (no roads);
+  // otherwise the worker walks the way it faces.
   const aim = ws.aimDir[i];
   let d = aim !== NO_STEP ? aim : ws.dir[i];
   if (aim === NO_STEP && !pacing && mode === DIG_NONE && (ws.followPath[i] !== 0 || homing) &&
@@ -308,6 +342,15 @@ function decide(world, ws, i, advance) {
     else if (z >= 2 && !solidAt(world, cells, b, z - 1, ow) && !solidAt(world, cells, b, z, ow)) f = z - 1;
   }
   if (f < 0) {
+    // Chasing a foe and blocked: it finds no way round, and gives the foe up. On a Fight or Guard
+    // step that is trouble like any other (the brain sees `blocked`); in self-defence it simply
+    // goes on with its list. A raw walker does not turn: the chase was not its own way.
+    if (chase) {
+      forgetFoe(ws, i);
+      if (brain && onFightStep(world, i)) ws.blocked[i] = 1;
+      stopMove(ws, i);
+      return;
+    }
     // A wall, a cliff, too little headroom, bedrock in a digger's way or the map edge: turn
     // around, try again next tick. A worker with a brain stands and reports it instead.
     if (brain) ws.blocked[i] = 1;
@@ -319,6 +362,17 @@ function decide(world, ws, i, advance) {
   ws.moveTicks[i] = STEP_TICKS[d];
   ws.moveDone[i] = advance ? 1 : 0;
   ws.lastStep[i] = d;
+}
+
+/**
+ * A worker of a beaten player (milestone 5a): whatever it was doing is dropped, and it stands
+ * where it is. It still defends itself (decide asks the fight first).
+ */
+function standBeaten(ws, i) {
+  ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
+  ws.aimDir[i] = NO_STEP; ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1;
+  ws.blocked[i] = 0;
+  stopMove(ws, i);
 }
 
 /**
@@ -393,8 +447,9 @@ function stepWalker(world, ws, i) {
   // decides its next step in the same tick, so it walks on without a pause.
   ws.x[i] = ws.tx[i]; ws.y[i] = ws.ty[i]; ws.z[i] = ws.tz[i];
   stopMove(ws, i);
-  // The brain counts the tiles walked in its step (for tile limits); pacing does not count.
-  if (ws.pacing[i] === 0 && ws.scroll[i] >= 0 && ws.stepTiles[i] < 65535) ws.stepTiles[i]++;
+  // The brain counts the tiles walked in its step (for tile limits); pacing does not count, nor
+  // walking toward a foe.
+  if (ws.pacing[i] === 0 && ws.fight[i] === FIGHT_NONE && ws.scroll[i] >= 0 && ws.stepTiles[i] < 65535) ws.stepTiles[i]++;
   // Feet on the open surface (not in a tunnel under it): the tile wears toward a path.
   if (ws.z[i] === world.top[ws.y[i] * world.width + ws.x[i]] + 1) wearTile(world, ws.x[i], ws.y[i]);
   markKnownByWorker(world, i);
@@ -414,7 +469,10 @@ function stepDigger(world, ws, i) {
     decide(world, ws, i, true);
     return;
   }
-  if (ws.state[i] !== W_DIG || ws.dir[i] !== ws.digDir[i]) {
+  // A digger that was struck (it has a foe) or whose player is beaten stops digging at once and
+  // decides as a walker standing still would: it fights, or stands.
+  if (ws.state[i] !== W_DIG || ws.dir[i] !== ws.digDir[i] || ws.foe[i] !== NO_FOE ||
+    world.beaten[ws.owner[i]] === 1) {
     // Pushed up, or turned around while digging: the dig is abandoned, and it decides again as
     // a walker standing still would.
     abandonDig(ws, i);
@@ -522,6 +580,11 @@ function mixWorker(ws, i) {
   h = hash32(h ^ (ws.toolKind[i] | (ws.toolTier[i] << 8) | (ws.toolUses[i] << 16)));
   h = hash32(h ^ (ws.seekKind[i] | (ws.aimDir[i] << 8)));
   h = hash32((h + ws.seekAt[i]) | 0);
+  // Milestone 5a: health, the hand weapon, the fight.
+  h = hash32(h ^ (ws.health[i] | (ws.weapon[i] << 8) | (ws.weaponBlows[i] << 16)));
+  h = hash32((h + ws.foe[i]) | 0);
+  h = hash32(h ^ (ws.fight[i] | (ws.blowTimer[i] << 8)));
+  h = hash32((h + ws.post[i]) | 0);
   const base = i * REPEAT_SLOTS;
   for (let r = 0; r < REPEAT_SLOTS; r++) {
     const v = ws.repeat[base + r];
@@ -535,7 +598,9 @@ function mixWorker(ws, i) {
  * objects (world.checksum covers both), what each player knows (world.knownSum), the tiles'
  * flags, the tick, every live worker, the order free slots will be reused in and the
  * generation of every slot, the stock, the scrolls (names included), the gate scrolls and the
- * rules. Computed on demand, not kept running (except the parts named, which are).
+ * rules; the pieces, ruins and castles (milestone 4); health, weapons, fights, guard posts, the
+ * castles' hold counters, taken and beaten, the beaten players and the end of the match
+ * (milestone 5a). Computed on demand, not kept running (except the parts named, which are).
  */
 export function stateChecksum(world) {
   let h = hash32((world.checksum ^ 0x57a7e5) | 0);
@@ -587,6 +652,18 @@ export function stateChecksum(world) {
     h = hash32((h + (c.door === undefined ? -1 : c.door)) | 0);
     h = hash32((h + (c.fallen === undefined ? -1 : c.fallen)) | 0);
     h = hash32((h + (c.keepStone | 0)) | 0);
+    // Milestone 5a: the hold counter, taken, beaten.
+    h = hash32((h + (c.hold | 0)) | 0);
+    h = hash32((h + (c.taken === undefined ? -1 : c.taken)) | 0);
+    h = hash32((h + (c.takenBy === undefined ? -1 : c.takenBy)) | 0);
+    h = hash32((h + (c.beaten === undefined ? -1 : c.beaten)) | 0);
+    h = hash32((h + (c.beatenHow | 0)) | 0);
   }
+  // Milestone 5a: beaten players and the end of the match.
+  const beaten = world.beaten;
+  for (let p = 0; p < MAX_PLAYERS; p++) h = hash32((h + beaten[p]) | 0);
+  const over = world.over;
+  h = hash32((h + (over === null ? -2 : over.tick)) | 0);
+  h = hash32((h + (over === null ? -2 : over.winner)) | 0);
   return h;
 }

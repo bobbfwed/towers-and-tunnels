@@ -4,6 +4,9 @@
 // its log on a fresh world give the same stateChecksum at several ticks, and so do two live runs.
 // Milestone 4: the castles' directives (Build defence, Reinforce castle, Rebuild damage, Dig moat)
 // are in the random scrolls and in a castle crew per player, and blasts hit the castles' pieces.
+// Milestone 5a: soldiers with spears sweep along the road and fight in the middle of the map,
+// breakers attack whatever is in their way and then the enemy door, and the random scrolls hold
+// Make weapon, Fight, Guard here and Attack. Blasts spare the keeps (a fallen keep ends the match).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -11,8 +14,9 @@ import {
 } from '../src/sim/constants.js';
 import {
   D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT, D_BUILD, D_SMELT, D_MAKE_TOOL,
-  D_DEFEND, D_REINFORCE, D_REBUILD, D_MOAT,
+  D_DEFEND, D_REINFORCE, D_REBUILD, D_MOAT, D_MAKE_WEAPON, D_FIGHT, D_GUARD, D_ATTACK,
 } from '../src/sim/directive-table.js';
+import { WEAPON_SPEAR, WEAPON_HANDS, ATTACK_DOOR, ATTACK_ANY, PIECE_KEEP, PIECE_DOOR } from '../src/sim/constants.js';
 import { pieceAtCell, P_STANDING } from '../src/sim/pieces.js';
 import { isSolid } from '../src/sim/world.js';
 import { generateMap } from '../src/sim/mapgen.js';
@@ -47,7 +51,7 @@ function freshWorld() {
 
 /** A random but valid step at position k of a list. */
 function randomStep(r, k) {
-  const pick = rngInt(r, k > 0 ? 15 : 14);
+  const pick = rngInt(r, k > 0 ? 19 : 18);
   const ticks = () => 10 + rngInt(r, 300);
   switch (pick) {
     case 0: {
@@ -67,6 +71,11 @@ function randomStep(r, k) {
     case 11: return [D_REINFORCE, 0, 0, 0, rngInt(r, 2) ? LIMIT_TICKS : 0, 0].map((v, j, st) => (j === 5 && st[4] ? ticks() : v));
     case 12: return [D_REBUILD, rngInt(r, 4), 0, 0, 0, 0];
     case 13: return [D_MOAT, 0, 0, 0, 0, 0];
+    // Milestone 5a.
+    case 14: return [D_MAKE_WEAPON, 1 + rngInt(r, 2), 0, 0, 0, 0];
+    case 15: return [D_FIGHT, 0, 0, 0, rngInt(r, 2) ? LIMIT_TICKS : 0, 0].map((v, j, st) => (j === 5 && st[4] ? ticks() : v));
+    case 16: return [D_GUARD, 0, 0, 0, LIMIT_TICKS, ticks()];
+    case 17: return [D_ATTACK, rngInt(r, 5), 0, 0, 0, 0];
     default: return [D_REPEAT, rngInt(r, k), rngInt(r, 4), 0, 0, 0];
   }
 }
@@ -102,6 +111,8 @@ function runLive() {
   const r = createRng(2026);
   const sums = [];
   let accepted = 0, refusedCount = 0, toolSeen = false;
+  const fights = { armed: 0, fighting: 0, wounded: 0, deaths: 0 };
+  let buildingsSeen = 0;
   // A useful start: a wood round and a mining list for each player, on the gate.
   for (const p of [0, 1]) {
     const east = p === 0 ? 2 : 6;
@@ -116,11 +127,15 @@ function runLive() {
     const west = p === 0 ? 6 : 2, north = p === 0 ? 0 : 4, south = p === 0 ? 4 : 0;
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Mason', colour: 6, main: [[D_TAKE, 1, 0, 0, 0, 0], [D_MOVE, west, 0, 0, LIMIT_TILES, 2], [D_REINFORCE, 0, 0, 0, LIMIT_TICKS, 300], [D_TAKE, 1, 0, 0, 0, 0], [D_REBUILD, 1, 0, 0, LIMIT_TICKS, 300], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Fencer', colour: 7, main: [[D_MAKE_TOOL, 1, 0, 0, LIMIT_TICKS, 40], [D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, north, 0, 0, LIMIT_TILES, 3], [D_MOVE, north, 0, 0, LIMIT_TILES, 1], [D_DEFEND, 0, 0, 0, 0, 0], [D_MOVE, south, 0, 0, LIMIT_TILES, 1], [D_MOAT, 0, 0, 0, LIMIT_TICKS, 200], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    // Milestone 5a: soldiers with spears sweep along the road toward the other castle, fighting
+    // whoever they meet (in the middle of the map); breakers take a spear to the enemy door.
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Soldier', colour: 2, main: [[D_MAKE_WEAPON, WEAPON_SPEAR, 0, 0, LIMIT_TICKS, 40], [D_MOVE, east, 1, 0, LIMIT_TILES, 4], [D_FIGHT, 0, 0, 0, 0, 0], [D_REPEAT, 1, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Breaker', colour: 0, main: [[D_MAKE_WEAPON, WEAPON_SPEAR, 0, 0, LIMIT_TICKS, 40], [D_MOVE, east, 1, 0, LIMIT_TILES, 2], [D_ATTACK, ATTACK_ANY, 0, 0, LIMIT_TICKS, 300], [D_ATTACK, ATTACK_DOOR, 0, 0, 0, 0], [D_REPEAT, 1, 0, 0, 0, 0]] } }));
   }
   for (let t = 1; t <= TICKS; t++) {
     // The gate gives the castle crews for a while (ids: Wood 1, Iron 2, Builder 3, Smith 4, Mason 5,
-    // Fencer 6), so new workers do the castle work, then wood again.
-    const gateAt = { 300: 5, 700: 6, 1300: 1 }[t];
+    // Fencer 6, Soldier 7, Breaker 8), so new workers do the castle work, then fight, then wood again.
+    const gateAt = { 300: 5, 700: 6, 1000: 7, 1300: 8, 1700: 1 }[t];
     if (gateAt) for (const p of [0, 1]) { assert.ok(applyCommand(w, { t: 'gate', p, id: gateAt })); accepted++; }
     if (t % 500 === 225) {
       // Malformed on purpose: refused and not logged.
@@ -140,10 +155,12 @@ function runLive() {
         case 5: cmd = { t: 'quick', p, order: ['halt', 'resume', 'turn', 'home'][rngInt(r, 4)], workers: handlesOf(w, p, r) }; break;
         case 6: { const x = rngInt(r, 160), y = rngInt(r, 160); cmd = { t: 'blast', x, y, z: w.top[y * 160 + x], radius: 1 + rngInt(r, 4) }; break; }
         case 9: { // A blast on a piece of a castle (milestone 4).
+          // Milestone 5a: not on a keep, and smaller: a fallen keep beats its castle and ends the
+          // match, which would refuse every later command (before 5a, radius 2 to 8 undermined a keep).
           const pc = w.pieces, live = [];
-          for (let s = 0; s < pc.count; s++) if (pc.state[s] === P_STANDING) live.push(s);
+          for (let s = 0; s < pc.count; s++) if (pc.state[s] === P_STANDING && pc.kind[s] !== PIECE_KEEP) live.push(s);
           const s = live[rngInt(r, live.length)];
-          cmd = { t: 'blast', x: pc.x[s], y: pc.y[s], z: pc.z[s] + rngInt(r, pc.sz[s]), radius: 2 + rngInt(r, 7) };
+          cmd = { t: 'blast', x: pc.x[s], y: pc.y[s], z: pc.z[s] + rngInt(r, pc.sz[s]), radius: 2 + rngInt(r, 3) };
           break;
         }
         case 7: cmd = rngInt(r, 3) === 0 ? { t: 'deleteScroll', p, id: anyId } : { t: 'assign', p, id: anyId, workers: handlesOf(w, p, r) }; break;
@@ -151,12 +168,25 @@ function runLive() {
       }
       if (applyCommand(w, cmd)) accepted++; else refusedCount++;
     }
+    const aliveBefore = w.workers.alive;
     stepWorld(w);
     // Whether a tool was ever made (one made early may be worn out by the end).
     if (!toolSeen) for (let i = 0; i < w.workers.count; i++) if (w.workers.state[i] !== W_NONE && w.workers.toolKind[i] !== TOOL_NONE) toolSeen = true;
-    if (CHECKS.includes(w.tick)) sums.push(stateChecksum(w));
+    // Milestone 5a: weapons held, fights, workers wounded.
+    for (let i = 0; i < w.workers.count; i++) {
+      if (w.workers.state[i] === W_NONE) continue;
+      if (w.workers.weapon[i] !== WEAPON_HANDS) fights.armed++;
+      if (w.workers.fight[i] !== 0) fights.fighting++;
+      if (w.workers.health[i] < 10) fights.wounded++;
+    }
+    if (w.workers.alive < aliveBefore) fights.deaths += aliveBefore - w.workers.alive;
+    if (CHECKS.includes(w.tick)) {
+      sums.push(stateChecksum(w));
+      // Buildings and sites (milestone 5a: huts can now be attacked away, so counted on the way).
+      for (let k = 0; k < w.objects.count; k++) if (w.objects.type[k] >= OBJ_SITE) buildingsSeen++;
+    }
   }
-  return { w, sums, accepted, refusedCount, toolSeen };
+  return { w, sums, accepted, refusedCount, toolSeen, fights, buildingsSeen };
 }
 
 test('a seeded script of commands: two live runs and the replay of the log agree at 1,000, 2,000 and 3,000 ticks', () => {
@@ -165,7 +195,7 @@ test('a seeded script of commands: two live runs and the replay of the log agree
   assert.deepEqual(a.sums, b.sums, 'two live runs');
   assert.ok(a.accepted >= 40, `accepted ${a.accepted}`);
   assert.ok(a.refusedCount >= 3, `refused ${a.refusedCount}`);
-  assert.equal(a.w.commandLog.length, a.accepted + 14, 'every accepted command, and only those, in the log');
+  assert.equal(a.w.commandLog.length, a.accepted + 18, 'every accepted command, and only those, in the log');
   const log = JSON.parse(JSON.stringify(a.w.commandLog));
   for (let k = 0; k < CHECKS.length; k++) {
     const r = replayCommands(freshWorld(), log, CHECKS[k]);
@@ -182,7 +212,7 @@ test('a seeded script of commands: two live runs and the replay of the log agree
   let buildings = 0, tools = 0;
   for (let k = 0; k < w.objects.count; k++) if (w.objects.type[k] >= OBJ_SITE) buildings++;
   for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.toolKind[i] !== TOOL_NONE) tools++;
-  assert.ok(buildings > 0, 'buildings');
+  assert.ok(buildings > 0 || a.buildingsSeen > 0, 'buildings');
   assert.ok(tools > 0 || a.toolSeen, 'tools');
   // Milestone 4: the castles were hit and worked on.
   const pc = w.pieces;
@@ -197,6 +227,17 @@ test('a seeded script of commands: two live runs and the replay of the log agree
   for (let r = 0; r < w.ruins.count; r++) ruins += w.ruins.used[r];
   assert.ok(damaged + ruins > 0, 'castle pieces were blasted or worked on');
   assert.ok(built > 0, 'workers built palisade segments');
+  // Milestone 5a: weapons were made and fights fought; an enemy door was struck.
+  assert.ok(a.fights.armed > 0, 'weapons');
+  assert.ok(a.fights.fighting > 0 && a.fights.wounded > 0, `fights ${JSON.stringify(a.fights)}`);
+  let doorHit = false;
+  for (const c of w.castles) {
+    if (c.door < 0) doorHit = true;
+    else if (pc.kind[c.door] === PIECE_DOOR && pc.health[c.door] < pc.full[c.door]) doorHit = true;
+  }
+  assert.ok(doorHit, 'a door was attacked');
+  console.log(`  replay match: ${JSON.stringify(a.fights)} (worker-ticks armed, fighting, wounded; deaths), ` +
+    `doors ${w.castles.map((c) => (c.door < 0 ? 'broken' : pc.health[c.door])).join(' / ')}, over ${JSON.stringify(w.over)}`);
   // No live worker inside solid cells, none walking on air.
   for (let i = 0; i < ws.count; i++) {
     if (ws.state[i] === W_NONE) continue;

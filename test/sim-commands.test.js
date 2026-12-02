@@ -56,7 +56,7 @@ function refused(w, command, why) {
 test('the directive table: every row has an id equal to its index, a key, a category and limits', () => {
   DIRECTIVES.forEach((row, k) => {
     assert.equal(row.id, k);
-    assert.ok(row.key && row.name && ['move', 'gather', 'dig', 'carry', 'flow', 'build', 'craft'].includes(row.category));
+    assert.ok(row.key && row.name && ['move', 'gather', 'dig', 'carry', 'flow', 'build', 'craft', 'fight'].includes(row.category));
     assert.ok(row.args.length <= 3 && row.limits.length >= 1);
     for (const a of row.args) assert.ok(Number.isInteger(a.min) && Number.isInteger(a.max) && a.kind);
   });

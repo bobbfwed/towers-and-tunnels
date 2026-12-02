@@ -14,16 +14,18 @@
 //   'place' DROP_AT_STORE (0) or DROP_HERE (1, a pile on the ground),
 //   'building' an index in BUILDINGS, 'tool' an index in TOOLS,
 //   'defence' an index in DEFENCES (DEFENCE_PALISADE, DEFENCE_STONE_WALL),
-//   'repair' what Rebuild damage mends first (REPAIR_DOOR, REPAIR_WALLS, REPAIR_TOWERS, REPAIR_KEEP).
+//   'repair' what Rebuild damage mends first (REPAIR_DOOR, REPAIR_WALLS, REPAIR_TOWERS, REPAIR_KEEP),
+//   'weapon' an index in HAND_WEAPONS that can be made (WEAPON_SPEAR, WEAPON_SWORD: not 0, bare hands),
+//   'target' what Attack goes for (ATTACK_DOOR, ATTACK_WALLS, ATTACK_KEEP, ATTACK_HUTS, ATTACK_ANY).
 
 import {
   MATERIALS, RESOURCES, BUILDINGS, TOOLS, DIG_DOWN, DIG_UP, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX,
-  LIMIT_TILES_MAX, REPEAT_TIMES_MAX, DEFENCES, REPAIR_GROUPS,
+  LIMIT_TILES_MAX, REPEAT_TIMES_MAX, DEFENCES, REPAIR_GROUPS, HAND_WEAPONS, ATTACK_TARGETS,
 } from './constants.js';
 
 export const D_MOVE = 0, D_HOME = 1, D_WAIT = 2, D_COLLECT = 3, D_DIG = 4, D_TAKE = 5, D_DROP = 6,
   D_REPEAT = 7, D_BUILD = 8, D_SMELT = 9, D_MAKE_TOOL = 10, D_DEFEND = 11, D_REINFORCE = 12,
-  D_REBUILD = 13, D_MOAT = 14;
+  D_REBUILD = 13, D_MOAT = 14, D_MAKE_WEAPON = 15, D_FIGHT = 16, D_GUARD = 17, D_ATTACK = 18;
 export const DROP_AT_STORE = 0, DROP_HERE = 1;
 
 const ARG_DIRECTION = { name: 'direction', kind: 'direction', min: 0, max: 7 };
@@ -105,6 +107,25 @@ export const DIRECTIVES = [
   {
     id: D_MOAT, key: 'moat', name: 'Dig moat', category: 'dig',
     args: [], limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  // Milestone 5a: fighting.
+  {
+    id: D_MAKE_WEAPON, key: 'weapon', name: 'Make weapon', category: 'craft',
+    args: [{ name: 'weapon', kind: 'weapon', min: 1, max: HAND_WEAPONS.length - 1 }],
+    limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_FIGHT, key: 'fight', name: 'Fight', category: 'fight',
+    args: [], limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_GUARD, key: 'guard', name: 'Guard here', category: 'fight',
+    args: [], limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
+  },
+  {
+    id: D_ATTACK, key: 'attack', name: 'Attack', category: 'fight',
+    args: [{ name: 'what', kind: 'target', min: 0, max: ATTACK_TARGETS.length - 1 }],
+    limits: [LIMIT_NONE, LIMIT_TICKS], limitRequired: false,
   },
 ];
 

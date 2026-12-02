@@ -353,10 +353,13 @@ export const SENSE_LEVELS = 3;
 // Build step). cost: units of each resource, by resource id. A finished storage hut is a store.
 // ---------------------------------------------------------------------------------------------
 
+// health (milestone 5a): what the Attack directive must take off it before it is removed, the
+// same for the building site and the finished building (world.objects.damage counts what it
+// has taken).
 export const BUILD_STORAGE = 0, BUILD_SMELTER = 1;
 export const BUILDINGS = [
-  { key: 'storage', name: 'storage hut', type: OBJ_STORAGE, store: true, cost: [20, 0, 0, 0, 0, 0] },
-  { key: 'smelter', name: 'smelter', type: OBJ_SMELTER, store: false, cost: [10, 15, 0, 0, 0, 0] },
+  { key: 'storage', name: 'storage hut', type: OBJ_STORAGE, store: true, cost: [20, 0, 0, 0, 0, 0], health: 150 },
+  { key: 'smelter', name: 'smelter', type: OBJ_SMELTER, store: false, cost: [10, 15, 0, 0, 0, 0], health: 250 },
 ];
 
 // Smelting: every SMELT_TICKS a worker at a smelter turns one iron ore and one wood from its
@@ -408,14 +411,24 @@ export const PIECE_KEEP = 0, PIECE_TOWER = 1, PIECE_WALL = 2, PIECE_DOOR = 3, PI
 export const REPAIR_DOOR = 0, REPAIR_WALLS = 1, REPAIR_TOWERS = 2, REPAIR_KEEP = 3;
 export const REPAIR_GROUPS = ['door', 'walls', 'towers', 'keep'];
 
+// Milestone 5a. What the Attack directive goes for (its argument): the door, walls and towers
+// (wall sections, towers, palisades and stone wall segments), the keep, huts (building sites,
+// storage huts, smelters), or the nearest of anything. `attack` in each PIECES row says which
+// group a piece belongs to; every building belongs to ATTACK_HUTS.
+export const ATTACK_DOOR = 0, ATTACK_WALLS = 1, ATTACK_KEEP = 2, ATTACK_HUTS = 3, ATTACK_ANY = 4;
+export const ATTACK_TARGETS = ['door', 'walls and towers', 'keep', 'huts', 'anything'];
+
+// rubble (milestone 5a): the height of the heap of RUBBLE a broken piece leaves on each footprint
+// tile (until 5a always half its height, rounded up). A door leaves a heap of 1, so that a broken
+// door is a step anyone can climb over (a heap of 2 would be a cliff).
 export const PIECES = [
-  { key: 'keep', name: 'keep', size: [5, 5, 7], material: RES_STONE, cell: WALL_STONE, health: 2000, cost: 150, group: REPAIR_KEEP },
-  { key: 'tower', name: 'tower', size: [2, 2, 6], material: RES_STONE, cell: WALL_STONE, health: 600, cost: 50, group: REPAIR_TOWERS },
-  { key: 'wall', name: 'stone wall section', size: [4, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 400, cost: 30, group: REPAIR_WALLS },
-  { key: 'door', name: 'door', size: [2, 1, 3], material: RES_WOOD, cell: DOOR, health: 500, cost: 20, group: REPAIR_DOOR },
+  { key: 'keep', name: 'keep', size: [5, 5, 7], material: RES_STONE, cell: WALL_STONE, health: 2000, cost: 150, group: REPAIR_KEEP, attack: ATTACK_KEEP, rubble: 4 },
+  { key: 'tower', name: 'tower', size: [2, 2, 6], material: RES_STONE, cell: WALL_STONE, health: 600, cost: 50, group: REPAIR_TOWERS, attack: ATTACK_WALLS, rubble: 3 },
+  { key: 'wall', name: 'stone wall section', size: [4, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 400, cost: 30, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
+  { key: 'door', name: 'door', size: [2, 1, 3], material: RES_WOOD, cell: DOOR, health: 500, cost: 20, group: REPAIR_DOOR, attack: ATTACK_DOOR, rubble: 1 },
   // Built by workers (Build defence), one tile at a time.
-  { key: 'palisade', name: 'palisade segment', size: [1, 1, 3], material: RES_WOOD, cell: WALL_WOOD, health: 60, cost: 5, group: REPAIR_WALLS },
-  { key: 'segment', name: 'stone wall segment', size: [1, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 200, cost: 5, group: REPAIR_WALLS },
+  { key: 'palisade', name: 'palisade segment', size: [1, 1, 3], material: RES_WOOD, cell: WALL_WOOD, health: 60, cost: 5, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
+  { key: 'segment', name: 'stone wall segment', size: [1, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 200, cost: 5, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
 ];
 
 // Build defence's argument, by index: which piece it raises.
@@ -442,3 +455,34 @@ export const REPAIR_HEALTH = 20;
 export const KEEP_STONE_STEP = 25;
 export const WORKER_CAP_STEP = 5;
 export const WORKER_CAP_MAX = 100;
+
+// ---------------------------------------------------------------------------------------------
+// Fighting (milestone 5a: fight.js, conquest.js). Every worker has health; at zero it dies (its
+// slot is freed as for any death, and what it carried is lost). Health does not come back.
+// A blow lands on an enemy worker on the same tile or one of the 8 around it, with feet at most
+// one level above or below; a worker strikes at most once every BLOW_TICKS. Blows against a piece
+// or a hut (the Attack directive) come at the same pace.
+// ---------------------------------------------------------------------------------------------
+
+export const WORKER_HEALTH = 10;
+export const BLOW_TICKS = 10;
+
+// Hand weapons. A worker holds at most one, beside its tool (workers.weapon, workers.weaponBlows).
+// The id is the index (Make weapon's argument; bare hands cannot be made). cost: by resource id.
+// damage: health taken off by one blow (from a worker, a piece or a hut). blows: how many blows a
+// new one lasts; each blow uses one, and at zero it is gone (back to bare hands). Bare hands
+// (blows 0) never wear out. A worker holding a spear or a sword is a FIGHTER (taking a keep).
+export const WEAPON_HANDS = 0, WEAPON_SPEAR = 1, WEAPON_SWORD = 2;
+export const HAND_WEAPONS = [
+  { key: 'hands', name: 'bare hands', cost: [0, 0, 0, 0, 0, 0], damage: 1, blows: 0 },
+  { key: 'spear', name: 'spear', cost: [1, 1, 0, 0, 0, 0], damage: 3, blows: 40 },
+  { key: 'sword', name: 'sword', cost: [1, 0, 0, 0, 0, 1], damage: 5, blows: 120 },
+];
+
+// Taking a keep: while at least one enemy fighter is within KEEP_REACH tiles of a standing keep's
+// footprint (feet from one level below its lowest level up to its top) and no fighter of its
+// owner is, the castle's hold counter runs; at KEEP_HOLD_TICKS (30 seconds) the castle is taken.
+export const KEEP_REACH = 3;
+export const KEEP_HOLD_TICKS = 600;
+// How a castle was beaten (world.castles[k].beatenHow).
+export const BEATEN_NONE = 0, BEATEN_FALLEN = 1, BEATEN_TAKEN = 2;

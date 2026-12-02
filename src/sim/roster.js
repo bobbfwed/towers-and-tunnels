@@ -13,12 +13,18 @@
 //   stuckTotal all of the player's workers marked stuck
 //   raw       workers with no brain at all (SCROLL_RAW: the page's test crowds)
 //   workers   all of the player's live workers
+//   fighters  (milestone 5a) workers holding a spear or a sword
+//   fighting  (milestone 5a) workers fighting now (striking or walking toward a foe)
 
 import {
   W_NONE, MAX_STEPS, LEVELS, RESOURCES, BUILDINGS, OBJ_SITE, TOOL_NONE, TOOL_TIERS,
+  WORKER_HEALTH, WEAPON_HANDS, HAND_WEAPONS, KEEP_HOLD_TICKS, BEATEN_NONE,
 } from './constants.js';
 import { cloneWorld } from './world.js';
-import { createWorkers, workerHandle, SCROLL_RAW, HOME_ORDER, SEEK_NONE, SEEK_CELL } from './workers.js';
+import {
+  createWorkers, workerHandle, workerFromHandle, SCROLL_RAW, HOME_ORDER, SEEK_NONE, SEEK_CELL,
+  FIGHT_NONE, NO_FOE,
+} from './workers.js';
 import { workerCapOf, pieceCost } from './pieces.js';
 
 const RES_COUNT = RESOURCES.length;
@@ -30,6 +36,7 @@ export function createRoster(slots = 64) {
     followers: new Int32Array(slots),
     stuck: new Int32Array(slots),
     idle: 0, homeward: 0, halted: 0, onCustom: 0, stuckTotal: 0, raw: 0, workers: 0,
+    fighters: 0, fighting: 0,
   };
 }
 
@@ -48,10 +55,13 @@ export function fillRoster(world, p, roster) {
   roster.followers.fill(0);
   roster.stuck.fill(0);
   let idle = 0, homeward = 0, halted = 0, onCustom = 0, stuck = 0, raw = 0, workers = 0;
+  let fighters = 0, fighting = 0;
   const ws = world.workers;
   for (let i = 0; i < ws.count; i++) {
     if (ws.state[i] === W_NONE || ws.owner[i] !== p) continue;
     workers++;
+    if (ws.weapon[i] !== WEAPON_HANDS) fighters++;
+    if (ws.fight[i] !== FIGHT_NONE) fighting++;
     const isStuck = ws.stuckTimer[i] > 0;
     if (isStuck) stuck++;
     const s = ws.scroll[i];
@@ -66,6 +76,7 @@ export function fillRoster(world, p, roster) {
   }
   roster.idle = idle; roster.homeward = homeward; roster.halted = halted;
   roster.onCustom = onCustom; roster.stuckTotal = stuck; roster.raw = raw; roster.workers = workers;
+  roster.fighters = fighters; roster.fighting = fighting;
   return roster;
 }
 
@@ -93,6 +104,8 @@ export function createWorkerInfo() {
     loadAmount: 0, action: 0, stuck: false, idle: false, homeward: false, halted: false,
     pacing: false, goingHome: false, raw: false,
     toolKind: -1, toolTier: 0, toolUses: 0, toolDurability: 0,
+    health: 0, healthMax: WORKER_HEALTH, weapon: WEAPON_HANDS, weaponBlows: 0, weaponFull: 0,
+    fighter: false, fight: FIGHT_NONE, foe: NO_FOE, foeSlot: -1,
   };
 }
 
@@ -127,6 +140,19 @@ export function workerInfo(world, i, out) {
   out.toolTier = kind === TOOL_NONE ? 0 : ws.toolTier[i];
   out.toolUses = kind === TOOL_NONE ? 0 : ws.toolUses[i];
   out.toolDurability = kind === TOOL_NONE ? 0 : TOOL_TIERS[ws.toolTier[i]].durability;
+  // Milestone 5a: health (of healthMax), the hand weapon (WEAPON_HANDS for none), its blows left
+  // and how many a new one has, whether it is a fighter (holds a spear or a sword), what it does
+  // about its foe (FIGHT_NONE, FIGHT_STRIKE, FIGHT_CHASE) and the foe: its handle (NO_FOE for
+  // none) and its slot (-1 when none or dead).
+  out.health = ws.health[i];
+  out.healthMax = WORKER_HEALTH;
+  out.weapon = ws.weapon[i];
+  out.weaponBlows = ws.weaponBlows[i];
+  out.weaponFull = HAND_WEAPONS[ws.weapon[i]].blows;
+  out.fighter = ws.weapon[i] !== WEAPON_HANDS;
+  out.fight = ws.fight[i];
+  out.foe = ws.foe[i];
+  out.foeSlot = ws.foe[i] === NO_FOE ? -1 : workerFromHandle(world, ws.foe[i]);
   return out;
 }
 
@@ -221,13 +247,20 @@ export function cloneForPreview(world) {
 
 /** A record for castleInfo. Make it once and keep it. */
 export function createCastleInfo() {
-  return { owner: 0, keep: -1, door: -1, workerCap: 0, fallen: false, fallenTick: -1, keepStone: 0 };
+  return {
+    owner: 0, keep: -1, door: -1, workerCap: 0, fallen: false, fallenTick: -1, keepStone: 0,
+    hold: 0, holdTicks: KEEP_HOLD_TICKS, taken: false, takenTick: -1, takenBy: -1,
+    beaten: false, beatenTick: -1, beatenHow: BEATEN_NONE,
+  };
 }
 
 /**
  * Castle k (index in world.castles), into out (from createCastleInfo): its owner, the piece slots
  * of its keep and its door (-1: none standing), its worker cap now, whether its keep has fallen
- * (and the tick it fell, -1 if not), and the stone its keep has been given. Returns out, or null
+ * (and the tick it fell, -1 if not), and the stone its keep has been given. Milestone 5a: `hold`,
+ * the ticks enemy fighters have held its keep so far (0 when nobody does; it is taken at
+ * holdTicks: a warning and a countdown), whether it was taken (the tick, by which player), and
+ * whether it is beaten (the tick; beatenHow BEATEN_FALLEN or BEATEN_TAKEN). Returns out, or null
  * for no such castle.
  */
 export function castleInfo(world, k, out) {
@@ -240,6 +273,36 @@ export function castleInfo(world, k, out) {
   out.fallenTick = c.fallen === undefined ? -1 : c.fallen;
   out.fallen = out.fallenTick >= 0;
   out.keepStone = c.keepStone | 0;
+  out.hold = c.hold | 0;
+  out.holdTicks = KEEP_HOLD_TICKS;
+  out.takenTick = c.taken === undefined ? -1 : c.taken;
+  out.taken = out.takenTick >= 0;
+  out.takenBy = c.takenBy === undefined ? -1 : c.takenBy;
+  out.beatenTick = c.beaten === undefined ? -1 : c.beaten;
+  out.beaten = out.beatenTick >= 0;
+  out.beatenHow = c.beatenHow | 0;
+  return out;
+}
+
+/** A record for matchInfo. Make it once and keep it. */
+export function createMatchInfo() {
+  return { over: false, winner: -1, overTick: -1, castlesLeft: 0 };
+}
+
+/**
+ * The match (milestone 5a), into out (from createMatchInfo): whether it is over, the winner (the
+ * player of the one castle left unbeaten; -1 while it runs, or when no castle was left), the tick
+ * it ended (-1 while it runs) and how many castles are still unbeaten. Returns out.
+ */
+export function matchInfo(world, out) {
+  const over = world.over;
+  out.over = over !== null;
+  out.winner = over === null ? -1 : over.winner;
+  out.overTick = over === null ? -1 : over.tick;
+  let left = 0;
+  const castles = world.castles;
+  for (let k = 0; k < castles.length; k++) if (!(castles[k].beaten >= 0)) left++;
+  out.castlesLeft = left;
   return out;
 }
 

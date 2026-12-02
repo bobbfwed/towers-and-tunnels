@@ -1,5 +1,5 @@
-// Node benchmark of the simulation core: map generation, setCell, blasts, stepping workers, and
-// (milestone 4) castles of pieces under work and bombardment.
+// Node benchmark of the simulation core: map generation, setCell, blasts, stepping workers,
+// (milestone 4) castles of pieces under work and bombardment, and (milestone 5a) fighting.
 // Prints plain lines with the best time of a few runs (for workers: the average and the worst
 // tick) and the final checksum of each run, so two machines can compare both speed and results
 // (the checksums must be equal everywhere).
@@ -23,8 +23,9 @@ import { applyCommand } from '../../src/sim/commands.js';
 import { compassDir } from '../../src/sim/directives.js';
 import {
   D_MOVE, D_HOME, D_COLLECT, D_DIG, D_DROP, D_REPEAT, D_TAKE, D_BUILD, D_SMELT, D_MAKE_TOOL,
-  D_DEFEND, D_REINFORCE, D_REBUILD, D_MOAT,
+  D_DEFEND, D_REINFORCE, D_REBUILD, D_MOAT, D_MAKE_WEAPON, D_FIGHT,
 } from '../../src/sim/directive-table.js';
+import { WEAPON_SPEAR } from '../../src/sim/constants.js';
 
 /** Runs fn `runs` times (after one warm-up) and returns the best time and the last result. */
 function best(runs, fn) {
@@ -327,6 +328,56 @@ function castleRun(map) {
   console.log(`  one support check of all ${standing} standing pieces: ${(each * 1000).toFixed(2)} us`);
 }
 castleRun(gen160.result);
+
+// Milestone 5a, fighting: the 160 map, 400 workers per castle (one let out every 4 ticks), the
+// gate scroll alternating between a soldier (Make weapon spear, then Move 4 tiles toward the other
+// castle following the road, Fight, repeat from the Move) and a wood round. So about half of each
+// side carries a spear and sweeps toward the enemy, fighting whoever it meets; the rest work.
+// Prints the time per tick (average, worst), the deaths (every freed slot raises its generation,
+// so the sum of the generations counts every death: fights, falls, drownings) and the checksum.
+function fightRun(map) {
+  const world = cloneWorld(map);
+  world.rules = { spawnTicks: 4, workerCap: 400, workerFood: 0, startStock: [3000, 3000, 0, 0, 0, 0] };
+  const ids = [];
+  for (const c of world.castles) {
+    const other = world.castles.find((o) => o !== c);
+    const toward = compassDir(c.gateX, c.gateY, other.gateX, other.gateY, 2);
+    const make = (name, main) => {
+      applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name, colour: 0, main } });
+      return world.lastScrollId;
+    };
+    ids.push([c.owner, [
+      make('Soldier', [[D_MAKE_WEAPON, WEAPON_SPEAR, 0, 0, LIMIT_TICKS, 60], [D_MOVE, toward, 1, 0, LIMIT_TILES, 4],
+        [D_FIGHT, 0, 0, 0, 0, 0], [D_REPEAT, 1, 0, 0, 0, 0]]),
+      make('Wood round', [[D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0],
+        [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+    ]]);
+  }
+  let total = 0, worst = 0, fightingMost = 0;
+  for (let t = 1; t <= BRAIN_TICKS; t++) {
+    if (t % 4 === 0) for (const [p, list] of ids) applyCommand(world, { t: 'gate', p, id: list[(t / 4) % 2] });
+    const t0 = performance.now();
+    stepWorld(world);
+    const dt = performance.now() - t0;
+    total += dt;
+    if (dt > worst) worst = dt;
+    if (t % 100 === 0) {
+      const ws = world.workers;
+      let n = 0;
+      for (let i = 0; i < ws.count; i++) if (ws.state[i] !== 0 && ws.fight[i] !== 0) n++;
+      if (n > fightingMost) fightingMost = n;
+    }
+  }
+  const ws = world.workers;
+  let deaths = 0, armed = 0;
+  for (let k = 0; k < ws.used; k++) deaths += ws.gen[k];
+  for (let i = 0; i < ws.count; i++) if (ws.state[i] !== 0 && ws.weapon[i] !== 0) armed++;
+  console.log(`${'stepWorld, fighting, 400 a castle'.padEnd(34)} ${ms3(total / BRAIN_TICKS)} ms average, worst ${worst.toFixed(3)} ms, ` +
+    `${ws.alive} workers at the end, state checksum ${stateChecksum(world)}`);
+  console.log(`  ${deaths} deaths in ${BRAIN_TICKS} ticks; ${armed} holding a weapon at the end; at most ${fightingMost} fighting at once (sampled every 100 ticks); ` +
+    `doors ${world.castles.map((c) => (c.door < 0 ? 'broken' : world.pieces.health[c.door])).join(' / ')}; match ${world.over ? `over, won by ${world.over.winner}` : 'running'}`);
+}
+fightRun(gen160.result);
 
 // The knowledge marking alone: 100,000 calls of markKnown at seeded places on the 160 map, first
 // on a fresh copy (every bit new: the most a call can cost) and again on the same places (every

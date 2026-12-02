@@ -12,11 +12,14 @@ import { spawnWorker } from './workers.js';
 import { findScroll } from './scrolls.js';
 import { assignScroll, compassDir } from './directives.js';
 import { workerCapOf } from './pieces.js';
+import { castleBeaten } from './conquest.js';
 
 export function spawnFromGates(world) {
   const castles = world.castles;
   for (let k = 0; k < castles.length; k++) {
     const c = castles[k];
+    // A beaten castle lets out no more workers (milestone 5a).
+    if (castleBeaten(c)) continue;
     const cap = workerCapOf(world, c);
     const ws = world.workers; // read afresh: a spawn may have grown the arrays
     let alive = 0;

@@ -178,7 +178,11 @@ function placeCastles(g) {
   // Milestone 4: the slots of each castle's keep and door in world.pieces (filled by
   // buildCastles; -1 while there is none), the tick its keep broke (-1: standing), and the stone
   // its keep has been given (which raises the worker cap: pieces.js, workerCapOf).
-  for (const c of g.world.castles) { c.keep = -1; c.door = -1; c.fallen = -1; c.keepStone = 0; }
+  for (const c of g.world.castles) {
+    c.keep = -1; c.door = -1; c.fallen = -1; c.keepStone = 0;
+    // Milestone 5a (conquest.js): the hold counter, taken and beaten.
+    c.hold = 0; c.taken = -1; c.takenBy = -1; c.beaten = -1; c.beatenHow = 0;
+  }
   // Each castle's gate is its owner's store (where workers take and drop loads).
   for (const c of g.world.castles) addStore(g.world, c.owner, c.gateX, c.gateY);
   const clear2 = CASTLE_KEEP_CLEAR * CASTLE_KEEP_CLEAR;

@@ -44,6 +44,13 @@
 // scroll does it go home and wait there (idle) until it is given one. A Move without a limit
 // that is the last step to run never ends, so that worker walks for ever instead.
 //
+// Fighting (milestone 5a). Make weapon is like Make tool. Fight and Guard here choose an enemy
+// worker in the area as the worker's foe (workers.foe) and stand; fight.js then does the fighting
+// before the brain is asked again, and while it lasts the step's clock runs (it is the step's own
+// work). Attack walks to the nearest enemy piece or hut of the kind named and strikes it, one blow
+// every BLOW_TICKS. A worker struck during any other step defends itself (fight.js) with that step's
+// clock standing still, then takes the step up where it was.
+//
 // Whole numbers only, and nothing is created: this runs inside every tick (except when a pile or
 // a building site is put on the ground and the object arrays happen to be full, which grows them).
 
@@ -55,22 +62,25 @@ import {
   RES_WOOD, RES_STONE, RES_IRON_ORE, RES_SULFUR, RES_IRON, SENSE_RADIUS, SENSE_LEVELS,
   BUILDINGS, SMELT_TICKS, TOOLS, TOOL_TIERS, TOOL_AXE, TOOL_SHOVEL, TOOL_NONE,
   DIR_DX, DIR_DY, FLAG_PATH, DIG_NEVER, PIECES, PIECE_KEEP, DEFENCES, BUILD_TICKS,
-  REINFORCE_HEALTH, REPAIR_HEALTH, W_NONE,
+  REINFORCE_HEALTH, REPAIR_HEALTH, W_NONE, HAND_WEAPONS, WEAPON_HANDS, BLOW_TICKS, ATTACK_ANY,
+  ATTACK_HUTS,
 } from './constants.js';
 import { DIRECTIVES, DROP_HERE } from './directive-table.js';
 import { stepBase, holdScroll, releaseScroll, findScroll } from './scrolls.js';
 import {
   setCell, setObjectAmount, setObjectType, removeObject, addObject, setObjectGot, addStore,
-  clearPath,
+  clearPath, damageObject,
 } from './world.js';
-import { addPiece, deliverToRuin, pieceCost, P_STANDING, NO_CASTLE } from './pieces.js';
+import { addPiece, deliverToRuin, pieceCost, damagePiece, P_STANDING, NO_CASTLE } from './pieces.js';
 import { isKnown } from './known.js';
 import {
   ACT_NONE, ACT_GATHER, ACT_GATHER_CELL, ACT_TAKE, ACT_DROP, ACT_TAKE_PILE, ACT_DROP_HERE,
   ACT_UNLOAD, ACT_BUILD, ACT_FOUND, ACT_SMELT, ACT_MAKE_TOOL, SEEK_NONE, SEEK_OBJECT, SEEK_CELL,
   SEEK_STORE, ACT_DEFEND, ACT_REINFORCE, ACT_REPAIR, ACT_RUIN, ACT_MOAT, SEEK_PIECE, SEEK_RUIN, HOME_STEP, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_NONE, SCROLL_RAW,
+  ACT_MAKE_WEAPON, ACT_ATTACK, ACT_ATTACK_HUT, workerHandle,
   abandonWorkerDig, dropUnsupported,
 } from './workers.js';
+import { ringPlace, seekEnemy, wearWeapon, WEAPON_DAMAGE, WEAPON_BLOWS } from './fight.js';
 
 const R_WALK = 0, R_STAND = 1, R_END = 2, R_GOTO = 3, R_CANNOT = 4;
 
@@ -120,18 +130,7 @@ const REACH_DY = Int8Array.of(0, -1, -1, 0, 1, 1, 1, 0, -1);
 const SIDE_DX = Int8Array.of(0, 1, 0, -1);
 const SIDE_DY = Int8Array.of(-1, 0, 1, 0);
 
-/**
- * Where an offset (dx, dy) at ring d (the larger of |dx| and |dy|) comes in the ring, going
- * clockwise from north (0 is straight north). Rings have 8 * d places.
- */
-function ringPlace(dx, dy, d) {
-  if (dy === -d && dx >= 0) return dx;
-  if (dx === d) return 2 * d + dy;
-  if (dy === d) return 4 * d - dx;
-  if (dx === -d) return 6 * d - dy;
-  return 8 * d + dx; // dy === -d, dx < 0
-}
-// The area as a list of offsets, nearer rings first, each ring from north clockwise: scanning
+// The area as a list of offsets (ringPlace, in fight.js, gives the place in a ring), nearer rings first, each ring from north clockwise: scanning
 // it in order finds the nearest thing first, with ties going the documented way.
 const AREA = [];
 for (let d = 1; d <= SENSE_RADIUS; d++) {
@@ -477,6 +476,12 @@ const KIND_GROUP = Uint8Array.from(PIECES, (p) => p.group);
 const KIND_MATERIAL = Uint8Array.from(PIECES, (p) => p.material);
 const KIND_HEIGHT = Uint8Array.from(PIECES, (p) => p.size[2]);
 const DEFENCE_KIND = Uint8Array.from(DEFENCES);
+// Milestone 5a: what Attack group each piece kind is in; hand weapon costs by kind and resource;
+// which directives are fighting steps (Fight, Guard here: their clock runs while they fight).
+const KIND_ATTACK = Uint8Array.from(PIECES, (p) => p.attack);
+const WEAPON_COST = new Uint16Array(HAND_WEAPONS.length * RES_COUNT);
+HAND_WEAPONS.forEach((w, k) => { for (let r = 0; r < RES_COUNT; r++) WEAPON_COST[k * RES_COUNT + r] = w.cost[r] || 0; });
+const FIGHTING = Uint8Array.from(DIRECTIVES, (row) => (row.key === 'fight' || row.key === 'guard' ? 1 : 0));
 // What seekPiece looks for: a piece below twice its normal health (Reinforce castle), or below
 // its normal health (Rebuild damage).
 const FIND_REINFORCE = 0, FIND_REPAIR = 1;
@@ -549,13 +554,73 @@ function seekRuin(world, ws, i, res) {
   return best;
 }
 
+// Whether the last thing seekAttack found is a hut (an object slot) rather than a piece. Scratch.
+let targetHut = false;
+
+/** Is the object in `slot` a building or building site of a player other than p? */
+function enemyHut(world, slot, p) {
+  const objects = world.objects;
+  return objects.type[slot] >= OBJ_SITE && objects.variant[slot] !== p;
+}
+
+/**
+ * Attack (milestone 5a): the nearest enemy thing of group `what` (ATTACK_*) in worker i's area,
+ * or -1. Pieces as for Reinforce castle (standing, the nearest footprint tile within the area, the
+ * worker's feet from one level below the piece's lowest level up to its top); huts and building
+ * sites on its own tile or in the area, their ground within one level of its feet (so one walked
+ * up to is always in reach). Nearest by the area rule's order; on a tie a piece wins, then the
+ * lower slot. Leaves nearX, nearY, nearD measured to it and targetHut set.
+ */
+function seekAttack(world, ws, i, what) {
+  const pc = world.pieces, p = ws.owner[i], zw = ws.z[i];
+  let best = -1, bestKey = 0, bx = 0, by = 0, bd = 0, hut = false;
+  if (what !== ATTACK_HUTS) {
+    for (let s = 0; s < pc.count; s++) {
+      if (pc.state[s] !== P_STANDING || pc.owner[s] === p) continue;
+      if (what !== ATTACK_ANY && KIND_ATTACK[pc.kind[s]] !== what) continue;
+      if (!levelsFit(zw, pc.z[s], pc.sz[s])) continue;
+      const key = boxNear(ws, i, pc.x[s], pc.y[s], pc.sx[s], pc.sy[s]);
+      if (nearD > SENSE_RADIUS) continue;
+      if (best < 0 || key < bestKey) { best = s; bestKey = key; bx = nearX; by = nearY; bd = nearD; }
+    }
+  }
+  if (what === ATTACK_HUTS || what === ATTACK_ANY) {
+    // Its own tile, then the area ring by ring: the first hut found is the nearest.
+    const x = ws.x[i], y = ws.y[i], width = world.width, height = world.height;
+    for (let n = -1; n < AREA_SIZE; n++) {
+      const dx = n < 0 ? 0 : AREA_DX[n], dy = n < 0 ? 0 : AREA_DY[n];
+      const tx = x + dx, ty = y + dy;
+      if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
+      const t = ty * width + tx;
+      const slot = world.objectAtTile[t];
+      if (slot < 0 || !enemyHut(world, slot, p)) continue;
+      const dz = world.top[t] + 1 - zw;
+      if (dz > 1 || dz < -1) continue;
+      const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+      const d = ax > ay ? ax : ay;
+      const key = d === 0 ? 0 : d * 64 + ringPlace(dx, dy, d);
+      if (best < 0 || key < bestKey) { best = slot; hut = true; bx = tx; by = ty; bd = d; }
+      break;
+    }
+  }
+  nearX = bx; nearY = by; nearD = bd; targetHut = hut;
+  return best;
+}
+
+/** Can player p's stock pay for a hand weapon of kind `kind`? */
+function canPayWeapon(world, p, kind) {
+  const stock = world.stock, base = p * RES_COUNT;
+  for (let r = 0; r < RES_COUNT; r++) if (stock[base + r] < WEAPON_COST[kind * RES_COUNT + r]) return false;
+  return true;
+}
+
 /**
  * After boxNear measured the target: in reach (its footprint is the worker's own tile or one of
  * the 8 around it), start `action` on it; otherwise walk on, toward it (unless on the pacing leg
  * away from trouble).
  */
-function approach(world, ws, i, action, target, seek) {
-  if (nearD <= 1) { startAction(ws, i, action, HANDOVER_TICKS, target); return R_STAND; }
+function approach(world, ws, i, action, target, seek, ticks = HANDOVER_TICKS) {
+  if (nearD <= 1) { startAction(ws, i, action, ticks, target); return R_STAND; }
   if (mayLook(ws, i)) aimAt(ws, i, seek, nearY * world.width + nearX, nearX, nearY);
   return R_WALK;
 }
@@ -626,6 +691,7 @@ function leaveStep(ws, i) {
   ws.dig[i] = DIG_NONE;
   ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1; ws.aimDir[i] = NO_STEP; ws.seekMiss[i] = -1;
   if (ws.homing[i] === HOME_STEP) ws.homing[i] = 0;
+  ws.post[i] = -1;
 }
 
 /** Puts worker i on step k of a list; the step begins the next time it thinks. */
@@ -667,6 +733,18 @@ function timeUp(sc, ws, i) {
 function onStep(ws, i) {
   return ws.scroll[i] >= 0 && ws.halted[i] === 0 && ws.homing[i] !== HOME_ORDER &&
     ws.idle[i] === 0 && ws.homeward[i] === 0;
+}
+
+/**
+ * For the body (milestone 5a): is worker i busy with a Fight or Guard step? Fighting is then the
+ * step itself, so its clock runs and a time limit ends it; any other fight is self-defence.
+ */
+export function onFightStep(world, i) {
+  const ws = world.workers;
+  if (!onStep(ws, i)) return false;
+  const sc = world.scrolls[ws.scroll[i]];
+  const list = ws.list[i], k = ws.step[i];
+  return k < sc.len[list] && FIGHTING[sc.steps[stepBase(list, k)]] === 1;
 }
 
 /** For the body: should worker i stop the dig it is busy with because its step's time is up? */
@@ -949,6 +1027,73 @@ function runMoat(world, ws, i) {
   return R_STAND;
 }
 
+/**
+ * Make weapon (milestone 5a), like Make tool: at one of its stores the stock pays and the worker
+ * holds a new weapon of exactly the kind named (the old one is thrown away). Already holding that
+ * kind or a better one (more damage) with more than half its blows left: nothing to do.
+ */
+function runMakeWeapon(world, ws, i, steps, base) {
+  const kind = steps[base + 1];
+  if (!atStore(world, i)) {
+    if (mayLook(ws, i)) seekStore(world, ws, i);
+    return R_WALK;
+  }
+  const held = ws.weapon[i];
+  if (held !== WEAPON_HANDS && WEAPON_DAMAGE[held] >= WEAPON_DAMAGE[kind] &&
+    ws.weaponBlows[i] * 2 > WEAPON_BLOWS[held]) return R_END;
+  if (!canPayWeapon(world, ws.owner[i], kind)) return R_CANNOT;
+  startAction(ws, i, ACT_MAKE_WEAPON, HANDOVER_TICKS * 2, -1);
+  return R_STAND;
+}
+
+/**
+ * Fight (milestone 5a): the nearest enemy worker in the area becomes its foe, and fight.js does
+ * the rest (walks to it, trades blows until one is dead or the foe leaves the area; then this
+ * looks again). No enemy in the area: the step ends. On the pacing leg away from trouble it does
+ * not look, and walks on.
+ */
+function runFight(world, ws, i) {
+  if (!mayLook(ws, i)) return R_WALK;
+  const j = seekEnemy(world, i);
+  if (j < 0) return R_END;
+  ws.foe[i] = workerHandle(world, j);
+  return R_STAND;
+}
+
+/** Guard here: the tile where the step begins is its post. */
+function beginGuard(world, ws, i) {
+  ws.post[i] = ws.y[i] * world.width + ws.x[i];
+}
+
+/**
+ * Guard here (milestone 5a): an enemy worker in the area is fought as by Fight; with none, the
+ * worker walks straight back to its post (no roads) and stands there. Never ends by itself.
+ */
+function runGuard(world, ws, i) {
+  if (mayLook(ws, i)) {
+    const j = seekEnemy(world, i);
+    if (j >= 0) { ws.foe[i] = workerHandle(world, j); return R_STAND; }
+  }
+  const post = ws.post[i], width = world.width;
+  const px = post % width, py = (post / width) | 0;
+  if (ws.x[i] === px && ws.y[i] === py) return R_STAND;
+  if (ws.pacing[i] !== 1) ws.aimDir[i] = compassDir(ws.x[i], ws.y[i], px, py, NO_STEP);
+  return R_WALK;
+}
+
+/**
+ * Attack what (milestone 5a): the nearest enemy piece or hut of that kind in the area; the worker
+ * walks up to it and strikes it every BLOW_TICKS with its weapon's damage (a piece at zero health
+ * breaks into rubble, a hut or site at zero is removed), then looks again. None in the area: the
+ * step ends.
+ */
+function runAttack(world, ws, i, steps, base) {
+  const t = seekAttack(world, ws, i, steps[base + 1]);
+  if (t < 0) return R_END;
+  if (targetHut) return approach(world, ws, i, ACT_ATTACK_HUT, t, SEEK_OBJECT, BLOW_TICKS);
+  return approach(world, ws, i, ACT_ATTACK, t, SEEK_PIECE, BLOW_TICKS);
+}
+
 const FUNCTIONS = {
   move: [beginMove, runMove],
   home: [beginHome, runHome],
@@ -965,6 +1110,10 @@ const FUNCTIONS = {
   reinforce: [noBegin, runReinforce],
   rebuild: [noBegin, runRebuild],
   moat: [noBegin, runMoat],
+  weapon: [noBegin, runMakeWeapon],
+  fight: [noBegin, runFight],
+  guard: [beginGuard, runGuard],
+  attack: [noBegin, runAttack],
 };
 const BEGIN = DIRECTIVES.map((row) => FUNCTIONS[row.key][0]);
 const RUN = DIRECTIVES.map((row) => FUNCTIONS[row.key][1]);
@@ -1169,6 +1318,35 @@ function finishAction(world, ws, i, sc) {
       // Workers already stepped this tick standing there now stand in water over nothing.
       dropUnsupported(world, x, y, i);
       return true;
+    }
+    case ACT_MAKE_WEAPON: {
+      if (!canPayWeapon(world, p, arg)) return false;
+      for (let r = 0; r < RES_COUNT; r++) world.stock[base + r] -= WEAPON_COST[arg * RES_COUNT + r];
+      ws.weapon[i] = arg;
+      ws.weaponBlows[i] = WEAPON_BLOWS[arg];
+      return true;
+    }
+    case ACT_ATTACK: {
+      // The piece may have broken, fallen or been taken over meanwhile, or be out of reach now.
+      const pc = world.pieces;
+      if (target >= pc.count || pc.state[target] !== P_STANDING || pc.owner[target] === p) return false;
+      boxNear(ws, i, pc.x[target], pc.y[target], pc.sx[target], pc.sy[target]);
+      if (nearD > 1 || !levelsFit(ws.z[i], pc.z[target], pc.sz[target])) return false;
+      const damage = WEAPON_DAMAGE[ws.weapon[i]];
+      wearWeapon(ws, i);
+      damagePiece(world, target, damage);
+      return false; // the step looks again: the next blow, or the next thing
+    }
+    case ACT_ATTACK_HUT: {
+      if (target >= objects.count || !enemyHut(world, target, p)) return false;
+      const ox = objects.x[target] - ws.x[i], oy = objects.y[target] - ws.y[i];
+      if (ox > 1 || ox < -1 || oy > 1 || oy < -1) return false;
+      const dz = world.top[objects.y[target] * world.width + objects.x[target]] + 1 - ws.z[i];
+      if (dz > 1 || dz < -1) return false;
+      const damage = WEAPON_DAMAGE[ws.weapon[i]];
+      wearWeapon(ws, i);
+      damageObject(world, target, damage);
+      return false;
     }
     default:
       return false;

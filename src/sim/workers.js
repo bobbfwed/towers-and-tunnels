@@ -37,7 +37,7 @@
 
 import {
   LEVELS, MATERIALS, W_NONE, W_WALK, W_FALL, W_DIG, DIG_NONE, DIG_UP, FALL_TICKS_PER_LEVEL,
-  MAX_STEPS, LISTS, TOOL_NONE, DOOR, PUSH_UP_LEVELS,
+  MAX_STEPS, LISTS, TOOL_NONE, DOOR, PUSH_UP_LEVELS, WORKER_HEALTH, WEAPON_HANDS,
 } from './constants.js';
 import { markKnownByWorker, KNOWN_NOWHERE } from './known.js';
 import { releaseScroll } from './scrolls.js';
@@ -76,6 +76,18 @@ export const ACT_REINFORCE = 13;  // reinforcing a piece; actTarget = piece slot
 export const ACT_REPAIR = 14;     // mending a damaged piece; actTarget = piece slot
 export const ACT_RUIN = 15;       // delivering to a ruin; actTarget = ruin slot
 export const ACT_MOAT = 16;       // digging a moat; actTarget = tile index
+// Milestone 5a.
+export const ACT_MAKE_WEAPON = 17; // making a hand weapon at a store
+export const ACT_ATTACK = 18;      // striking an enemy piece (Attack); actTarget = piece slot
+export const ACT_ATTACK_HUT = 19;  // striking an enemy hut or site (Attack); actTarget = object slot
+
+// Fighting (milestone 5a, fight.js): workers.fight says what a worker with an enemy (workers.foe,
+// a worker HANDLE, NO_FOE for none) is doing about it. Stored as a flag beside the state, so a
+// fighter still falls, drowns and is pushed up like anyone else.
+export const FIGHT_NONE = 0;   // not fighting
+export const FIGHT_STRIKE = 1; // standing, the enemy in blow range: trading blows
+export const FIGHT_CHASE = 2;  // walking toward the enemy, which is in its area but out of reach
+export const NO_FOE = -1;
 
 // What a worker has noticed in the area around it and is walking toward (seekKind; seekAt is a
 // tile index y * width + x for objects, stores, pieces and ruins (the footprint tile nearest to
@@ -158,6 +170,15 @@ export function createWorkers(capacity = WORKERS_START) {
                                          //   (same encoding as seekAt): ignored until the step ends
     aimDir: new Uint8Array(capacity).fill(NO_STEP), // its next step toward it (NO_STEP: none;
                                          //   the facing in dir does not change)
+
+    // --- milestone 5a: fighting ---
+    health: new Uint8Array(capacity),    // WORKER_HEALTH when new; at 0 it dies
+    weapon: new Uint8Array(capacity),    // index in HAND_WEAPONS (WEAPON_HANDS: none)
+    weaponBlows: new Uint16Array(capacity), // blows its weapon has left (0 for bare hands)
+    foe: new Int32Array(capacity).fill(NO_FOE), // handle of the enemy it fights, NO_FOE for none
+    fight: new Uint8Array(capacity),     // FIGHT_NONE, FIGHT_STRIKE or FIGHT_CHASE
+    blowTimer: new Uint8Array(capacity), // ticks until it may strike again (0: it may now)
+    post: new Int32Array(capacity).fill(-1), // Guard here: the tile (y * width + x) it guards, -1
   };
 }
 
@@ -168,7 +189,8 @@ const FIELDS = ['state', 'owner', 'dir', 'x', 'y', 'z', 'tx', 'ty', 'tz', 'moveT
   'gen', 'moving', 'followPath', 'homing', 'blocked', 'lastStep', 'action', 'actTimer',
   'actTarget', 'scroll', 'list', 'step', 'stepBegun', 'stepTicks', 'stepTiles', 'resumeStep',
   'loadRes', 'loadAmount', 'halted', 'idle', 'homeward', 'stuckTimer', 'pacing', 'repeat',
-  'toolKind', 'toolTier', 'toolUses', 'seekKind', 'seekAt', 'seekMiss', 'aimDir'];
+  'toolKind', 'toolTier', 'toolUses', 'seekKind', 'seekAt', 'seekMiss', 'aimDir',
+  'health', 'weapon', 'weaponBlows', 'foe', 'fight', 'blowTimer', 'post'];
 
 
 /** A full independent copy of a worker store (for cloneWorld). */
@@ -207,6 +229,8 @@ function resetMind(ws, i) {
   ws.toolKind[i] = TOOL_NONE; ws.toolTier[i] = 0; ws.toolUses[i] = 0;
   ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1; ws.seekMiss[i] = -1; ws.aimDir[i] = NO_STEP;
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
+  ws.weapon[i] = WEAPON_HANDS; ws.weaponBlows[i] = 0;
+  ws.foe[i] = NO_FOE; ws.fight[i] = FIGHT_NONE; ws.blowTimer[i] = 0; ws.post[i] = -1;
 }
 
 /**
@@ -242,6 +266,7 @@ export function spawnWorker(world, owner, x, y, dir) {
   ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
   ws.knownAt[i] = KNOWN_NOWHERE;
   resetMind(ws, i);
+  ws.health[i] = WORKER_HEALTH;
   if (i >= ws.count) ws.count = i + 1;
   ws.alive++;
   // A new worker sees the ground around where it comes out.
@@ -361,7 +386,7 @@ export function killWorker(world, i) {
   ws.dig[i] = 0; ws.digDir[i] = 0; ws.digZ[i] = 0; ws.digTotal[i] = 0;
   ws.knownAt[i] = KNOWN_NOWHERE;
   resetMind(ws, i);
-  ws.moving[i] = 0; ws.lastStep[i] = 0;
+  ws.moving[i] = 0; ws.lastStep[i] = 0; ws.health[i] = 0;
   // A new generation: handles to the dead worker no longer match this slot.
   ws.gen[i] = (ws.gen[i] + 1) & GEN_MASK;
   ws.free[ws.freeCount++] = i;

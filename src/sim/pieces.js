@@ -18,10 +18,11 @@
 // cell of the faller first.
 //
 // Breaking (a landing, or health down to zero where it stands). The piece is gone and each
-// footprint tile gets a heap of RUBBLE half as high as the piece was (rounded up), standing on
+// footprint tile gets a heap of RUBBLE as high as its row of PIECES says (`rubble`: half the
+// piece's height rounded up, except a door, whose heap of 1 can be climbed over), standing on
 // whatever solid is below. Rubble is ground: it never falls. A piece of a castle's starting set
 // leaves a ruin record, so that Rebuild damage can raise it again; a keep that breaks marks its
-// castle as fallen (world.castles[k].fallen = the tick).
+// castle as fallen (world.castles[k].fallen = the tick), which beats that castle (conquest.js).
 //
 // Whole numbers only. Stepping creates nothing (the stores grow, rarely, when more pieces or
 // ruins exist than ever before).
@@ -29,9 +30,10 @@
 import {
   LEVELS, MATERIALS, AIR, RUBBLE, PIECES, PIECE_KEEP, PIECE_DOOR, PIECE_CHECK_TICKS,
   PIECE_LAND_DAMAGE, PIECE_BLAST_STONE, PIECE_BLAST_WOOD, RES_WOOD, KEEP_STONE_STEP,
-  WORKER_CAP_STEP, WORKER_CAP_MAX, W_NONE,
+  WORKER_CAP_STEP, WORKER_CAP_MAX, W_NONE, BEATEN_FALLEN,
 } from './constants.js';
 import { setCell } from './world.js';
+import { beatCastle } from './conquest.js';
 import { killWorker, settleWorkersAt } from './workers.js';
 import {
   P_NONE, P_STANDING, P_FALLING, NO_CASTLE, takePieceSlot, releasePieceSlot, linkPiece,
@@ -48,6 +50,7 @@ for (let m = 0; m < MATERIALS.length; m++) {
 }
 const KIND_CELL = Uint8Array.from(PIECES, (p) => p.cell);
 const KIND_COST = Uint16Array.from(PIECES, (p) => p.cost);
+const KIND_RUBBLE = Uint8Array.from(PIECES, (p) => p.rubble);
 
 // Pieces hit by one landing, gathered without creating anything (grown if ever too small).
 let hits = new Int32Array(64);
@@ -214,9 +217,10 @@ export function blastDamage(world, s, radius) {
 }
 
 /**
- * Piece s breaks: it is gone, a heap of rubble half its height (rounded up) is left on each of
+ * Piece s breaks: it is gone, a heap of rubble (its kind's `rubble` height) is left on each of
  * its footprint tiles, standing on whatever solid is below its lowest level, and a piece of a
- * castle's starting set leaves a ruin record where it stood. A keep marks its castle as fallen.
+ * castle's starting set leaves a ruin record where it stood. A keep marks its castle as fallen
+ * (and so beaten).
  */
 export function breakPiece(world, s) {
   const pc = world.pieces;
@@ -228,11 +232,15 @@ export function breakPiece(world, s) {
   if (castle !== NO_CASTLE) {
     addRuin(world, kind, pc.owner[s], castle, x, y, z + pc.fallen[s], sx, sy, sz);
     const c = castleOfPiece(world, s);
-    if (c !== null && kind === PIECE_KEEP && !(c.fallen >= 0)) c.fallen = world.tick;
+    if (c !== null && kind === PIECE_KEEP && !(c.fallen >= 0)) {
+      c.fallen = world.tick;
+      // A castle whose keep has fallen is beaten (milestone 5a), from this very tick.
+      beatCastle(world, castle, BEATEN_FALLEN);
+    }
   }
   forgetInCastle(world, s);
   freePiece(world, s);
-  const h = (sz + 1) >> 1;
+  const h = KIND_RUBBLE[kind];
   for (let ty = y; ty < y + sy; ty++) {
     for (let tx = x; tx < x + sx; tx++) {
       heapRubble(world, tx, ty, z, h);

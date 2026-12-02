@@ -10,7 +10,7 @@
 
 import {
   LEVELS, CHUNK, CHUNK_SHIFT, AIR, BEDROCK, MATERIALS, OBJECT_TYPES, MAX_PLAYERS, RESOURCES,
-  DEFAULT_RULES, OBJ_SITE, OBJ_STORAGE, FLAG_PATH, PATH_WEAR,
+  DEFAULT_RULES, OBJ_SITE, OBJ_STORAGE, FLAG_PATH, PATH_WEAR, BUILDINGS,
 } from './constants.js';
 import { hash32 } from './rng.js';
 import { createWorkers, cloneWorkers } from './workers.js';
@@ -78,6 +78,12 @@ export function createWorld(width, height) {
     // the pieces standing in each column, and the ruin records of broken starting pieces.
     pieces: createPieces(tiles),
     ruins: createRuins(),
+    // Milestone 5a (conquest.js): 1 for a player whose castle is beaten (its keep fell or was
+    // taken): its commands are refused, its gate lets nobody out, its workers stand. And the end
+    // of the match: null while it runs, then { tick, winner } (winner: the player of the one
+    // castle left unbeaten, -1 if none was).
+    beaten: new Uint8Array(MAX_PLAYERS),
+    over: null,
     // When recording is true, every accepted command is appended as { tick, command }.
     recording: false,
     commandLog: [],
@@ -100,13 +106,16 @@ function createObjects(capacity) {
     // site the units of each resource delivered so far (RESOURCES.length per slot).
     kind: new Uint8Array(capacity),
     got: new Uint16Array(capacity * RES_COUNT),
+    // Buildings only (milestone 5a): the health the Attack directive has taken off it so far; at
+    // BUILDINGS[kind].health it is removed.
+    damage: new Uint16Array(capacity),
     free: new Uint32Array(capacity), // removed slots waiting to be reused, used as a stack
     freeCount: 0,
   };
 }
 
 // The per-object arrays, by name, so growing and copying cannot forget one.
-const OBJECT_FIELDS = ['type', 'x', 'y', 'amount', 'variant', 'kind', 'got', 'free'];
+const OBJECT_FIELDS = ['type', 'x', 'y', 'amount', 'variant', 'kind', 'got', 'damage', 'free'];
 
 /** Index of cell (x, y, z) in world.cells. A column is contiguous. */
 export function cellIndex(world, x, y, z) {
@@ -142,6 +151,9 @@ function mixObject(objects, i) {
   h = hash32(h ^ objects.kind[i]);
   const base = i * RES_COUNT;
   for (let r = 0; r < RES_COUNT; r++) h = hash32((h + objects.got[base + r]) | 0);
+  // Damage (milestone 5a) is mixed in only when there is some, so undamaged buildings keep the
+  // checksum they had before.
+  if (objects.damage[i] !== 0) h = hash32(h ^ (objects.damage[i] | 0x10000));
   return h;
 }
 
@@ -270,6 +282,7 @@ export function addObject(world, type, x, y, amount, variant = 0, kind = 0) {
   objects.variant[i] = variant;
   objects.kind[i] = kind;
   objects.got.fill(0, i * RES_COUNT, (i + 1) * RES_COUNT);
+  objects.damage[i] = 0;
   world.objectAtTile[tile] = i;
   world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
   bumpChunk(world, x, y);
@@ -289,6 +302,7 @@ export function removeObject(world, i) {
   objects.variant[i] = 0;
   objects.kind[i] = 0;
   objects.got.fill(0, i * RES_COUNT, (i + 1) * RES_COUNT);
+  objects.damage[i] = 0;
   world.objectAtTile[y * world.width + x] = -1;
   objects.free[objects.freeCount++] = i;
   bumpChunk(world, x, y);
@@ -336,6 +350,23 @@ export function setObjectGot(world, i, res, units) {
   objects.got[k] = units;
   world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
   return true;
+}
+
+/**
+ * The building or building site in slot i takes `amount` damage (the Attack directive). At its
+ * kind's health (BUILDINGS[kind].health) it is removed, as a blast would remove it (a storage hut
+ * stops being a store; what was delivered is lost). Returns true if it was removed.
+ */
+export function damageObject(world, i, amount) {
+  const objects = world.objects;
+  if (i < 0 || i >= objects.count || objects.type[i] < OBJ_SITE || amount <= 0) return false;
+  const health = BUILDINGS[objects.kind[i]].health;
+  const taken = objects.damage[i] + amount;
+  if (taken >= health) return removeObject(world, i);
+  world.checksum = (world.checksum - mixObject(objects, i)) >>> 0;
+  objects.damage[i] = taken;
+  world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
+  return false;
 }
 
 /** Makes tile (x, y) a store of player `owner` (where his workers take and drop loads). */
@@ -429,6 +460,8 @@ export function cloneWorld(world) {
     wear: world.wear.slice(),
     pieces: clonePieces(world.pieces),
     ruins: cloneRuins(world.ruins),
+    beaten: world.beaten.slice(),
+    over: world.over ? { ...world.over } : null,
     rules: { ...world.rules, startStock: world.rules.startStock ? world.rules.startStock.slice() : undefined },
     // Log entries are never changed once written, so the copy may share them.
     commandLog: world.commandLog.slice(),

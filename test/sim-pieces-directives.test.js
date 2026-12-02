@@ -378,7 +378,9 @@ test('the roster: a falling piece shows how far it dropped; castles and ruins ar
   assert.equal(ruins[0].castle, k);
   assert.equal(listRuins(w, 1).length, 0);
   const info = castleInfo(w, k, createCastleInfo());
-  assert.deepEqual({ ...info }, { owner: 0, keep: -1, door: -1, workerCap: 0, fallen: false, fallenTick: -1, keepStone: 0 });
+  assert.deepEqual({ ...info }, { owner: 0, keep: -1, door: -1, workerCap: 0, fallen: false, fallenTick: -1, keepStone: 0,
+    // Milestone 5a: the hold counter, taken and beaten.
+    hold: 0, holdTicks: 600, taken: false, takenTick: -1, takenBy: -1, beaten: false, beatenTick: -1, beatenHow: 0 });
   assert.equal(castleInfo(w, 5, createCastleInfo()), null);
   assert.equal(P_STANDING, 1);
 });
