@@ -2,14 +2,18 @@
 // dozens of commands over 3,000 ticks (scrolls created, edited, deleted, handed out, gate
 // scrolls, quick orders, blasts, and some invalid commands). The live run and replayCommands of
 // its log on a fresh world give the same stateChecksum at several ticks, and so do two live runs.
+// Milestone 4: the castles' directives (Build defence, Reinforce castle, Rebuild damage, Dig moat)
+// are in the random scrolls and in a castle crew per player, and blasts hit the castles' pieces.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  LEVELS, W_NONE, W_WALK, IRON_ORE, STONE, SULFUR, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
+  LEVELS, W_NONE, W_WALK, IRON_ORE, STONE, SULFUR, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, DOOR,
 } from '../src/sim/constants.js';
 import {
   D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT, D_BUILD, D_SMELT, D_MAKE_TOOL,
+  D_DEFEND, D_REINFORCE, D_REBUILD, D_MOAT,
 } from '../src/sim/directive-table.js';
+import { pieceAtCell, P_STANDING } from '../src/sim/pieces.js';
 import { isSolid } from '../src/sim/world.js';
 import { generateMap } from '../src/sim/mapgen.js';
 import { workerHandle } from '../src/sim/workers.js';
@@ -43,7 +47,7 @@ function freshWorld() {
 
 /** A random but valid step at position k of a list. */
 function randomStep(r, k) {
-  const pick = rngInt(r, k > 0 ? 11 : 10);
+  const pick = rngInt(r, k > 0 ? 15 : 14);
   const ticks = () => 10 + rngInt(r, 300);
   switch (pick) {
     case 0: {
@@ -59,6 +63,10 @@ function randomStep(r, k) {
     case 7: return [D_BUILD, rngInt(r, 2), 0, 0, 0, 0];
     case 8: return rngInt(r, 2) ? [D_SMELT, 0, 0, 0, LIMIT_TICKS, ticks()] : [D_SMELT, 0, 0, 0, 0, 0];
     case 9: return [D_MAKE_TOOL, rngInt(r, 2), 0, 0, 0, 0];
+    case 10: return [D_DEFEND, rngInt(r, 2), 0, 0, 0, 0];
+    case 11: return [D_REINFORCE, 0, 0, 0, rngInt(r, 2) ? LIMIT_TICKS : 0, 0].map((v, j, st) => (j === 5 && st[4] ? ticks() : v));
+    case 12: return [D_REBUILD, rngInt(r, 4), 0, 0, 0, 0];
+    case 13: return [D_MOAT, 0, 0, 0, 0, 0];
     default: return [D_REPEAT, rngInt(r, k), rngInt(r, 4), 0, 0, 0];
   }
 }
@@ -93,7 +101,7 @@ function runLive() {
   w.recording = true;
   const r = createRng(2026);
   const sums = [];
-  let accepted = 0, refusedCount = 0;
+  let accepted = 0, refusedCount = 0, toolSeen = false;
   // A useful start: a wood round and a mining list for each player, on the gate.
   for (const p of [0, 1]) {
     const east = p === 0 ? 2 : 6;
@@ -103,8 +111,17 @@ function runLive() {
     // Milestone 3: a builder (a storage hut, then a smelter), a smelting crew with tools.
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Builder', colour: 4, main: [[D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_BUILD, 0, 0, 0, 0, 0], [D_TAKE, 1, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_BUILD, 1, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Smith', colour: 5, main: [[D_MAKE_TOOL, 1, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_SMELT, 0, 0, 0, LIMIT_TICKS, 400], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    // Milestone 4: a castle crew. Stone to the door side of the castle (Reinforce, Rebuild walls),
+    // wood into a palisade line along the castle front, and a moat dug along it.
+    const west = p === 0 ? 6 : 2, north = p === 0 ? 0 : 4, south = p === 0 ? 4 : 0;
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Mason', colour: 6, main: [[D_TAKE, 1, 0, 0, 0, 0], [D_MOVE, west, 0, 0, LIMIT_TILES, 2], [D_REINFORCE, 0, 0, 0, LIMIT_TICKS, 300], [D_TAKE, 1, 0, 0, 0, 0], [D_REBUILD, 1, 0, 0, LIMIT_TICKS, 300], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Fencer', colour: 7, main: [[D_MAKE_TOOL, 1, 0, 0, LIMIT_TICKS, 40], [D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, north, 0, 0, LIMIT_TILES, 3], [D_MOVE, north, 0, 0, LIMIT_TILES, 1], [D_DEFEND, 0, 0, 0, 0, 0], [D_MOVE, south, 0, 0, LIMIT_TILES, 1], [D_MOAT, 0, 0, 0, LIMIT_TICKS, 200], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
   }
   for (let t = 1; t <= TICKS; t++) {
+    // The gate gives the castle crews for a while (ids: Wood 1, Iron 2, Builder 3, Smith 4, Mason 5,
+    // Fencer 6), so new workers do the castle work, then wood again.
+    const gateAt = { 300: 5, 700: 6, 1300: 1 }[t];
+    if (gateAt) for (const p of [0, 1]) { assert.ok(applyCommand(w, { t: 'gate', p, id: gateAt })); accepted++; }
     if (t % 500 === 225) {
       // Malformed on purpose: refused and not logged.
       assert.equal(applyCommand(w, { t: 'assign', p: 0, id: 1, workers: 'all' }), false);
@@ -115,22 +132,31 @@ function runLive() {
       const ids = idsOf(w, p);
       const anyId = ids.length ? ids[rngInt(r, ids.length)] : -1;
       let cmd;
-      switch (rngInt(r, 9)) {
+      switch (rngInt(r, 10)) {
         case 0: cmd = { t: 'createScroll', p, scroll: randomScroll(r) }; break;
         case 1: cmd = { t: 'editScroll', p, id: anyId, scroll: randomScroll(r) }; break;
         case 2: case 3: cmd = { t: 'assign', p, id: rngInt(r, 5) === 0 ? -1 : anyId, workers: handlesOf(w, p, r) }; break;
         case 4: cmd = { t: 'gate', p, id: rngInt(r, 4) === 0 ? -1 : anyId }; break;
         case 5: cmd = { t: 'quick', p, order: ['halt', 'resume', 'turn', 'home'][rngInt(r, 4)], workers: handlesOf(w, p, r) }; break;
         case 6: { const x = rngInt(r, 160), y = rngInt(r, 160); cmd = { t: 'blast', x, y, z: w.top[y * 160 + x], radius: 1 + rngInt(r, 4) }; break; }
+        case 9: { // A blast on a piece of a castle (milestone 4).
+          const pc = w.pieces, live = [];
+          for (let s = 0; s < pc.count; s++) if (pc.state[s] === P_STANDING) live.push(s);
+          const s = live[rngInt(r, live.length)];
+          cmd = { t: 'blast', x: pc.x[s], y: pc.y[s], z: pc.z[s] + rngInt(r, pc.sz[s]), radius: 2 + rngInt(r, 7) };
+          break;
+        }
         case 7: cmd = rngInt(r, 3) === 0 ? { t: 'deleteScroll', p, id: anyId } : { t: 'assign', p, id: anyId, workers: handlesOf(w, p, r) }; break;
         default: cmd = { t: 'createScroll', p, scroll: { ...randomScroll(r), colour: 99 } }; // refused
       }
       if (applyCommand(w, cmd)) accepted++; else refusedCount++;
     }
     stepWorld(w);
+    // Whether a tool was ever made (one made early may be worn out by the end).
+    if (!toolSeen) for (let i = 0; i < w.workers.count; i++) if (w.workers.state[i] !== W_NONE && w.workers.toolKind[i] !== TOOL_NONE) toolSeen = true;
     if (CHECKS.includes(w.tick)) sums.push(stateChecksum(w));
   }
-  return { w, sums, accepted, refusedCount };
+  return { w, sums, accepted, refusedCount, toolSeen };
 }
 
 test('a seeded script of commands: two live runs and the replay of the log agree at 1,000, 2,000 and 3,000 ticks', () => {
@@ -139,7 +165,7 @@ test('a seeded script of commands: two live runs and the replay of the log agree
   assert.deepEqual(a.sums, b.sums, 'two live runs');
   assert.ok(a.accepted >= 40, `accepted ${a.accepted}`);
   assert.ok(a.refusedCount >= 3, `refused ${a.refusedCount}`);
-  assert.equal(a.w.commandLog.length, a.accepted + 10, 'every accepted command, and only those, in the log');
+  assert.equal(a.w.commandLog.length, a.accepted + 14, 'every accepted command, and only those, in the log');
   const log = JSON.parse(JSON.stringify(a.w.commandLog));
   for (let k = 0; k < CHECKS.length; k++) {
     const r = replayCommands(freshWorld(), log, CHECKS[k]);
@@ -157,14 +183,29 @@ test('a seeded script of commands: two live runs and the replay of the log agree
   for (let k = 0; k < w.objects.count; k++) if (w.objects.type[k] >= OBJ_SITE) buildings++;
   for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.toolKind[i] !== TOOL_NONE) tools++;
   assert.ok(buildings > 0, 'buildings');
-  assert.ok(tools > 0, 'tools');
+  assert.ok(tools > 0 || a.toolSeen, 'tools');
+  // Milestone 4: the castles were hit and worked on.
+  const pc = w.pieces;
+  let damaged = 0, built = 0, standing = 0;
+  for (let s = 0; s < pc.count; s++) {
+    if (pc.state[s] !== P_STANDING) continue;
+    standing++;
+    if (pc.health[s] !== pc.full[s]) damaged++;
+    if (pc.castle[s] === 255) built++;
+  }
+  let ruins = 0;
+  for (let r = 0; r < w.ruins.count; r++) ruins += w.ruins.used[r];
+  assert.ok(damaged + ruins > 0, 'castle pieces were blasted or worked on');
+  assert.ok(built > 0, 'workers built palisade segments');
   // No live worker inside solid cells, none walking on air.
   for (let i = 0; i < ws.count; i++) {
     if (ws.state[i] === W_NONE) continue;
     const b0 = (ws.y[i] * w.width + ws.x[i]) * LEVELS;
     const z = ws.z[i];
-    assert.ok(!isSolid(w.cells[b0 + z]), `worker ${i} has its feet in a solid cell`);
-    if (z + 1 < LEVELS) assert.ok(!isSolid(w.cells[b0 + z + 1]), `worker ${i} has its head in a solid cell`);
+    // (Milestone 4: a worker may stand in its own player's door, which it passes as air.)
+    const inside = (m, zz) => isSolid(m) && !(m === DOOR && w.pieces.owner[pieceAtCell(w, ws.x[i], ws.y[i], zz)] === ws.owner[i]);
+    assert.ok(!inside(w.cells[b0 + z], z), `worker ${i} has its feet in a solid cell`);
+    if (z + 1 < LEVELS) assert.ok(!inside(w.cells[b0 + z + 1], z + 1), `worker ${i} has its head in a solid cell`);
     if (ws.state[i] === W_WALK) assert.ok(isSolid(w.cells[b0 + z - 1]), `walking worker ${i} hangs in the air`);
   }
   // Follower counts match the workers.

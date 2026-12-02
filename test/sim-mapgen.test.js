@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LEVELS, AIR, WATER, STONE, IRON_ORE, SULFUR, FLAG_PATH, SURFACE_MIN, SURFACE_MAX,
-  OBJ_PINE, OBJ_LEAF_TREE, OBJ_CROP, OBJ_BOULDER, OBJ_KEEP, CASTLE_RADIUS,
+  OBJ_PINE, OBJ_LEAF_TREE, OBJ_CROP, OBJ_BOULDER, CASTLE_RADIUS, PIECE_KEEP, MATERIALS,
 } from '../src/sim/constants.js';
 import { generateMap } from '../src/sim/mapgen.js';
 import { fullChecksum, isSolid } from '../src/sim/world.js';
@@ -67,18 +67,22 @@ test('castles: two, a quarter in from the west and east, on a flat rise, gate fa
   assert.ok(a.gateX > a.x && b.gateX < b.x, 'gates face the map centre');
   assert.deepEqual([a.owner, b.owner], [0, 1]);
   for (const c of map.castles) {
-    const level = map.top[c.y * W + c.x];
+    // Milestone 4: the castle's pieces stand on the rise; the ground under them is what is flat.
+    const ground = (t) => { let z = map.top[t]; while (MATERIALS[map.cells[t * LEVELS + z]].piece) z--; return z; };
+    const level = ground(c.y * W + c.x);
     for (let dy = -CASTLE_RADIUS + 1; dy < CASTLE_RADIUS; dy++) {
       for (let dx = -CASTLE_RADIUS + 1; dx < CASTLE_RADIUS; dx++) {
         if (dx * dx + dy * dy > (CASTLE_RADIUS - 1) ** 2) continue;
-        assert.equal(map.top[(c.y + dy) * W + c.x + dx], level, 'the rise is flat');
+        assert.equal(ground((c.y + dy) * W + c.x + dx), level, 'the rise is flat');
       }
     }
-    const keeps = [];
-    for (let i = 0; i < map.objects.count; i++) {
-      if (map.objects.type[i] === OBJ_KEEP) keeps.push(i);
-    }
-    assert.ok(keeps.some((i) => map.objects.x[i] === c.x && map.objects.y[i] === c.y && map.objects.variant[i] === c.owner));
+    // The keep is a piece now (was an object): 5 by 5, centred on the castle, of its owner.
+    const pc = map.pieces, k = c.keep;
+    assert.equal(pc.kind[k], PIECE_KEEP);
+    assert.equal(pc.owner[k], c.owner);
+    assert.equal(pc.x[k] + 2, c.x);
+    assert.equal(pc.y[k] + 2, c.y);
+    assert.equal(pc.z[k], level + 1);
   }
 });
 

@@ -11,11 +11,13 @@
 // Order of work: castles, forests and fields are chosen first, roads are laid between them,
 // then the surface heights are shaped around those, then the ravine, short cliffs and ponds
 // are cut, then the columns of cells are filled with layers, pockets of stone and ore, and
-// caverns. Objects (keeps, trees, crops, boulders) come last, on the finished ground.
+// caverns. Objects (trees, crops, boulders) come last, on the finished ground, then the castles'
+// pieces (keep, walls, towers, door: milestone 4) and a smelter beside each gate.
 
 import {
   LEVELS, AIR, TOPSOIL, DIRT, ROCK, WATER, BEDROCK, STONE, IRON_ORE, SULFUR, FLAG_PATH,
-  OBJ_PINE, OBJ_LEAF_TREE, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, OBJ_KEEP,
+  OBJ_PINE, OBJ_LEAF_TREE, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, OBJ_SMELTER, BUILD_SMELTER,
+  PIECES, PIECE_KEEP, PIECE_TOWER, PIECE_WALL, PIECE_DOOR, PIECE_SEGMENT,
   MAP_MIN_SIZE, MAP_REFERENCE_AREA, EDGE_MARGIN,
   SURFACE_BASE, SURFACE_MIN, SURFACE_MAX, HILL_AMPLITUDE, HILL_SCALE_LARGE, HILL_SCALE_SMALL,
   HILL_SMALL_WEIGHT, TOPSOIL_DEPTH, DIRT_MIN, DIRT_MAX, DIRT_SCALE,
@@ -27,7 +29,7 @@ import {
   MESAS_PER_SIDE, MESA_RADIUS_MIN, MESA_RADIUS_MAX, MESA_RAISE_MIN, MESA_RAISE_MAX,
   PONDS_PER_SIDE_MIN, PONDS_PER_SIDE_MAX, POND_RADIUS_MIN, POND_RADIUS_MAX,
   FOREST_TREES_MIN, FOREST_TREES_MAX, FOREST_RADIUS, FOREST_DISTANCE_MIN, FOREST_DISTANCE_MAX,
-  FOREST_PINE_SCALE, FIELD_WIDTH, FIELD_HEIGHT, FIELD_OFFSET_X, FIELD_OFFSET_Y,
+  FOREST_PINE_SCALE, FOREST_SHIFT_MIN, FOREST_SHIFT_MAX, CASTLE_OBJECT_RANGE, FIELD_WIDTH, FIELD_HEIGHT, FIELD_OFFSET_X, FIELD_OFFSET_Y,
   BUSHES_MIN, BUSHES_MAX, BOULDERS_MIN, BOULDERS_MAX, BOULDER_RING_MIN, BOULDER_RING_MAX,
   GROVE_TREES_MIN, GROVE_TREES_MAX, GROVE_RADIUS,
   POCKET_KINDS, POCKET_CASTLE_RANGE, RAVINE_WALL_POCKETS, POCKET_RAGGEDNESS,
@@ -37,6 +39,7 @@ import {
 import { createRng, rngInt, rngRange, hash2, hash3, hash32 } from './rng.js';
 import { valueNoise1, valueNoise2, isqrt } from './noise.js';
 import { createWorld, finishBulk, addObject, addStore } from './world.js';
+import { addPiece } from './pieces.js';
 
 const RAVINE_DRY = 1, RAVINE_POOL = 2;     // values in g.ravine
 const BIG = 1 << 20;
@@ -71,7 +74,11 @@ export function generateMap({ seed = 1, width = 160, height = 160, castles = 2 }
   carveCaverns(g);
   const mirrorFixes = mirrorSecondHalf(g);
   finishBulk(world);
+  // The castles go up first, so that no object is placed where the walls would stand between
+  // it and the gate (see clearWalkHome).
+  buildCastles(g);
   placeObjects(g);
+  placeSmelters(g);
 
   // Facts about the generated map, for tools and tests. Not part of the game state.
   world.mapInfo = {
@@ -168,6 +175,10 @@ function placeCastles(g) {
     { x, y, gateX, gateY, owner: 0 },
     { x: W - 1 - x, y: H - 1 - y, gateX: W - 1 - gateX, gateY: H - 1 - gateY, owner: 1 },
   ];
+  // Milestone 4: the slots of each castle's keep and door in world.pieces (filled by
+  // buildCastles; -1 while there is none), the tick its keep broke (-1: standing), and the stone
+  // its keep has been given (which raises the worker cap: pieces.js, workerCapOf).
+  for (const c of g.world.castles) { c.keep = -1; c.door = -1; c.fallen = -1; c.keepStone = 0; }
   // Each castle's gate is its owner's store (where workers take and drop loads).
   for (const c of g.world.castles) addStore(g.world, c.owner, c.gateX, c.gateY);
   const clear2 = CASTLE_KEEP_CLEAR * CASTLE_KEEP_CLEAR;
@@ -191,7 +202,9 @@ function chooseForestsAndFields(g) {
   const { W, H, rng } = g;
   const c = g.world.castles[0];
   const dir = rngInt(rng, 2) === 0 ? -1 : 1; // -1: forest to the north
-  const fx = c.gateX + rngRange(rng, -5, 3);
+  // In front of the wall with the door (east of it), so the wood never lies beside or behind
+  // the castle, where its walls would stand between the trees and the gate.
+  const fx = c.gateX + rngRange(rng, FOREST_SHIFT_MIN, FOREST_SHIFT_MAX);
   const fy = c.gateY + dir * rngRange(rng, FOREST_DISTANCE_MIN, FOREST_DISTANCE_MAX);
   const forest = { x: fx, y: fy, r: FOREST_RADIUS };
   g.forests = [forest, { x: W - 1 - fx, y: H - 1 - fy, r: FOREST_RADIUS }];
@@ -243,7 +256,11 @@ function layRoads(g) {
 
   // Branch from the gate into the wood, with one bend.
   const f = g.forests[0];
-  const mx = ((c.gateX + f.x) >> 1) + rngRange(rng, -3, 3), my = (c.gateY + f.y) >> 1;
+  let mx = ((c.gateX + f.x) >> 1) + rngRange(rng, -3, 3);
+  const my = (c.gateY + f.y) >> 1;
+  // Milestone 4: the branch must not run under the castle's ring of walls (it hugs the east
+  // wall on some seeds); its bend moves east until neither leg crosses the ring.
+  for (let k = 0; k < 16 && (crossesRing(g, c, c.gateX, c.gateY, mx, my) || crossesRing(g, c, mx, my, f.x, f.y)); k++) mx++;
   laySegmentPair(g, c.gateX, c.gateY, mx, my);
   laySegmentPair(g, mx, my, f.x, f.y);
 
@@ -256,6 +273,16 @@ function layRoads(g) {
   }
 }
 
+/** Would the road segment from (x0, y0) to (x1, y1) make a tile of castle c's wall ring road? */
+function crossesRing(g, c, x0, y0, x1, y1) {
+  for (let ty = c.y + RING_NORTH; ty <= c.y + RING_SOUTH; ty++) {
+    for (let tx = c.x + RING_WEST; tx <= c.x + RING_EAST; tx++) {
+      if (roadHits(x0, y0, x1, y1, tx, ty)) return true;
+    }
+  }
+  return false;
+}
+
 function laySegmentPair(g, x0, y0, x1, y1) {
   laySegment(g, x0, y0, x1, y1);
   laySegment(g, g.W - x0, g.H - y0, g.W - x1, g.H - y1);
@@ -265,29 +292,31 @@ function laySegmentPair(g, x0, y0, x1, y1) {
 function laySegment(g, x0, y0, x1, y1) {
   const { W, H } = g;
   const flags = g.world.flags;
-  const ax = 2 * x0, ay = 2 * y0, dx = 2 * (x1 - x0), dy = 2 * (y1 - y0);
-  const len2 = dx * dx + dy * dy;
-  // Half width 1.1 tiles = 2.2 half tiles; compare squares times 100 to stay whole.
-  const hw2x100 = 4 * ROAD_HALF_WIDTH_X10 * ROAD_HALF_WIDTH_X10;
   const minX = Math.max(EDGE_MARGIN, Math.min(x0, x1) - 2), maxX = Math.min(W - 1 - EDGE_MARGIN, Math.max(x0, x1) + 2);
   const minY = Math.max(EDGE_MARGIN, Math.min(y0, y1) - 2), maxY = Math.min(H - 1 - EDGE_MARGIN, Math.max(y0, y1) + 2);
   for (let ty = minY; ty <= maxY; ty++) {
     for (let tx = minX; tx <= maxX; tx++) {
-      const px = 2 * tx + 1 - ax, py = 2 * ty + 1 - ay;
-      const dot = px * dx + py * dy;
-      let hit;
-      if (dot <= 0 || len2 === 0) {
-        hit = (px * px + py * py) * 100 < hw2x100;
-      } else if (dot >= len2) {
-        const qx = px - dx, qy = py - dy;
-        hit = (qx * qx + qy * qy) * 100 < hw2x100;
-      } else {
-        const cross = px * dy - py * dx;
-        hit = cross * cross * 100 < hw2x100 * len2;
-      }
-      if (hit) flags[ty * W + tx] |= FLAG_PATH;
+      if (roadHits(x0, y0, x1, y1, tx, ty)) flags[ty * W + tx] |= FLAG_PATH;
     }
   }
+}
+
+/** Is tile (tx, ty) road for the segment from corner point (x0, y0) to (x1, y1)? */
+function roadHits(x0, y0, x1, y1, tx, ty) {
+  // Works in half tiles so tile centres are whole numbers. Half width 1.1 tiles = 2.2 half
+  // tiles; compare squares times 100 to stay whole.
+  const ax = 2 * x0, ay = 2 * y0, dx = 2 * (x1 - x0), dy = 2 * (y1 - y0);
+  const len2 = dx * dx + dy * dy;
+  const hw2x100 = 4 * ROAD_HALF_WIDTH_X10 * ROAD_HALF_WIDTH_X10;
+  const px = 2 * tx + 1 - ax, py = 2 * ty + 1 - ay;
+  const dot = px * dx + py * dy;
+  if (dot <= 0 || len2 === 0) return (px * px + py * py) * 100 < hw2x100;
+  if (dot >= len2) {
+    const qx = px - dx, qy = py - dy;
+    return (qx * qx + qy * qy) * 100 < hw2x100;
+  }
+  const cross = px * dy - py * dx;
+  return cross * cross * 100 < hw2x100 * len2;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -743,8 +772,6 @@ function placeObjects(g) {
   const top = world.top, cells = world.cells, flags = world.flags;
   const looks = partSeed(g, 8), pineSeed = partSeed(g, 9), woodSeed = partSeed(g, 10);
 
-  for (const c of world.castles) addObject(world, OBJ_KEEP, c.x, c.y, 0, c.owner);
-
   // Firm, dry, open ground: not road, not water, not the ravine, not next to a keep.
   const canStand = (x, y) => {
     if (!inside(g, x, y, EDGE_MARGIN)) return false;
@@ -752,7 +779,7 @@ function placeObjects(g) {
     if ((flags[i] & FLAG_PATH) || g.castleZone[i] || g.ravine[i] || world.objectAtTile[i] !== -1) {
       return false;
     }
-    return cells[i * LEVELS + top[i] + 1] === AIR;
+    return cells[i * LEVELS + top[i] + 1] === AIR && clearWalkHome(g, x, y);
   };
   // Every object is placed with its mirror, or not at all.
   const pair = (type, x, y) => {
@@ -825,6 +852,150 @@ function placeObjects(g) {
     const type = k < extraBoulders ? OBJ_BOULDER : OBJ_BUSH;
     for (let attempt = 0; attempt < 20; attempt++) {
       if (pair(type, rngRange(rng, 0, W - 1), rngRange(rng, 0, H - 1))) break;
+    }
+  }
+}
+
+/**
+ * Milestone 4: workers walk in straight compass lines, to a tree they noticed and home to the
+ * gate. For an object within CASTLE_OBJECT_RANGE tiles (the larger of the two differences) of a
+ * gate, the walk Go home would take from its tile to that gate (step by step the compass
+ * direction that brings it closest, as compassDir does: diagonal while both differences are not
+ * zero, then straight) must not pass through a castle piece or the tiles around one. Objects
+ * further from every gate are not checked. The castles must already stand.
+ */
+function clearWalkHome(g, x, y) {
+  const { W, H, world } = g;
+  const head = world.pieces.head;
+  for (const c of world.castles) {
+    const gx = c.gateX, gy = c.gateY;
+    if (Math.abs(x - gx) > CASTLE_OBJECT_RANGE || Math.abs(y - gy) > CASTLE_OBJECT_RANGE) continue;
+    let px = x, py = y;
+    for (;;) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const tx = px + dx, ty = py + dy;
+          if (tx >= 0 && ty >= 0 && tx < W && ty < H && head[ty * W + tx] !== -1) return false;
+        }
+      }
+      if (px === gx && py === gy) break;
+      px += Math.sign(gx - px);
+      py += Math.sign(gy - py);
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The starting castles (milestone 4): pieces, and a smelter beside each gate
+// ---------------------------------------------------------------------------------------------
+
+// The ring of walls of castle 0, from its centre (x, y): a square 14 tiles across, from x - 6 to
+// x + 7 and from y - 7 to y + 6, so that the door in the middle of the east side covers the rows
+// y - 1 and y, the two rows of the road that leaves the gate. The gate tile (x + CASTLE_RADIUS)
+// stays outside, three tiles beyond the door. Every corner lies inside the flat rise.
+const RING_WEST = -6, RING_EAST = 7, RING_NORTH = -7, RING_SOUTH = 6;
+
+/**
+ * The pieces of castle 0, as { kind, x, y, turned }: the keep at the centre, a tower (2 by 2) at
+ * each corner, and on each side 10 tiles between the towers: two wall sections of 4 with two
+ * one-tile stone wall segments between them, or on the side facing the map centre (east) the
+ * door (2 tiles) between the sections. A square ring cannot be closed with sections of 4 alone
+ * and a door of 2 in the middle of one side, so the segments fill the gaps.
+ */
+function castleLayout(x, y) {
+  const x0 = x + RING_WEST, x1 = x + RING_EAST, y0 = y + RING_NORTH, y1 = y + RING_SOUTH;
+  const out = [{ kind: PIECE_KEEP, x: x - 2, y: y - 2, turned: false }];
+  for (const [tx, ty] of [[x0, y0], [x1 - 1, y0], [x0, y1 - 1], [x1 - 1, y1 - 1]]) {
+    out.push({ kind: PIECE_TOWER, x: tx, y: ty, turned: false });
+  }
+  // North and south: section, two segments, section, along x0 + 2 .. x1 - 2.
+  for (const wy of [y0, y1]) {
+    out.push({ kind: PIECE_WALL, x: x0 + 2, y: wy, turned: false });
+    out.push({ kind: PIECE_SEGMENT, x: x0 + 6, y: wy, turned: false });
+    out.push({ kind: PIECE_SEGMENT, x: x0 + 7, y: wy, turned: false });
+    out.push({ kind: PIECE_WALL, x: x0 + 8, y: wy, turned: false });
+  }
+  // West (the back): the same, turned. East (facing the map centre): the door between.
+  out.push({ kind: PIECE_WALL, x: x0, y: y0 + 2, turned: true });
+  out.push({ kind: PIECE_SEGMENT, x: x0, y: y0 + 6, turned: false });
+  out.push({ kind: PIECE_SEGMENT, x: x0, y: y0 + 7, turned: false });
+  out.push({ kind: PIECE_WALL, x: x0, y: y0 + 8, turned: true });
+  out.push({ kind: PIECE_WALL, x: x1, y: y0 + 2, turned: true });
+  out.push({ kind: PIECE_DOOR, x: x1, y: y0 + 6, turned: true });
+  out.push({ kind: PIECE_WALL, x: x1, y: y0 + 8, turned: true });
+  return out;
+}
+
+/**
+ * Puts up both castles: castle 0's layout, and the same pieces turned half a turn for castle 1.
+ * Each piece stands on the highest ground under its footprint (the rise is flat, so that is the
+ * rise). Road under a piece stops being road. Records each castle's keep and door.
+ */
+function buildCastles(g) {
+  const { W, H, world } = g;
+  const c0 = world.castles[0];
+  const layout = castleLayout(c0.x, c0.y);
+  for (let k = 0; k < world.castles.length; k++) {
+    const c = world.castles[k];
+    for (const p of layout) {
+      const size = PIECES[p.kind].size;
+      const sx = p.turned ? size[1] : size[0], sy = p.turned ? size[0] : size[1];
+      // Castle 1's copy of the box: the half-turn of every tile of castle 0's box.
+      const px = k === 0 ? p.x : W - p.x - sx, py = k === 0 ? p.y : H - p.y - sy;
+      let ground = 0;
+      for (let ty = py; ty < py + sy; ty++) {
+        for (let tx = px; tx < px + sx; tx++) {
+          const t = ty * W + tx;
+          if (world.top[t] > ground) ground = world.top[t];
+          world.flags[t] &= ~FLAG_PATH;
+        }
+      }
+      const s = addPiece(world, p.kind, c.owner, px, py, ground + 1, p.turned, k);
+      if (p.kind === PIECE_KEEP) c.keep = s;
+      if (p.kind === PIECE_DOOR) c.door = s;
+    }
+  }
+}
+
+/**
+ * The owner's decision: a castle starts whole, with a finished smelter beside the gate. It goes
+ * on the first free tile in the rings 2 to 5 tiles from castle 0's gate (nearest ring first, each
+ * from north clockwise) that is not road, holds no object or piece, has ground within one level
+ * of the gate's and lies outside the ring of walls, and whose half-turn twin near castle 1's gate
+ * is free the same way.
+ */
+function placeSmelters(g) {
+  const { W, H, world } = g;
+  const c = world.castles[0];
+  const gz = world.top[c.gateY * W + c.gateX];
+  const free = (x, y, cx, cy) => {
+    if (!inside(g, x, y, EDGE_MARGIN)) return false;
+    const t = y * W + x;
+    if ((world.flags[t] & FLAG_PATH) || world.objectAtTile[t] !== -1 || world.pieces.head[t] !== -1) return false;
+    if (Math.abs(world.top[t] - gz) > 1) return false;
+    // Outside the ring of walls (castle (cx, cy) has its ring turned with it).
+    const dx = x - cx, dy = y - cy;
+    const ring = cx === c.x
+      ? dx >= RING_WEST && dx <= RING_EAST && dy >= RING_NORTH && dy <= RING_SOUTH
+      : -dx >= RING_WEST && -dx <= RING_EAST && -dy >= RING_NORTH && -dy <= RING_SOUTH;
+    return !ring;
+  };
+  const c1 = world.castles[1];
+  for (let r = 2; r <= 5; r++) {
+    for (let k = 0; k < 8 * r; k++) {
+      // Place k of ring r, clockwise from straight north.
+      let dx, dy;
+      if (k <= r) { dx = k; dy = -r; }
+      else if (k <= 3 * r) { dx = r; dy = k - 2 * r; }
+      else if (k <= 5 * r) { dx = 4 * r - k; dy = r; }
+      else if (k <= 7 * r) { dx = -r; dy = 6 * r - k; }
+      else { dx = k - 8 * r; dy = -r; }
+      const x = c.gateX + dx, y = c.gateY + dy;
+      if (!free(x, y, c.x, c.y) || !free(W - 1 - x, H - 1 - y, c1.x, c1.y)) continue;
+      addObject(world, OBJ_SMELTER, x, y, 0, c.owner, BUILD_SMELTER);
+      addObject(world, OBJ_SMELTER, W - 1 - x, H - 1 - y, 0, c1.owner, BUILD_SMELTER);
+      return;
     }
   }
 }

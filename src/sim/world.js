@@ -15,6 +15,7 @@ import {
 import { hash32 } from './rng.js';
 import { createWorkers, cloneWorkers } from './workers.js';
 import { cloneScrolls } from './scrolls.js';
+import { createPieces, createRuins, clonePieces, cloneRuins } from './piece-store.js';
 
 // Lookup tables built once from MATERIALS, so the per-cell functions read a byte instead of
 // an object property.
@@ -73,6 +74,10 @@ export function createWorld(width, height) {
     wear: new Uint8Array(tiles),
     // Set by whoever creates the match; workerCap 0 switches spawning off (step.js).
     rules: { ...DEFAULT_RULES, startStock: DEFAULT_RULES.startStock.slice() },
+    // Milestone 4 (piece-store.js, pieces.js): the pieces castles are built of, with an index of
+    // the pieces standing in each column, and the ruin records of broken starting pieces.
+    pieces: createPieces(tiles),
+    ruins: createRuins(),
     // When recording is true, every accepted command is appended as { tick, command }.
     recording: false,
     commandLog: [],
@@ -168,6 +173,12 @@ export function setCell(world, x, y, z, material) {
     top[column] = t;
   }
   bumpChunksAround(world, x, y);
+  // Pieces with a footprint tile in this column must look at their support again (pieces.js).
+  const pc = world.pieces;
+  for (let l = pc.head[column]; l !== -1; l = pc.linkNext[l]) {
+    pc.dirty[pc.linkPiece[l]] = 1;
+    pc.anyDirty = 1;
+  }
   return true;
 }
 
@@ -416,6 +427,8 @@ export function cloneWorld(world) {
     nextScrollId: world.nextScrollId.slice(),
     gateScroll: world.gateScroll.slice(),
     wear: world.wear.slice(),
+    pieces: clonePieces(world.pieces),
+    ruins: cloneRuins(world.ruins),
     rules: { ...world.rules, startStock: world.rules.startStock ? world.rules.startStock.slice() : undefined },
     // Log entries are never changed once written, so the copy may share them.
     commandLog: world.commandLog.slice(),

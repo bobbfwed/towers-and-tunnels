@@ -19,7 +19,8 @@
 //
 // The area (the owner's rule: "an area around each character counts towards finding the thing
 // that was instructed"). A step that looks for something (Collect, Drop at a store, Take, Build,
-// Smelt iron, Make tool) with nothing in reach looks over the square of SENSE_RADIUS tiles around
+// Smelt iron, Make tool; Reinforce castle and Rebuild damage, which look for pieces and ruins)
+// with nothing in reach looks over the square of SENSE_RADIUS tiles around
 // the worker for the nearest right thing (nearer rings first, each ring from north clockwise)
 // and takes its next step straight toward it, without following roads. The facing does not
 // change: with the work done or the thing gone, it walks on the way it faced. It finds no way
@@ -53,17 +54,21 @@ import {
   OBJECT_TYPES, OBJ_PILE, OBJ_SITE, OBJ_SMELTER, RESOURCES, MATERIALS, AIR, WATER,
   RES_WOOD, RES_STONE, RES_IRON_ORE, RES_SULFUR, RES_IRON, SENSE_RADIUS, SENSE_LEVELS,
   BUILDINGS, SMELT_TICKS, TOOLS, TOOL_TIERS, TOOL_AXE, TOOL_SHOVEL, TOOL_NONE,
+  DIR_DX, DIR_DY, FLAG_PATH, DIG_NEVER, PIECES, PIECE_KEEP, DEFENCES, BUILD_TICKS,
+  REINFORCE_HEALTH, REPAIR_HEALTH, W_NONE,
 } from './constants.js';
 import { DIRECTIVES, DROP_HERE } from './directive-table.js';
 import { stepBase, holdScroll, releaseScroll, findScroll } from './scrolls.js';
 import {
   setCell, setObjectAmount, setObjectType, removeObject, addObject, setObjectGot, addStore,
+  clearPath,
 } from './world.js';
+import { addPiece, deliverToRuin, pieceCost, P_STANDING, NO_CASTLE } from './pieces.js';
 import { isKnown } from './known.js';
 import {
   ACT_NONE, ACT_GATHER, ACT_GATHER_CELL, ACT_TAKE, ACT_DROP, ACT_TAKE_PILE, ACT_DROP_HERE,
   ACT_UNLOAD, ACT_BUILD, ACT_FOUND, ACT_SMELT, ACT_MAKE_TOOL, SEEK_NONE, SEEK_OBJECT, SEEK_CELL,
-  SEEK_STORE, HOME_STEP, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_NONE, SCROLL_RAW,
+  SEEK_STORE, ACT_DEFEND, ACT_REINFORCE, ACT_REPAIR, ACT_RUIN, ACT_MOAT, SEEK_PIECE, SEEK_RUIN, HOME_STEP, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_NONE, SCROLL_RAW,
   abandonWorkerDig, dropUnsupported,
 } from './workers.js';
 
@@ -462,6 +467,154 @@ function bestTier(world, p, kind) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Pieces, ruins, the tile behind (milestone 4)
+// ---------------------------------------------------------------------------------------------
+
+const DX = Int8Array.from(DIR_DX);
+const DY = Int8Array.from(DIR_DY);
+const DIG_TICKS = Uint16Array.from({ length: 256 }, (_, m) => (m < MATERIAL_COUNT ? MATERIALS[m].digTicks : DIG_NEVER));
+const KIND_GROUP = Uint8Array.from(PIECES, (p) => p.group);
+const KIND_MATERIAL = Uint8Array.from(PIECES, (p) => p.material);
+const KIND_HEIGHT = Uint8Array.from(PIECES, (p) => p.size[2]);
+const DEFENCE_KIND = Uint8Array.from(DEFENCES);
+// What seekPiece looks for: a piece below twice its normal health (Reinforce castle), or below
+// its normal health (Rebuild damage).
+const FIND_REINFORCE = 0, FIND_REPAIR = 1;
+
+// The footprint tile of the box last measured by boxNear that is nearest to the worker, and its
+// distance (the larger of the two differences; 0 when the worker stands on the footprint).
+// Scratch for the caller of boxNear, not state.
+let nearX = 0, nearY = 0, nearD = 0;
+
+/**
+ * Measures the box (bx, by, sx by sy tiles) from worker i: sets nearX, nearY and nearD, and
+ * returns a key that orders boxes as the area rule does (nearer first, then by the place of the
+ * nearest tile in its ring, from north clockwise).
+ */
+function boxNear(ws, i, bx, by, sx, sy) {
+  const x = ws.x[i], y = ws.y[i];
+  const cx = x < bx ? bx : x >= bx + sx ? bx + sx - 1 : x;
+  const cy = y < by ? by : y >= by + sy ? by + sy - 1 : y;
+  nearX = cx; nearY = cy;
+  const dx = cx - x, dy = cy - y;
+  const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+  const d = ax > ay ? ax : ay;
+  nearD = d;
+  return d === 0 ? 0 : d * 64 + ringPlace(dx, dy, d);
+}
+
+/**
+ * Can a worker with its feet at level zw work on a box from level z, sz levels high? Its feet
+ * at most one level below the box's lowest level and at most on its top. (The same test decides
+ * whether it is noticed in the area, so that a piece walked up to is always in reach.)
+ */
+function levelsFit(zw, z, sz) {
+  return zw >= z - 1 && zw <= z + sz;
+}
+
+/**
+ * The nearest standing piece of worker i's player made of resource `res` that can take more
+ * health (mode FIND_REINFORCE: below twice its normal full health; FIND_REPAIR: below its normal
+ * full health) within the area, or -1. With FIND_REPAIR the nearest of `group` (REPAIR_*) wins
+ * over any other when there is one. Ties go to the lower slot.
+ */
+function seekPiece(world, ws, i, mode, res, group) {
+  const pc = world.pieces, p = ws.owner[i], zw = ws.z[i];
+  let best = -1, bestKey = 0, bestG = -1, bestGKey = 0;
+  for (let s = 0; s < pc.count; s++) {
+    if (pc.state[s] !== P_STANDING || pc.owner[s] !== p || pc.material[s] !== res) continue;
+    const limit = mode === FIND_REINFORCE ? 2 * pc.full[s] : pc.full[s];
+    if (pc.health[s] >= limit || !levelsFit(zw, pc.z[s], pc.sz[s])) continue;
+    const key = boxNear(ws, i, pc.x[s], pc.y[s], pc.sx[s], pc.sy[s]);
+    if (nearD > SENSE_RADIUS) continue;
+    if (best < 0 || key < bestKey) { best = s; bestKey = key; }
+    if (mode === FIND_REPAIR && KIND_GROUP[pc.kind[s]] === group && (bestG < 0 || key < bestGKey)) {
+      bestG = s; bestGKey = key;
+    }
+  }
+  return bestG >= 0 ? bestG : best;
+}
+
+/** The nearest ruin of worker i's player in the area that still needs `res`, or -1. */
+function seekRuin(world, ws, i, res) {
+  const ru = world.ruins, p = ws.owner[i], zw = ws.z[i];
+  let best = -1, bestKey = 0;
+  for (let r = 0; r < ru.count; r++) {
+    if (ru.used[r] === 0 || ru.owner[r] !== p || KIND_MATERIAL[ru.kind[r]] !== res) continue;
+    if (ru.got[r] >= pieceCost(ru.kind[r]) || !levelsFit(zw, ru.z[r], ru.sz[r])) continue;
+    const key = boxNear(ws, i, ru.x[r], ru.y[r], ru.sx[r], ru.sy[r]);
+    if (nearD > SENSE_RADIUS) continue;
+    if (best < 0 || key < bestKey) { best = r; bestKey = key; }
+  }
+  return best;
+}
+
+/**
+ * After boxNear measured the target: in reach (its footprint is the worker's own tile or one of
+ * the 8 around it), start `action` on it; otherwise walk on, toward it (unless on the pacing leg
+ * away from trouble).
+ */
+function approach(world, ws, i, action, target, seek) {
+  if (nearD <= 1) { startAction(ws, i, action, HANDOVER_TICKS, target); return R_STAND; }
+  if (mayLook(ws, i)) aimAt(ws, i, seek, nearY * world.width + nearX, nearX, nearY);
+  return R_WALK;
+}
+
+/**
+ * The tile worker i has just left (the one behind it, opposite its facing) as y * width + x, if
+ * a segment of piece kind `kind` may be raised there: inside the map, ground within one level of
+ * the worker's feet, no object, no piece in its column, nothing solid where the segment goes,
+ * and no worker in that space (or stepping into it). Otherwise -1.
+ */
+function defenceTile(world, ws, i, kind) {
+  const d = ws.dir[i];
+  const bx = ws.x[i] - DX[d], by = ws.y[i] - DY[d];
+  if (bx < 0 || by < 0 || bx >= world.width || by >= world.height) return -1;
+  const t = by * world.width + bx;
+  if (world.objectAtTile[t] !== -1 || world.pieces.head[t] !== -1) return -1;
+  const base = world.top[t] + 1, sz = KIND_HEIGHT[kind];
+  const dz = base - ws.z[i];
+  if (dz > 1 || dz < -1 || base + sz > LEVELS) return -1;
+  const b = t * LEVELS, cells = world.cells;
+  for (let z = base; z < base + sz; z++) if (SOLID[cells[b + z]] === 1) return -1;
+  const all = world.workers;
+  for (let j = 0; j < all.count; j++) {
+    if (all.state[j] === W_NONE) continue;
+    const here = all.x[j] === bx && all.y[j] === by, into = all.tx[j] === bx && all.ty[j] === by;
+    if (!here && !into) continue;
+    const zj = here ? all.z[j] : all.tz[j];
+    if (zj + 1 >= base && zj < base + sz) return -1;
+  }
+  return t;
+}
+
+/**
+ * The tile worker i has just left, as y * width + x, if a moat may be dug there: the worker on
+ * the open surface (not underground), the tile inside the map, not road, no object, no piece in
+ * its column, ground within one level of the worker's feet with air above it, and its top two
+ * cells solid ground that can be dug. Otherwise -1.
+ */
+function moatTile(world, ws, i) {
+  const x = ws.x[i], y = ws.y[i], width = world.width;
+  if (ws.z[i] !== world.top[y * width + x] + 1) return -1;
+  const d = ws.dir[i];
+  const bx = x - DX[d], by = y - DY[d];
+  if (bx < 0 || by < 0 || bx >= width || by >= world.height) return -1;
+  const t = by * width + bx;
+  if ((world.flags[t] & FLAG_PATH) !== 0 || world.objectAtTile[t] !== -1 || world.pieces.head[t] !== -1) return -1;
+  const g = world.top[t];
+  const dz = g + 1 - ws.z[i];
+  if (dz > 1 || dz < -1 || g < 2 || g + 1 >= LEVELS) return -1;
+  const b = t * LEVELS, cells = world.cells;
+  if (cells[b + g + 1] !== AIR) return -1;
+  for (let z = g - 1; z <= g; z++) {
+    const m = cells[b + z];
+    if (SOLID[m] === 0 || DIG_TICKS[m] === DIG_NEVER) return -1;
+  }
+  return t;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Moving through a scroll
 // ---------------------------------------------------------------------------------------------
 
@@ -731,6 +884,71 @@ function runMakeTool(world, ws, i, steps, base) {
   return R_STAND;
 }
 
+/**
+ * Build defence: with at least the segment's cost of its material in its arms, raise a palisade
+ * or stone wall segment on the tile it has just left (behind it), so that "Move north 1 tile,
+ * Build defence, Repeat" leaves a wall behind it and never walls it in.
+ */
+function runDefend(world, ws, i, steps, base) {
+  const kind = DEFENCE_KIND[steps[base + 1]];
+  if (ws.loadAmount[i] < pieceCost(kind) || ws.loadRes[i] !== KIND_MATERIAL[kind]) return R_CANNOT;
+  const t = defenceTile(world, ws, i, kind);
+  if (t < 0) return R_CANNOT;
+  startAction(ws, i, ACT_DEFEND, BUILD_TICKS, t);
+  return R_STAND;
+}
+
+/**
+ * Reinforce castle: with wood or stone in its arms, hand it to the nearest piece of its player
+ * made of that, below twice its normal health, walking to it if it is in the area. Ends when the
+ * load is used or nothing in the area can take it.
+ */
+function runReinforce(world, ws, i) {
+  const res = ws.loadRes[i];
+  if (ws.loadAmount[i] === 0 || (res !== RES_WOOD && res !== RES_STONE)) return R_CANNOT;
+  const s = seekPiece(world, ws, i, FIND_REINFORCE, res, 0);
+  if (s < 0) return R_END;
+  const pc = world.pieces;
+  boxNear(ws, i, pc.x[s], pc.y[s], pc.sx[s], pc.sy[s]);
+  return approach(world, ws, i, ACT_REINFORCE, s, SEEK_PIECE);
+}
+
+/**
+ * Rebuild damage: with wood or stone in its arms, mend the nearest damaged piece of its player
+ * made of that (the group named first wins when one is in the area); with none damaged, deliver
+ * to the nearest ruin of its player that needs it. Ends when nothing in the area needs it.
+ */
+function runRebuild(world, ws, i, steps, base) {
+  const res = ws.loadRes[i];
+  if (ws.loadAmount[i] === 0 || (res !== RES_WOOD && res !== RES_STONE)) return R_CANNOT;
+  const s = seekPiece(world, ws, i, FIND_REPAIR, res, steps[base + 1]);
+  if (s >= 0) {
+    const pc = world.pieces;
+    boxNear(ws, i, pc.x[s], pc.y[s], pc.sx[s], pc.sy[s]);
+    return approach(world, ws, i, ACT_REPAIR, s, SEEK_PIECE);
+  }
+  const r = seekRuin(world, ws, i, res);
+  if (r < 0) return R_END;
+  const ru = world.ruins;
+  boxNear(ws, i, ru.x[r], ru.y[r], ru.sx[r], ru.sy[r]);
+  return approach(world, ws, i, ACT_RUIN, r, SEEK_RUIN);
+}
+
+/**
+ * Dig moat: on the open surface, dig the tile it has just left two levels down and fill both
+ * cells with water, taking the digging time of the two cells (a shovel helps).
+ */
+function runMoat(world, ws, i) {
+  const t = moatTile(world, ws, i);
+  if (t < 0) return R_CANNOT;
+  const speed = toolSpeed(ws, i, TOOL_SHOVEL);
+  const b = t * LEVELS, g = world.top[t];
+  let ticks = 0;
+  for (let z = g - 1; z <= g; z++) ticks += ((DIG_TICKS[world.cells[b + z]] + speed - 1) / speed) | 0;
+  startAction(ws, i, ACT_MOAT, ticks, t);
+  return R_STAND;
+}
+
 const FUNCTIONS = {
   move: [beginMove, runMove],
   home: [beginHome, runHome],
@@ -743,6 +961,10 @@ const FUNCTIONS = {
   build: [noBegin, runBuild],
   smelt: [noBegin, runSmelt],
   tool: [noBegin, runMakeTool],
+  defence: [noBegin, runDefend],
+  reinforce: [noBegin, runReinforce],
+  rebuild: [noBegin, runRebuild],
+  moat: [noBegin, runMoat],
 };
 const BEGIN = DIRECTIVES.map((row) => FUNCTIONS[row.key][0]);
 const RUN = DIRECTIVES.map((row) => FUNCTIONS[row.key][1]);
@@ -890,6 +1112,62 @@ function finishAction(world, ws, i, sc) {
       ws.toolKind[i] = arg;
       ws.toolTier[i] = tier;
       ws.toolUses[i] = TIER_DURABILITY[tier];
+      return true;
+    }
+    case ACT_DEFEND: {
+      // Everything is checked again: the load, and the tile behind (somebody may have stepped in).
+      const kind = DEFENCE_KIND[arg], cost = pieceCost(kind);
+      if (amount < cost || ws.loadRes[i] !== KIND_MATERIAL[kind]) return false;
+      if (defenceTile(world, ws, i, kind) !== target) return false;
+      const width = world.width;
+      if (addPiece(world, kind, p, target % width, (target / width) | 0, world.top[target] + 1, false, NO_CASTLE) < 0) return false;
+      ws.loadAmount[i] = amount - cost;
+      if (ws.loadAmount[i] === 0) ws.loadRes[i] = 0;
+      return true;
+    }
+    case ACT_REINFORCE:
+    case ACT_REPAIR: {
+      const pc = world.pieces;
+      if (amount === 0 || target >= pc.count || pc.state[target] !== P_STANDING || pc.owner[target] !== p ||
+        pc.material[target] !== ws.loadRes[i]) return false;
+      const per = action === ACT_REINFORCE ? REINFORCE_HEALTH : REPAIR_HEALTH;
+      const limit = action === ACT_REINFORCE ? 2 * pc.full[target] : pc.full[target];
+      const room = limit - pc.health[target];
+      if (room <= 0) return false;
+      let units = ((room + per - 1) / per) | 0;
+      if (units > amount) units = amount;
+      const health = pc.health[target] + units * per;
+      pc.health[target] = health < limit ? health : limit;
+      // Stone given to a keep enlarges its castle (more workers: pieces.js, workerCapOf).
+      if (action === ACT_REINFORCE && pc.kind[target] === PIECE_KEEP && ws.loadRes[i] === RES_STONE) {
+        const castles = world.castles;
+        for (let k = 0; k < castles.length; k++) if (castles[k].keep === target) castles[k].keepStone += units;
+      }
+      ws.loadAmount[i] = amount - units;
+      if (ws.loadAmount[i] > 0) return false; // the rest goes to the next piece that can take it
+      ws.loadRes[i] = 0;
+      return true;
+    }
+    case ACT_RUIN: {
+      const ru = world.ruins;
+      if (amount === 0 || target >= ru.count || ru.used[target] === 0 || ru.owner[target] !== p ||
+        KIND_MATERIAL[ru.kind[target]] !== ws.loadRes[i]) return false;
+      const units = deliverToRuin(world, target, amount);
+      ws.loadAmount[i] = amount - units;
+      if (ws.loadAmount[i] > 0) return false;
+      ws.loadRes[i] = 0;
+      return true;
+    }
+    case ACT_MOAT: {
+      if (moatTile(world, ws, i) !== target) return false;
+      const width = world.width;
+      const x = target % width, y = (target / width) | 0, g = world.top[target];
+      setCell(world, x, y, g, WATER);
+      setCell(world, x, y, g - 1, WATER);
+      clearPath(world, x, y);
+      wearTool(ws, i, TOOL_SHOVEL, 2);
+      // Workers already stepped this tick standing there now stand in water over nothing.
+      dropUnsupported(world, x, y, i);
       return true;
     }
     default:

@@ -19,6 +19,7 @@ import {
 } from './constants.js';
 import { cloneWorld } from './world.js';
 import { createWorkers, workerHandle, SCROLL_RAW, HOME_ORDER, SEEK_NONE, SEEK_CELL } from './workers.js';
+import { workerCapOf, pieceCost } from './pieces.js';
 
 const RES_COUNT = RESOURCES.length;
 
@@ -131,8 +132,9 @@ export function workerInfo(world, i, out) {
 
 /**
  * What worker i is walking toward now, having noticed it in the area around it, into `out`
- * ({ kind, x, y, z }: kind SEEK_OBJECT, SEEK_CELL or SEEK_STORE; for a cell its level, for an
- * object or a store the level of the ground it stands on plus one). Returns out, or null when
+ * ({ kind, x, y, z }: kind SEEK_OBJECT, SEEK_CELL, SEEK_STORE, or (milestone 4) SEEK_PIECE or
+ * SEEK_RUIN, whose x, y are the footprint tile nearest to the worker; for a cell its level, for
+ * anything else the level above the top of its tile's column). Returns out, or null when
  * it is walking toward nothing (or the slot is free).
  */
 export function sensedTarget(world, i, out) {
@@ -204,3 +206,66 @@ export function cloneForPreview(world) {
   return copy;
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Castles, pieces and ruins (milestone 4)
+//
+// The pieces are read straight from world.pieces (piece-store.js): for slot s < pieces.count with
+// state[s] !== P_NONE: kind (index in PIECES), owner, the box (x, y, z: lowest north-west corner;
+// sx east-west, sy north-south, sz levels), material (RES_WOOD or RES_STONE), health, full (its
+// normal full health), state (P_STANDING or P_FALLING), and for a falling piece fallen (levels so
+// far) and drop (levels dropped in the last tick, 0 or 1: draw it gliding from z + drop down to
+// z). A standing piece's cells hold WALL_WOOD, WALL_STONE or DOOR (isPieceMaterial in pieces.js);
+// the ground mesher must leave them out. pieces.count only grows when more pieces exist than ever.
+// ---------------------------------------------------------------------------------------------
+
+/** A record for castleInfo. Make it once and keep it. */
+export function createCastleInfo() {
+  return { owner: 0, keep: -1, door: -1, workerCap: 0, fallen: false, fallenTick: -1, keepStone: 0 };
+}
+
+/**
+ * Castle k (index in world.castles), into out (from createCastleInfo): its owner, the piece slots
+ * of its keep and its door (-1: none standing), its worker cap now, whether its keep has fallen
+ * (and the tick it fell, -1 if not), and the stone its keep has been given. Returns out, or null
+ * for no such castle.
+ */
+export function castleInfo(world, k, out) {
+  const c = world.castles[k];
+  if (!c) return null;
+  out.owner = c.owner;
+  out.keep = c.keep === undefined ? -1 : c.keep;
+  out.door = c.door === undefined ? -1 : c.door;
+  out.workerCap = workerCapOf(world, c);
+  out.fallenTick = c.fallen === undefined ? -1 : c.fallen;
+  out.fallen = out.fallenTick >= 0;
+  out.keepStone = c.keepStone | 0;
+  return out;
+}
+
+/**
+ * The ruin records (broken pieces of a castle's starting set that can be rebuilt), into the array
+ * out (its records are reused; set to the count). Each record: { slot, kind (index in PIECES),
+ * owner, castle (index in world.castles), x, y, z, sx, sy, sz (the box the piece had), got (units
+ * of its material delivered), cost (units it needs) }. Player p only, or all with p = -1.
+ * Returns out.
+ */
+export function listRuins(world, p, out = []) {
+  const ru = world.ruins;
+  let n = 0;
+  for (let r = 0; r < ru.count; r++) {
+    if (ru.used[r] === 0 || (p >= 0 && ru.owner[r] !== p)) continue;
+    let rec = out[n];
+    if (!rec) {
+      rec = { slot: 0, kind: 0, owner: 0, castle: 0, x: 0, y: 0, z: 0, sx: 0, sy: 0, sz: 0, got: 0, cost: 0 };
+      out[n] = rec;
+    }
+    rec.slot = r; rec.kind = ru.kind[r]; rec.owner = ru.owner[r]; rec.castle = ru.castle[r];
+    rec.x = ru.x[r]; rec.y = ru.y[r]; rec.z = ru.z[r];
+    rec.sx = ru.sx[r]; rec.sy = ru.sy[r]; rec.sz = ru.sz[r];
+    rec.got = ru.got[r]; rec.cost = pieceCost(ru.kind[r]);
+    n++;
+  }
+  out.length = n;
+  return out;
+}

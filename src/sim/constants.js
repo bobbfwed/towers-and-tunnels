@@ -17,6 +17,13 @@ export const CHUNK_SHIFT = 4;  // log2(CHUNK): tile >> CHUNK_SHIFT gives the chu
 
 export const AIR = 0, TOPSOIL = 1, DIRT = 2, ROCK = 3, STONE = 4, IRON_ORE = 5, SULFUR = 6,
   WATER = 7, BEDROCK = 8, BODY = 9;
+// Milestone 4. The cells of a standing piece (a keep, a wall, a door: see PIECES) are filled with
+// one of the three piece materials, so everything that already looks at cells (walking, headroom,
+// knowledge, blasts) sees the piece. They cannot be dug or gathered, and a blast does not remove
+// them (it damages the piece instead). The drawing code draws pieces as models and must not draw
+// these cells as ground (pieces.js: isPieceMaterial). A broken piece leaves RUBBLE: ordinary soft
+// ground that is drawn like any other ground material.
+export const WALL_WOOD = 10, WALL_STONE = 11, DOOR = 12, RUBBLE = 13;
 
 // Hardness is what a blast must overcome. A blast of radius r reaches a cell of hardness h out
 // to r * BLAST_SOFT_HARDNESS / h, so soft ground (2) goes out to the full radius, rock (3) to
@@ -44,6 +51,13 @@ export const MATERIALS = [
   // What a drowned worker leaves behind: solid, so a moat slowly fills and becomes a bridge,
   // and as soft as dirt, so a blast clears it as easily as the ground around it.
   { name: 'body', solid: true, liquid: false, hardness: 2, digTicks: 10 },
+  // Piece materials (piece: true). Never dug, never removed by a blast.
+  { name: 'wooden wall', solid: true, liquid: false, hardness: HARDNESS_NEVER, digTicks: DIG_NEVER, piece: true },
+  { name: 'stone wall', solid: true, liquid: false, hardness: HARDNESS_NEVER, digTicks: DIG_NEVER, piece: true },
+  // A door: solid for everybody except its owner's workers, who pass as if it were air.
+  { name: 'door', solid: true, liquid: false, hardness: HARDNESS_NEVER, digTicks: DIG_NEVER, piece: true },
+  // What a broken piece leaves: ground, as soft and as quick to dig as dirt. It does not fall.
+  { name: 'rubble', solid: true, liquid: false, hardness: 2, digTicks: 10 },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -167,6 +181,15 @@ export const FOREST_TREES_MAX = 100;
 export const FOREST_RADIUS = 8;          // the wood fills the best spots within this radius
 export const FOREST_DISTANCE_MIN = 17;   // forest centre this far north or south of the gate
 export const FOREST_DISTANCE_MAX = 19;
+// Milestone 4: the forest centre lies this many tiles east of the gate (west for the east castle),
+// so the wood stands in front of the wall with the door, never beside or behind the castle. At
+// most 6, so the forest stays within 22.5 degrees of due north or south of the gate (the starter
+// woodcutters' compass direction stays straight).
+export const FOREST_SHIFT_MIN = 4;
+export const FOREST_SHIFT_MAX = 6;
+// Objects within this many tiles of a gate (the larger of the two differences) are placed only
+// where the straight walk home to the gate passes no castle piece, nor a tile beside one.
+export const CASTLE_OBJECT_RANGE = 30;
 export const FOREST_PINE_SCALE = 6;      // tiles between noise points deciding pine or leaf tree
 export const FIELD_WIDTH = 9;
 export const FIELD_HEIGHT = 5;
@@ -367,3 +390,55 @@ export const TOOL_NONE = 255;   // workers.toolKind of a worker holding no tool
 // ---------------------------------------------------------------------------------------------
 
 export const PATH_WEAR = 60;
+
+// ---------------------------------------------------------------------------------------------
+// Pieces (milestone 4: pieces.js). A castle is built of pieces: upright boxes of cells that stand
+// on the ground, take damage, lose their footing and fall. The id is the index (a piece's
+// `kind`). size: east-west by north-south by height, in tiles and levels, as built facing the
+// usual way; a piece built turned by a quarter swaps the first two. material: the resource it is
+// made of and mended with (wood or stone). cell: the material its cells are filled with.
+// health: its normal full health. cost: units of its material that build it (Build defence) or
+// raise it again from its ruin (Rebuild damage). group: which choice of Rebuild damage's "what to
+// mend first" it belongs to (REPAIR_*).
+// ---------------------------------------------------------------------------------------------
+
+export const PIECE_KEEP = 0, PIECE_TOWER = 1, PIECE_WALL = 2, PIECE_DOOR = 3, PIECE_PALISADE = 4,
+  PIECE_SEGMENT = 5;
+// Rebuild damage's argument: the group of pieces mended first.
+export const REPAIR_DOOR = 0, REPAIR_WALLS = 1, REPAIR_TOWERS = 2, REPAIR_KEEP = 3;
+export const REPAIR_GROUPS = ['door', 'walls', 'towers', 'keep'];
+
+export const PIECES = [
+  { key: 'keep', name: 'keep', size: [5, 5, 7], material: RES_STONE, cell: WALL_STONE, health: 2000, cost: 150, group: REPAIR_KEEP },
+  { key: 'tower', name: 'tower', size: [2, 2, 6], material: RES_STONE, cell: WALL_STONE, health: 600, cost: 50, group: REPAIR_TOWERS },
+  { key: 'wall', name: 'stone wall section', size: [4, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 400, cost: 30, group: REPAIR_WALLS },
+  { key: 'door', name: 'door', size: [2, 1, 3], material: RES_WOOD, cell: DOOR, health: 500, cost: 20, group: REPAIR_DOOR },
+  // Built by workers (Build defence), one tile at a time.
+  { key: 'palisade', name: 'palisade segment', size: [1, 1, 3], material: RES_WOOD, cell: WALL_WOOD, health: 60, cost: 5, group: REPAIR_WALLS },
+  { key: 'segment', name: 'stone wall segment', size: [1, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 200, cost: 5, group: REPAIR_WALLS },
+];
+
+// Build defence's argument, by index: which piece it raises.
+export const DEFENCE_PALISADE = 0, DEFENCE_STONE_WALL = 1;
+export const DEFENCES = [PIECE_PALISADE, PIECE_SEGMENT];
+export const BUILD_TICKS = 60;          // a worker stands this long raising a segment
+
+// Support: a piece is checked when a cell in one of its columns changed, and every piece every
+// PIECE_CHECK_TICKS ticks as a safety net (also ruins waiting for their ground to come back).
+export const PIECE_CHECK_TICKS = 20;
+// Damage. A blast of radius r takes r * PIECE_BLAST_STONE from a stone piece with a cell in its
+// bowl (once, however many cells), r * PIECE_BLAST_WOOD from a wooden one. A falling piece that
+// lands on another takes PIECE_LAND_DAMAGE per cell of its own from it before it breaks.
+export const PIECE_BLAST_STONE = 15;
+export const PIECE_BLAST_WOOD = 30;
+export const PIECE_LAND_DAMAGE = 2;
+// Health added per unit of material: Reinforce castle (up to twice the normal full health) and
+// Rebuild damage (up to the normal full health).
+export const REINFORCE_HEALTH = 5;
+export const REPAIR_HEALTH = 20;
+// Enlarging the castle: every KEEP_STONE_STEP units of stone handed to the keep (Reinforce
+// castle) raise that player's worker cap by WORKER_CAP_STEP, up to WORKER_CAP_MAX (a cap set
+// higher than that by the rules is left as it is).
+export const KEEP_STONE_STEP = 25;
+export const WORKER_CAP_STEP = 5;
+export const WORKER_CAP_MAX = 100;

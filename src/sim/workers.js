@@ -37,10 +37,11 @@
 
 import {
   LEVELS, MATERIALS, W_NONE, W_WALK, W_FALL, W_DIG, DIG_NONE, DIG_UP, FALL_TICKS_PER_LEVEL,
-  MAX_STEPS, LISTS, TOOL_NONE,
+  MAX_STEPS, LISTS, TOOL_NONE, DOOR, PUSH_UP_LEVELS,
 } from './constants.js';
 import { markKnownByWorker, KNOWN_NOWHERE } from './known.js';
 import { releaseScroll } from './scrolls.js';
+import { doorBlocks } from './piece-store.js';
 
 const WORKERS_START = 256; // first capacity; doubles when full
 // Handles keep the slot in the low 16 bits, so there can be at most this many slots, and the
@@ -69,10 +70,18 @@ export const ACT_BUILD = 8;       // handing materials to a building site; actTa
 export const ACT_FOUND = 9;       // founding a site and handing over; actTarget = tile index
 export const ACT_SMELT = 10;      // smelting at a smelter
 export const ACT_MAKE_TOOL = 11;  // making a tool at a store
+// Milestone 4.
+export const ACT_DEFEND = 12;     // raising a palisade or wall segment; actTarget = tile index
+export const ACT_REINFORCE = 13;  // reinforcing a piece; actTarget = piece slot
+export const ACT_REPAIR = 14;     // mending a damaged piece; actTarget = piece slot
+export const ACT_RUIN = 15;       // delivering to a ruin; actTarget = ruin slot
+export const ACT_MOAT = 16;       // digging a moat; actTarget = tile index
 
 // What a worker has noticed in the area around it and is walking toward (seekKind; seekAt is a
-// tile index y * width + x for objects and stores, a cell index for cells).
-export const SEEK_NONE = 0, SEEK_OBJECT = 1, SEEK_CELL = 2, SEEK_STORE = 3;
+// tile index y * width + x for objects, stores, pieces and ruins (the footprint tile nearest to
+// the worker), a cell index for cells).
+export const SEEK_NONE = 0, SEEK_OBJECT = 1, SEEK_CELL = 2, SEEK_STORE = 3, SEEK_PIECE = 4,
+  SEEK_RUIN = 5;
 
 // workers.homing: 1 while a Go home step drives it, 2 while the quick order "home" does.
 export const HOME_STEP = 1, HOME_ORDER = 2;
@@ -294,6 +303,48 @@ export function dropUnsupported(world, x, y, before) {
 const SOLID = new Uint8Array(256);
 for (let m = 0; m < MATERIALS.length; m++) SOLID[m] = MATERIALS[m].solid ? 1 : 0;
 function isSolidCell(m) { return SOLID[m] === 1; }
+
+/** Is level z of the column at b solid for a worker of player `owner` (its own door is not)? */
+function solidFor(world, b, z, owner) {
+  if (z >= LEVELS) return false;
+  const m = world.cells[b + z];
+  return SOLID[m] === 1 && (m !== DOOR || doorBlocks(world, b, z, owner));
+}
+
+/**
+ * After cells of column (x, y) changed outside a worker's own step (a piece put up, broken or
+ * gone, rubble heaped): every worker there whose feet or head is now in a solid cell is pushed
+ * up to the lowest free place within PUSH_UP_LEVELS (or crushed), and every one left standing on
+ * air starts falling, so no worker ends a tick inside a cell or walking on air.
+ */
+export function settleWorkersAt(world, x, y) {
+  const ws = world.workers;
+  const b = (y * world.width + x) * LEVELS;
+  for (let j = 0; j < ws.count; j++) {
+    const s = ws.state[j];
+    if (s === W_NONE || ws.x[j] !== x || ws.y[j] !== y) continue;
+    const owner = ws.owner[j];
+    let z = ws.z[j];
+    if (solidFor(world, b, z, owner) || solidFor(world, b, z + 1, owner)) {
+      let f = z + 1;
+      while (f <= z + PUSH_UP_LEVELS && f < LEVELS && (solidFor(world, b, f, owner) || solidFor(world, b, f + 1, owner))) f++;
+      if (f > z + PUSH_UP_LEVELS || f >= LEVELS) { killWorker(world, j); continue; }
+      if (s === W_DIG) abandonWorkerDig(world, j);
+      ws.z[j] = f;
+      ws.tx[j] = x; ws.ty[j] = y; ws.tz[j] = f;
+      ws.moveTicks[j] = 0; ws.moveDone[j] = 0;
+      markKnownByWorker(world, j);
+      z = f;
+    }
+    if (ws.state[j] === W_FALL || solidFor(world, b, z - 1, owner)) continue;
+    if (ws.state[j] === W_DIG) abandonWorkerDig(world, j);
+    ws.state[j] = W_FALL;
+    ws.fallen[j] = 0;
+    ws.tx[j] = x; ws.ty[j] = y; ws.tz[j] = z - 1;
+    ws.moveTicks[j] = FALL_TICKS_PER_LEVEL;
+    ws.moveDone[j] = 0;
+  }
+}
 
 /** Frees the slot of worker i. Returns true if it was alive. */
 export function killWorker(world, i) {

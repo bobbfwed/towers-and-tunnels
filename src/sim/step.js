@@ -35,7 +35,7 @@ import {
   LEVELS, MATERIALS, AIR, BODY, W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIG_NONE, DIG_NEVER,
   DIR_DX, DIR_DY, DIR_OPPOSITE, WALK_TICKS, WALK_TICKS_DIAGONAL, SAFE_FALL,
   FALL_TICKS_PER_LEVEL, DROWN_DEPTH, DROWN_TICKS, PUSH_UP_LEVELS, FLAG_PATH, MAX_PLAYERS,
-  RESOURCES,
+  RESOURCES, DOOR,
 } from './constants.js';
 import { setCell, wearTile } from './world.js';
 import { killWorker, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_RAW } from './workers.js';
@@ -44,6 +44,8 @@ import { hash32 } from './rng.js';
 import { think, stepTimeUp, digSpeed, wearShovel } from './directives.js';
 import { spawnFromGates } from './spawn.js';
 import { scrollsChecksum } from './scrolls.js';
+import { stepPieces } from './pieces.js';
+import { doorBlocks, piecesChecksum } from './piece-store.js';
 
 // Lookup tables built once, so the rules read a byte instead of an object property.
 const SOLID = new Uint8Array(256);
@@ -84,6 +86,8 @@ export function stepWorld(world) {
     else if (s === W_DROWN) stepDrowner(world, ws, i);
     else if (s === W_DIG) stepDigger(world, ws, i);
   }
+  // Pieces after the workers: a wall undermined this tick drops now (pieces.js).
+  stepPieces(world);
   const rules = world.rules;
   if (rules.workerCap > 0 && rules.spawnTicks > 0 && world.tick % rules.spawnTicks === 0) {
     spawnFromGates(world);
@@ -113,14 +117,19 @@ function hasBrain(ws, i) {
 // Cell tests. `b` is the index of a column's level 0 in world.cells. Above the top level is air.
 // ---------------------------------------------------------------------------------------------
 
-function solidAt(cells, b, z) {
-  return z < LEVELS && SOLID[cells[b + z]] === 1;
+// A door (milestone 4) is solid for everybody except its owner's workers, who pass as if it were
+// air: for walking, headroom and falling. Its owner is looked up only for a DOOR cell, so the
+// common path costs one more comparison. `ow` is the worker's owner.
+function solidAt(world, cells, b, z, ow) {
+  if (z >= LEVELS) return false;
+  const m = cells[b + z];
+  return SOLID[m] === 1 && (m !== DOOR || doorBlocks(world, b, z, ow));
 }
 
 /** A worker can stand with its feet at level f: solid below, feet and head cells not solid. */
-function standable(cells, b, f) {
-  return f >= 1 && f < LEVELS && SOLID[cells[b + f - 1]] === 1 && !solidAt(cells, b, f) &&
-    !solidAt(cells, b, f + 1);
+function standable(world, cells, b, f, ow) {
+  return f >= 1 && f < LEVELS && solidAt(world, cells, b, f - 1, ow) && !solidAt(world, cells, b, f, ow) &&
+    !solidAt(world, cells, b, f + 1, ow);
 }
 
 /** Water at least DROWN_DEPTH deep from the feet cell up (with 2, that is feet and head). */
@@ -194,11 +203,11 @@ function startDig(ws, i, d, g, work, advance) {
  * digTicks of its solid cells (feet and head). 0 if neither is solid; DIG_NEVER if one of them
  * cannot be dug (bedrock, also the floor at level 0 under a ramp at the bottom of the map).
  */
-function digWork(cells, b, g, speed) {
+function digWork(world, cells, b, g, speed, ow) {
   let work = 0;
   for (let z = g; z <= g + 1 && z < LEVELS; z++) {
     const m = cells[b + z];
-    if (SOLID[m] === 0) continue;
+    if (!solidAt(world, cells, b, z, ow)) continue;
     const t = DIG_TICKS[m];
     if (t === DIG_NEVER) return DIG_NEVER;
     // A shovel divides the time for each cell, rounded up (speed 1: bare hands).
@@ -215,10 +224,10 @@ function digWork(cells, b, g, speed) {
 function unstick(world, ws, i) {
   const cells = world.cells;
   const b = (ws.y[i] * world.width + ws.x[i]) * LEVELS;
-  const z = ws.z[i];
-  if (!solidAt(cells, b, z) && !solidAt(cells, b, z + 1)) return true;
+  const z = ws.z[i], ow = ws.owner[i];
+  if (!solidAt(world, cells, b, z, ow) && !solidAt(world, cells, b, z + 1, ow)) return true;
   for (let f = z + 1; f <= z + PUSH_UP_LEVELS && f < LEVELS; f++) {
-    if (!solidAt(cells, b, f) && !solidAt(cells, b, f + 1)) {
+    if (!solidAt(world, cells, b, f, ow) && !solidAt(world, cells, b, f + 1, ow)) {
       ws.z[i] = f;
       stopMove(ws, i);
       // The place it was digging out was measured from its old level: start again.
@@ -239,7 +248,7 @@ function mayWalk(world, ws, i) {
   const cells = world.cells;
   const b = (ws.y[i] * world.width + ws.x[i]) * LEVELS;
   const z = ws.z[i];
-  if (SOLID[cells[b + z - 1]] === 0) { startFall(ws, i); return false; }
+  if (!solidAt(world, cells, b, z - 1, ws.owner[i])) { startFall(ws, i); return false; }
   if (deepWater(cells, b, z)) { startDrown(ws, i); return false; }
   return true;
 }
@@ -266,7 +275,7 @@ function decide(world, ws, i, advance) {
     d = roadStep(world, ws, i, d);
   }
   const nx = ws.x[i] + DX[d], ny = ws.y[i] + DY[d];
-  const z = ws.z[i];
+  const z = ws.z[i], ow = ws.owner[i];
   let f = -1;
   if (nx >= 0 && ny >= 0 && nx < world.width && ny < world.height) {
     const cells = world.cells;
@@ -275,7 +284,7 @@ function decide(world, ws, i, advance) {
       // The place it wants: feet one lower, level or one higher. Only its two cells count; with
       // nothing solid in them it simply walks by the rules below, like anyone else.
       const g = z + DIG_RISE[mode];
-      const work = digWork(cells, b, g, digSpeed(ws, i));
+      const work = digWork(world, cells, b, g, digSpeed(ws, i), ow);
       if (work === DIG_NEVER) {
         if (brain) ws.blocked[i] = 1;
         else ws.dir[i] = OPPOSITE[d];
@@ -287,16 +296,16 @@ function decide(world, ws, i, advance) {
         return;
       }
     }
-    if (standable(cells, b, z)) f = z;              // level
-    else if (standable(cells, b, z - 1)) f = z - 1; // one down
-    else if (standable(cells, b, z + 1)) f = z + 1; // one up
+    if (standable(world, cells, b, z, ow)) f = z;              // level
+    else if (standable(world, cells, b, z - 1, ow)) f = z - 1; // one down
+    else if (standable(world, cells, b, z + 1, ow)) f = z + 1; // one up
     // A drop: feet and head fit at its own level, yet no standing place one level down either
     // (that would have been taken above), so it walks in and falls.
-    else if (!solidAt(cells, b, z) && !solidAt(cells, b, z + 1)) f = z;
+    else if (!solidAt(world, cells, b, z, ow) && !solidAt(world, cells, b, z + 1, ow)) f = z;
     // A drop under an overhang: the place one level down has room for feet and head but no
     // floor (for example where a ramp dug down broke into a cavern). It steps down into it and
     // falls.
-    else if (z >= 2 && !solidAt(cells, b, z - 1) && !solidAt(cells, b, z)) f = z - 1;
+    else if (z >= 2 && !solidAt(world, cells, b, z - 1, ow) && !solidAt(world, cells, b, z, ow)) f = z - 1;
   }
   if (f < 0) {
     // A wall, a cliff, too little headroom, bedrock in a digger's way or the map edge: turn
@@ -344,8 +353,9 @@ function roadCandidate(world, ws, i, s, back) {
   if (nx < 0 || ny < 0 || nx >= world.width || ny >= world.height) return false;
   const t = ny * world.width + nx;
   if ((world.flags[t] & FLAG_PATH) === 0) return false;
-  const b = t * LEVELS, z = ws.z[i], cells = world.cells;
-  return standable(cells, b, z) || standable(cells, b, z - 1) || standable(cells, b, z + 1);
+  const b = t * LEVELS, z = ws.z[i], cells = world.cells, ow = ws.owner[i];
+  return standable(world, cells, b, z, ow) || standable(world, cells, b, z - 1, ow) ||
+    standable(world, cells, b, z + 1, ow);
 }
 
 /** Is the tile two steps from worker i in direction s road (the road goes on that way)? */
@@ -450,14 +460,15 @@ function stepFaller(world, ws, i) {
   const cells = world.cells;
   const b = (ws.y[i] * world.width + ws.x[i]) * LEVELS;
   // Something solid appeared under it (or it was pushed up onto something): it has landed.
-  if (SOLID[cells[b + ws.z[i] - 1]] === 1) { land(world, ws, i); return; }
+  const ow = ws.owner[i];
+  if (solidAt(world, cells, b, ws.z[i] - 1, ow)) { land(world, ws, i); return; }
   if (ws.moveTicks[i] === 0) startFallLevel(ws, i);
   if (++ws.moveDone[i] < ws.moveTicks[i]) return;
   const z = ws.z[i] - 1;
   ws.z[i] = z;
   if (ws.fallen[i] < 255) ws.fallen[i]++;
   // The bedrock floor at level 0 is always solid, so every fall ends.
-  if (SOLID[cells[b + z - 1]] === 1) land(world, ws, i);
+  if (solidAt(world, cells, b, z - 1, ow)) land(world, ws, i);
   else startFallLevel(ws, i);
 }
 
@@ -466,7 +477,7 @@ function stepDrowner(world, ws, i) {
   const cells = world.cells;
   const x = ws.x[i], y = ws.y[i], z = ws.z[i];
   const b = (y * world.width + x) * LEVELS;
-  if (SOLID[cells[b + z - 1]] === 0) { startFall(ws, i); return; }
+  if (!solidAt(world, cells, b, z - 1, ws.owner[i])) { startFall(ws, i); return; }
   // The water went (blasted away) or a body pushed it up into the shallows: it walks on.
   if (!deepWater(cells, b, z)) { ws.state[i] = W_WALK; return; }
   if (--ws.timer[i] > 0) return;
@@ -567,5 +578,15 @@ export function stateChecksum(world) {
     if (wear[t] !== 0) wearSum = (wearSum + hash32((Math.imul(t, 256) + wear[t]) ^ 0x3ea7)) >>> 0;
   }
   h = hash32(h ^ wearSum);
+  // Milestone 4: the pieces and ruins, and each castle's keep, door, fall and keep stone.
+  h = hash32(h ^ piecesChecksum(world));
+  const castles = world.castles;
+  for (let k = 0; k < castles.length; k++) {
+    const c = castles[k];
+    h = hash32((h + (c.keep === undefined ? -1 : c.keep)) | 0);
+    h = hash32((h + (c.door === undefined ? -1 : c.door)) | 0);
+    h = hash32((h + (c.fallen === undefined ? -1 : c.fallen)) | 0);
+    h = hash32((h + (c.keepStone | 0)) | 0);
+  }
   return h;
 }
