@@ -24,9 +24,10 @@
 // There are no normals: the fragment shader gets the flat normal from the world position.
 
 import {
-  LEVELS, CHUNK, AIR, WATER, TOPSOIL, MATERIALS, FLAG_PATH, OBJ_CROP,
+  LEVELS, CHUNK, AIR, WATER, TOPSOIL, FLAG_PATH, OBJ_CROP,
 } from '../sim/constants.js';
 import { LOOK } from './palette.js';
+import { groundTop, GROUND_SOLID } from './ground.js';
 
 export const VERTEX_BYTES = 8;
 export const QUAD_BYTES = 4 * VERTEX_BYTES;
@@ -35,8 +36,9 @@ const PTS = CHUNK + 1;        // corner points along a chunk side
 const EXT = CHUNK + 2;        // columns along a side, counting the ring of neighbours
 const COLUMN_ROOM = 4 * (LEVELS + 4) + LEVELS + 8; // most quads one column can make, rounded up
 
-const SOLID = new Uint8Array(256);
-for (let m = 0; m < MATERIALS.length; m++) SOLID[m] = MATERIALS[m].solid ? 1 : 0;
+// Solid for the ground mesh: the cells of standing pieces (walls, towers, doors) count as open
+// space, so the ground under and beside a wall is closed; pieces are drawn as models (pieces.js).
+const SOLID = GROUND_SOLID;
 
 // ---------------------------------------------------------------------------------------------
 // Colour tables, built once from the look
@@ -245,7 +247,7 @@ function patch(x, y) {
  * out.groundQuads / out.waterQuads: quads written; out.minZ / out.maxZ: height range in levels.
  */
 export function buildChunkMesh(world, cx, cy, out) {
-  const W = world.width, H = world.height, cells = world.cells, top = world.top;
+  const W = world.width, H = world.height, cells = world.cells;
   const flags = world.flags, objType = world.objects.type, objectAtTile = world.objectAtTile;
   const x0 = cx * CHUNK, y0 = cy * CHUNK;
   const tops = out.tops, corner = out.corner, rim = out.rim;
@@ -256,7 +258,7 @@ export function buildChunkMesh(world, cx, cy, out) {
     const y = y0 + j - 1;
     for (let i = 0; i < EXT; i++) {
       const x = x0 + i - 1;
-      tops[j * EXT + i] = x < 0 || y < 0 || x >= W || y >= H ? -1 : top[y * W + x];
+      tops[j * EXT + i] = x < 0 || y < 0 || x >= W || y >= H ? -1 : groundTop(world, y * W + x);
     }
   }
   // Corner heights, and the highest surface touching each corner point (for darkening). The
@@ -284,8 +286,8 @@ export function buildChunkMesh(world, cx, cy, out) {
       growGround(out, COLUMN_ROOM);
       const x = x0 + lx, xh = lx * 2;
       const column = y * W + x, a = column * LEVELS;
-      const tA = top[column];
       const e = (ly + 1) * EXT + lx + 1; // this column in the ring grid
+      const tA = tops[e];
       const pNW = ly * PTS + lx, pNE = pNW + 1, pSW = pNW + PTS, pSE = pSW + 1;
       const hNW = corner[pNW * 4 + 3], hNE = corner[pNE * 4 + 2];
       const hSW = corner[pSW * 4 + 1], hSE = corner[pSE * 4];
@@ -414,7 +416,7 @@ function waterCell(out, world, x, y, z, a, xh, yh) {
  * south-east, south-west]. Same rule as the mesh; for placing objects on the ground.
  */
 export function surfaceCorners(world, x, y, out4) {
-  const me = world.top[y * world.width + x];
+  const me = groundTop(world, y * world.width + x);
   out4[0] = cornerAt(world, me, x, y);
   out4[1] = cornerAt(world, me, x + 1, y);
   out4[2] = cornerAt(world, me, x + 1, y + 1);
@@ -440,12 +442,13 @@ export function surfaceHeight(world, x, y, out) {
   if (v < 0) v = 0; else if (v > 1) v = 1;
   // The tops of the column and its eight neighbours (-1 outside the map), read once: this runs
   // for every worker in view every frame.
-  const top = world.top, c = ty * W + tx, me = top[c];
+  // Ground tops (ground.js): a wall beside a worker is not ground.
+  const c = ty * W + tx, me = groundTop(world, c);
   const hasN = ty > 0, hasS = ty < H - 1, hasW = tx > 0, hasE = tx < W - 1;
-  const tN = hasN ? top[c - W] : -1, tS = hasS ? top[c + W] : -1;
-  const tW = hasW ? top[c - 1] : -1, tE = hasE ? top[c + 1] : -1;
-  const tNW = hasN && hasW ? top[c - W - 1] : -1, tNE = hasN && hasE ? top[c - W + 1] : -1;
-  const tSW = hasS && hasW ? top[c + W - 1] : -1, tSE = hasS && hasE ? top[c + W + 1] : -1;
+  const tN = hasN ? groundTop(world, c - W) : -1, tS = hasS ? groundTop(world, c + W) : -1;
+  const tW = hasW ? groundTop(world, c - 1) : -1, tE = hasE ? groundTop(world, c + 1) : -1;
+  const tNW = hasN && hasW ? groundTop(world, c - W - 1) : -1, tNE = hasN && hasE ? groundTop(world, c - W + 1) : -1;
+  const tSW = hasS && hasW ? groundTop(world, c + W - 1) : -1, tSE = hasS && hasE ? groundTop(world, c + W + 1) : -1;
   const nw = cornerHeight(me, tNW, tN, tW, me) / 2, ne = cornerHeight(me, tN, tNE, me, tE) / 2;
   const se = cornerHeight(me, me, tE, tS, tSE) / 2, sw = cornerHeight(me, tW, me, tSW, tS) / 2;
   // The same choice of diagonal as buildChunkMesh (heights here are halved, which keeps the
@@ -467,7 +470,7 @@ export function surfaceHeight(world, x, y, out) {
 }
 
 function topAt(world, x, y) {
-  return x < 0 || y < 0 || x >= world.width || y >= world.height ? -1 : world.top[y * world.width + x];
+  return x < 0 || y < 0 || x >= world.width || y >= world.height ? -1 : groundTop(world, y * world.width + x);
 }
 
 function cornerAt(world, me, px, py) {

@@ -24,7 +24,8 @@
 //          tint instead when the patch is deeper than the limit)
 //   u v    0 or 1: the corner of the tile, for the outline and patterns
 
-import { LEVELS, CHUNK, STONE, IRON_ORE, SULFUR, WATER, MATERIALS } from '../sim/constants.js';
+import { LEVELS, CHUNK, STONE, IRON_ORE, SULFUR, WATER } from '../sim/constants.js';
+import { groundTop, GROUND_SOLID } from './ground.js';
 
 export const XRAY_VERTEX_BYTES = 8;
 const QUAD_BYTES = 4 * XRAY_VERTEX_BYTES;
@@ -33,8 +34,8 @@ export const XR_EXPLORED = 1, XR_STONE = 2, XR_ORE = 3, XR_SULFUR = 4, XR_HOLLOW
 export const XF_EDGE_N = 1, XF_EDGE_E = 2, XF_EDGE_S = 4, XF_EDGE_W = 8;
 export const XF_MORE = 16, XF_WATER = 32, XF_EXPLORED = 64;
 
-const SOLID = new Uint8Array(256);
-for (let m = 0; m < MATERIALS.length; m++) SOLID[m] = MATERIALS[m].solid ? 1 : 0;
+// Ground only: a piece cell (a palisade standing in a tunnel) counts as hollow here.
+const SOLID = GROUND_SOLID;
 const POCKET_KIND = new Uint8Array(256);
 POCKET_KIND[STONE] = XR_STONE; POCKET_KIND[IRON_ORE] = XR_ORE; POCKET_KIND[SULFUR] = XR_SULFUR;
 
@@ -71,14 +72,16 @@ let hDepth = -1, hFloor = -1, hMore = 0, hWater = 0, pKind = 0, pDepth = 0, expl
  * bit: the viewing player's bit in world.known, or 0 for "everything is known".
  */
 function scanColumn(world, x, y, bit, wantAll) {
-  const W = world.width, H = world.height, cells = world.cells, known = world.known, top = world.top;
-  const column = y * W + x, b = column * LEVELS, T = top[column];
+  const W = world.width, H = world.height, cells = world.cells, known = world.known;
+  // Ground tops (ground.js): a wall is not ground, and its cells are not looked at here (the
+  // pieces get their own faint outlines over the plan, pieces.js).
+  const column = y * W + x, b = column * LEVELS, T = groundTop(world, column);
   // Cells above this level are open to the sky on a side (a cliff or ravine wall).
   let open = T;
-  if (x > 0 && top[column - 1] < open) open = top[column - 1];
-  if (x < W - 1 && top[column + 1] < open) open = top[column + 1];
-  if (y > 0 && top[column - W] < open) open = top[column - W];
-  if (y < H - 1 && top[column + W] < open) open = top[column + W];
+  if (x > 0 && groundTop(world, column - 1) < open) open = groundTop(world, column - 1);
+  if (x < W - 1 && groundTop(world, column + 1) < open) open = groundTop(world, column + 1);
+  if (y > 0 && groundTop(world, column - W) < open) open = groundTop(world, column - W);
+  if (y < H - 1 && groundTop(world, column + W) < open) open = groundTop(world, column + W);
   hDepth = -1; hFloor = -1; hMore = 0; hWater = 0; pKind = 0; pDepth = 0; explored = 0;
   // The top cell itself may be a pocket (an outcrop); it is known (open to the sky).
   if (wantAll && POCKET_KIND[cells[b + T]] !== 0) { pKind = POCKET_KIND[cells[b + T]]; pDepth = 0; }
@@ -129,7 +132,7 @@ function tileQuad(arr, q, lx, ly, z4, kind, depth, flags) {
  * cell counts as known). Returns out, with out.quads quads in out.data.
  */
 export function buildXrayChunk(world, cx, cy, player, out, allKnown = false) {
-  const W = world.width, H = world.height, top = world.top;
+  const W = world.width, H = world.height;
   const bit = allKnown ? 0 : 1 << (player & 7);
   const x0 = cx * CHUNK, y0 = cy * CHUNK;
   const floor = out.floor, depth = out.depth;
@@ -158,7 +161,7 @@ export function buildXrayChunk(world, cx, cy, player, out, allKnown = false) {
       floor[(ly + 1) * EXT + lx + 1] = hFloor;
       depth[k] = hDepth < 0 ? 0 : hDepth;
       more[k] = (hMore ? XF_MORE : 0) | (hWater ? XF_WATER : 0);
-      const z4 = (top[y * W + x] + 1) * 4;
+      const z4 = (groundTop(world, y * W + x) + 1) * 4;
       z4s[k] = z4 > 255 ? 255 : z4;
       if (pKind !== 0) {
         tileQuad(data, gq++, lx, ly, z4s[k], pKind, pDepth > 255 ? 255 : pDepth, explored ? XF_EXPLORED : 0);

@@ -12,7 +12,7 @@
 // Also here: seconds and ticks, a step in plain words, and the compass turned with the camera.
 
 import {
-  RESOURCES, MATERIALS, BUILDINGS, TOOLS, LISTS, MAX_STEPS, NAME_MAX, SCROLL_COLOURS, TICKS_PER_SECOND,
+  RESOURCES, MATERIALS, BUILDINGS, TOOLS, PIECES, DEFENCES, REPAIR_GROUPS, LISTS, MAX_STEPS, NAME_MAX, SCROLL_COLOURS, TICKS_PER_SECOND,
   LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX, LIMIT_TILES_MAX, DIG_LEVEL, STEP_SIZE,
 } from '../sim/constants.js';
 import { DIRECTIVES, LIMIT_RANGES, DROP_HERE, DROP_AT_STORE } from '../sim/directive-table.js';
@@ -30,7 +30,7 @@ export const EDIT_STEPS_MAX = MAX_STEPS + 4;
 
 // Starting values of a new step's options, by kind (the table gives the ranges). A direction
 // starts as the one pointing up the screen (ctx.up), so "Move" first means "away from me".
-const ARG_DEFAULTS = { direction: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0, building: 0, tool: 0 };
+const ARG_DEFAULTS = { direction: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0, building: 0, tool: 0, defence: 0, repair: 0 };
 // Starting value of a limit when one is switched on: 10 seconds, 10 tiles.
 export const LIMIT_DEFAULTS = [0, 10 * TICKS_PER_SECOND, 10];
 
@@ -77,8 +77,29 @@ export function argWords(arg, v) {
     case 'place': return [v === DROP_HERE ? 'here' : 'at store', true];
     case 'building': return [BUILDINGS[v] ? BUILDINGS[v].name : '?', true];
     case 'tool': return [TOOLS[v] ? TOOLS[v].name : '?', true];
+    case 'defence': return [defenceName(v), true];
+    case 'repair': return [REPAIR_GROUPS[v] ? `${REPAIR_GROUPS[v]} first` : '?', false];
     default: return [String(v), false];
   }
+}
+
+/** The name of Build defence's choice v: "palisade segment", "stone wall segment". */
+export function defenceName(v) {
+  const kind = DEFENCES[v];
+  return kind !== undefined && PIECES[kind] ? PIECES[kind].name : '?';
+}
+
+/** What Build defence's choice v costs, in words: "5 wood". */
+export function defenceCost(v) {
+  const kind = DEFENCES[v];
+  if (kind === undefined || !PIECES[kind]) return '';
+  return `${PIECES[kind].cost} ${RESOURCES[PIECES[kind].material].name}`;
+}
+
+/** What Rebuild damage's choice v mends first, as a capitalised word: "Door", "Walls". */
+export function repairName(v) {
+  const g = REPAIR_GROUPS[v];
+  return g ? g[0].toUpperCase() + g.slice(1) : '?';
 }
 
 /** A limit in words: "10 s", "12 tiles", or '' for none. */
@@ -360,7 +381,8 @@ export function newName(taken) {
 // Which steps look over the area around the worker for what they need (the rules' list, in
 // src/sim/directives.js: Collect, Drop at a store, Take, Build, Smelt iron, Make tool), by the
 // directive's key. A function decides from the step's first option.
-const LOOKING = { collect: true, take: true, build: true, smelt: true, tool: true, drop: (a) => a === DROP_AT_STORE };
+// Milestone 4: Reinforce castle and Rebuild damage look for a piece (or a ruin) the same way.
+const LOOKING = { collect: true, take: true, build: true, smelt: true, tool: true, drop: (a) => a === DROP_AT_STORE, reinforce: true, rebuild: true };
 
 /** Does this step look over the area around the worker for what it needs? */
 export function stepLooks(step) {

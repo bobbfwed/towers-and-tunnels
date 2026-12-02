@@ -6,6 +6,7 @@
 
 import { LEVELS, MATERIALS } from '../sim/constants.js';
 import { surfaceHeight } from './mesher.js';
+import { groundTop } from './ground.js';
 
 const SOLID = new Uint8Array(256);
 for (let m = 0; m < MATERIALS.length; m++) SOLID[m] = MATERIALS[m].solid ? 1 : 0;
@@ -24,7 +25,7 @@ export function standHeight(world, x, y, simZ, out) {
   let tx = Math.floor(x), ty = Math.floor(y);
   if (tx < 0) tx = 0; else if (tx >= W) tx = W - 1;
   if (ty < 0) ty = 0; else if (ty >= H) ty = H - 1;
-  const above = world.top[ty * W + tx] + 1;
+  const above = groundTop(world, ty * W + tx) + 1;
   const d = simZ - above;
   if (d > -1 && d < 1) return surfaceHeight(world, x, y, out);
   out[0] = simZ; out[1] = 0; out[2] = 0;
@@ -41,13 +42,17 @@ export function floorBelow(world, x, y, z, out) {
   let tx = Math.floor(x), ty = Math.floor(y);
   if (tx < 0) tx = 0; else if (tx >= W) tx = W - 1;
   if (ty < 0) ty = 0; else if (ty >= H) ty = H - 1;
-  const column = ty * W + tx, top = world.top[column];
+  const column = ty * W + tx, top = groundTop(world, column);
   let c = Math.floor(z) - 1;
   if (c >= LEVELS) c = LEVELS - 1;
-  if (c >= top) return surfaceHeight(world, x, y, out);
-  const cells = world.cells, b = column * LEVELS;
-  while (c > 0 && SOLID[cells[b + c]] === 0) c--;
-  if (c < 0) c = 0;
+  // A piece's top (a wall walk) is a floor too, so the cells are looked at even above the ground.
+  if (c >= world.top[column]) c = world.top[column];
+  else {
+    const cells = world.cells, b = column * LEVELS;
+    while (c > 0 && SOLID[cells[b + c]] === 0) c--;
+    if (c < 0) c = 0;
+  }
+  if (c === top) return surfaceHeight(world, x, y, out);
   out[0] = c + 1; out[1] = 0; out[2] = 0;
   return c + 1;
 }

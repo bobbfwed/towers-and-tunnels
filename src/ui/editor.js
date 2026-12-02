@@ -20,17 +20,18 @@
 import { DIRECTIVES } from '../sim/directive-table.js';
 import {
   RESOURCES, MATERIALS, DIG_NEVER, DIR_DX, DIR_DY, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, BUILDINGS, TOOLS,
-  TOOL_TIERS, SENSE_RADIUS,
+  TOOL_TIERS, SENSE_RADIUS, PIECES, DEFENCES, REPAIR_GROUPS,
   SCROLL_COLOURS, NAME_MAX, MAX_SCROLLS, TICKS_PER_SECOND,
 } from '../sim/constants.js';
 import { findScroll, countScrolls } from '../sim/scrolls.js';
-import { stepIcon, RESOURCE_ICONS, BUILDING_ICONS, TOOL_ICONS } from '../render/markers.js';
+import { stepIcon, RESOURCE_ICONS, BUILDING_ICONS, TOOL_ICONS, DEFENCE_ICONS, REPAIR_ICONS } from '../render/markers.js';
 import { standHeight } from '../render/standing.js';
 import { createMarkList, SHAPE_DOT, SHAPE_ARROW, SHAPE_RING, SHAPE_CROSS, SHAPE_SQUARE } from '../render/trail.js';
 import {
   createModel, modelFromRecord, toDef, addStep, removeStep, moveStep, setArg, setLimit,
   checkModel, argMax, argWords, limitWords, stepWords, secondsText, secondsToTicks, ticksToSeconds,
   screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, newName, copyName, stepLooks,
+  defenceName, defenceCost, repairName,
 } from './scroll-model.js';
 import { saveScroll, shelfNames } from './orders.js';
 import { createPreviewRun, workerStart, gateStart, sameStart, PV_WALK, PV_GATHER, PV_DIG, PV_STAND, END_WORDS } from './preview.js';
@@ -47,6 +48,15 @@ const DRAG_PX = 7;
 const KIND_RGB = [[255, 255, 255], [96, 214, 96], [222, 140, 58], [255, 208, 64]]; // walk, gather, dig, stand
 const ACCENT = [240, 166, 58];
 const ARROW_SVG = '<svg class="arr" viewBox="-8 -8 16 16" aria-hidden="true"><path d="M0 -6.5 L5 -1 L1.8 -1 L1.8 6 L-1.8 6 L-1.8 -1 L-5 -1 Z"/></svg>';
+
+/**
+ * The pieces of Rebuild damage's group g, what they are made of and what raising one again costs,
+ * from the table: "door: 20 wood to raise again".
+ */
+function repairWhat(g) {
+  return PIECES.filter((p) => p.group === g)
+    .map((p) => `${p.name}: ${p.cost} ${RESOURCES[p.material].name} to raise again`).join(' · ');
+}
 
 /** A cost by resource in words: "20 wood", "10 wood, 15 stone". */
 function costWords(cost) {
@@ -215,6 +225,8 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       case 'building': return `<button type="button" class="${cls}" data-arg="${a}" title="Which building">${pic(BUILDING_ICONS[v] || 'hut', 14)}${esc(BUILDINGS[v] ? BUILDINGS[v].name : '?')}</button>`;
       case 'tool': return `<button type="button" class="${cls}" data-arg="${a}" title="Which tool">${pic(TOOL_ICONS[v] || 'axe', 14)}${esc(TOOLS[v] ? TOOLS[v].name : '?')}</button>`;
       case 'count': return `<button type="button" class="${cls} loop" data-arg="${a}" title="How many times">${v ? `${v} times` : 'for ever'}</button>`;
+      case 'defence': return `<button type="button" class="${cls}" data-arg="${a}" title="Which defence">${pic(DEFENCE_ICONS[v] || 'stoneWall', 14)}${esc(defenceName(v))}</button>`;
+      case 'repair': return `<button type="button" class="${cls}" data-arg="${a}" title="What it mends first">${pic(REPAIR_ICONS[v] || 'stoneWall', 14)}${esc(repairName(v))} first</button>`;
       default: {
         const [text] = argWords(arg, v);
         return `<button type="button" class="${cls}" data-arg="${a}" title="${esc(arg.name)}">${esc(text || `no ${arg.name}`)}</button>`;
@@ -382,6 +394,14 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
         case 'tool':
           html += `<div class="choices col">${TOOLS.map((t, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(TOOL_ICONS[i] || 'axe', 16)}<span><b>${esc(t.name)}</b><small>${esc(t.tiers.map((k) => `${TOOL_TIERS[k].name}: ${costWords(TOOL_TIERS[k].cost)}`).join(' · '))}</small></span></button>`).join('')}</div>`;
           html += '<small>made at a store, the best the stock can pay for</small>';
+          break;
+        case 'defence':
+          html += `<div class="choices col">${DEFENCES.map((kind, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(DEFENCE_ICONS[i] || 'stoneWall', 16)}<span><b>${esc(defenceName(i))}</b><small>${esc(defenceCost(i))}, ${PIECES[kind].size[2]} levels tall</small></span></button>`).join('')}</div>`;
+          html += '<small>raised on the tile the worker has just left, so a walk leaves a wall behind it; needs that much in its arms</small>';
+          break;
+        case 'repair':
+          html += `<div class="choices col">${REPAIR_GROUPS.map((g, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(REPAIR_ICONS[i] || 'stoneWall', 16)}<span><b>${esc(repairName(i))} first</b><small>${esc(repairWhat(i))}</small></span></button>`).join('')}</div>`;
+          html += '<small>mends what is made of what it carries (wood or stone) within 6 tiles; with nothing damaged, it brings the load to a fallen piece</small>';
           break;
         case 'place':
           html += `<div class="choices">${[0, 1].filter((p) => p >= arg.min && p <= arg.max).map((p) => `<button type="button" class="${p === v ? 'on' : ''}" data-v="${p}">${p ? 'here (a pile)' : 'at a store'}</button>`).join('')}</div>`;

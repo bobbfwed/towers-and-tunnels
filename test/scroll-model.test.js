@@ -256,3 +256,37 @@ test('the new option kinds (building, tool): defaults, limits, words', async () 
   assert.equal(stepLooks([D_DROP, DROP_HERE, 0, 0, 0, 0]), false, 'Drop here does not look');
   assert.equal(stepLooks([D_HOME, 0, 0, 0, 0, 0]), false, 'Go home does not look');
 });
+
+test('the castle option kinds (defence, repair): defaults, limits, words, the area', async () => {
+  const { D_DEFEND, D_REINFORCE, D_REBUILD, D_MOAT } = await import('../src/sim/directive-table.js');
+  const { DEFENCES, REPAIR_GROUPS, REPAIR_DOOR, REPAIR_KEEP, DEFENCE_STONE_WALL } = await import('../src/sim/constants.js');
+  const { stepLooks, defenceName, defenceCost, repairName } = await import('../src/ui/scroll-model.js');
+  const m = createModel({ name: 'Castle' });
+  addStep(m, 0, D_DEFEND); addStep(m, 0, D_REINFORCE); addStep(m, 0, D_REBUILD); addStep(m, 0, D_MOAT);
+  assert.deepEqual(m.lists[0].map((s) => s[1]), [0, 0, REPAIR_DOOR, 0], 'a palisade, no option, the door first, no option');
+  assert.equal(setArg(m, 0, 0, 0, 7), DEFENCES.length - 1, 'a defence is kept in range');
+  assert.equal(setArg(m, 0, 0, 0, -1), 0);
+  assert.equal(setArg(m, 0, 2, 0, 99), REPAIR_GROUPS.length - 1, 'what to mend first is kept in range');
+  assert.equal(setArg(m, 0, 2, 0, -5), 0);
+  assert.equal(setArg(m, 0, 2, 0, REPAIR_KEEP), REPAIR_KEEP);
+  assert.equal(setArg(m, 0, 1, 0, 3), 0, 'Reinforce castle has no option');
+  assert.equal(checkModel(m).ok, true);
+  setLimit(m, 0, 3, LIMIT_TICKS, 200);
+  assert.equal(checkModel(m).ok, true);
+  assert.equal(setLimit(m, 0, 3, LIMIT_TILES, 5), false, 'Dig moat takes no distance');
+  assert.equal(stepWords([D_DEFEND, 0, 0, 0, 0, 0]), 'Build palisade segment');
+  assert.equal(stepWords([D_DEFEND, DEFENCE_STONE_WALL, 0, 0, LIMIT_TICKS, 600]), 'Build stone wall segment, 30 s');
+  assert.equal(stepWords([D_REINFORCE, 0, 0, 0, 0, 0]), 'Reinforce castle');
+  assert.equal(stepWords([D_REBUILD, REPAIR_DOOR, 0, 0, 0, 0]), 'Rebuild damage, door first');
+  assert.equal(stepWords([D_REBUILD, REPAIR_KEEP, 0, 0, 0, 0]), 'Rebuild damage, keep first');
+  assert.equal(stepWords([D_MOAT, 0, 0, 0, 0, 0]), 'Dig moat');
+  assert.equal(defenceName(0), 'palisade segment');
+  assert.equal(defenceCost(0), '5 wood');
+  assert.equal(defenceCost(DEFENCE_STONE_WALL), '5 stone');
+  assert.equal(repairName(REPAIR_DOOR), 'Door');
+  // Reinforce and Rebuild look over the area for a piece; Build defence and Dig moat work where the worker is.
+  assert.equal(stepLooks([D_REINFORCE, 0, 0, 0, 0, 0]), true);
+  assert.equal(stepLooks([D_REBUILD, 0, 0, 0, 0, 0]), true);
+  assert.equal(stepLooks([D_DEFEND, 0, 0, 0, 0, 0]), false);
+  assert.equal(stepLooks([D_MOAT, 0, 0, 0, 0, 0]), false);
+});

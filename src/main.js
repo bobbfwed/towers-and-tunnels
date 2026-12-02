@@ -35,6 +35,9 @@ import { createRosterPanel } from './ui/roster.js';
 import { createWorldLabel } from './ui/labels.js';
 import { createAreaView } from './ui/area.js';
 import { createSiteLabels } from './ui/sites.js';
+import { createCastlePanels } from './ui/castle.js';
+import { groundTop } from './render/ground.js';
+import { pieceAtCell } from './sim/pieces.js';
 import { handOut, setGate, shelfSlots } from './ui/orders.js';
 import { runPreview, workerStart, gateStart } from './ui/preview.js';
 import { toDef } from './ui/scroll-model.js';
@@ -125,11 +128,17 @@ const editor = createEditor(hudRoot, {
   ctx, selection, cam, renderer, pic, touch,
   onSaved: () => { shelf.refreshSoon(); panels.refreshSoon(); },
 });
+/** Moves the camera (smoothly) to look at point (x, y), a little closer if far out. */
+function focusAt(x, y) {
+  cam.goal.x = x; cam.goal.y = y; cam.goal.distance = Math.min(cam.goal.distance, 45); underground.userMoved();
+}
 const roster = createRosterPanel(hudRoot, {
   ctx, pic, select: selectSlots,
   edit: (o) => openEditor(o),
-  focus: (x, y) => { cam.goal.x = x; cam.goal.y = y; cam.goal.distance = Math.min(cam.goal.distance, 45); underground.userMoved(); },
+  focus: focusAt,
 });
+// The castle line beside the resource bar, messages when a piece falls, labels over ruins.
+const castlePanels = createCastlePanels(hudRoot, panels.bar, { world, player: PLAYER, pic, focus: focusAt, cam });
 const shelf = createShelf(hudRoot, {
   ctx, selection, pic,
   edit: (o) => openEditor(o),
@@ -281,7 +290,14 @@ function pickAt(sx, sy) {
 /** The slot of this player's drawn worker at a screen point (within the pick radius), or -1. */
 function workerAt(sx, sy, isTouch) {
   const screen = renderer.markers.screen;
-  const k = pickWorker(screen, sx, sy, isTouch ? PICK_RADIUS_TOUCH : PICK_RADIUS_MOUSE, world, PLAYER);
+  // A tap on a castle piece (a wall, a tower, the keep) does not reach the workers behind it:
+  // only workers nearer than the point it hits count.
+  let maxDepth = Infinity;
+  if (pickAt(sx, sy) && pieceAtCell(world, hit.x, hit.y, hit.z) >= 0) {
+    const f = cam.forward, e = cam.eye;
+    maxDepth = f[0] * (o[0] + d[0] * hit.t - e[0]) + f[1] * (o[1] + d[1] * hit.t - e[1]) + f[2] * (o[2] + d[2] * hit.t - e[2]) + 0.8;
+  }
+  const k = pickWorker(screen, sx, sy, isTouch ? PICK_RADIUS_TOUCH : PICK_RADIUS_MOUSE, world, PLAYER, maxDepth);
   return k >= 0 ? screen.slot[k] : -1;
 }
 
@@ -367,6 +383,7 @@ function frame(now) {
   siteLabels.update(now, cssW, cssH);
   editor.update(now, cssW, cssH);
   roster.update(now);
+  castlePanels.update(now, cssW, cssH, renderer.pieces.takeEvents());
   updateGateLabel(cssW, cssH);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
@@ -383,7 +400,7 @@ function listWorkers(owner = PLAYER) {
       scroll: s >= 0 ? world.scrolls[s].name : null, list: ws.list[i], step: ws.step[i],
       stuck: ws.stuckTimer[i] > 0, halted: !!ws.halted[i], idle: !!ws.idle[i], dir: ws.dir[i],
       load: ws.loadAmount[i], loadRes: ws.loadRes[i], dig: ws.dig[i],
-      under: world.top[ws.y[i] * world.width + ws.x[i]] > ws.z[i],
+      under: groundTop(world, ws.y[i] * world.width + ws.x[i]) > ws.z[i],
     });
   }
   return out;

@@ -44,6 +44,7 @@ import {
 import { FIGURE, PICK, figureTeamColours, RESOURCE_COLOURS } from './models.js';
 import { buildFigureMesh, FIGURE_VERTEX_BYTES } from './figure-mesh.js';
 import { standHeight, floorBelow } from './standing.js';
+import { groundTop } from './ground.js';
 
 export const RECORD_BYTES = 40;
 
@@ -586,7 +587,7 @@ export function createFigureLayer(gl, world, look) {
     pxPerUnit = cam.proj[5] * cssHeight / 2;
     // Distances at which a figure is PIN_FULL and PIN_ONLY pixels tall.
     const nearFull = 0.95 * HEIGHT * pxPerUnit / PIN_FULL, farOnly = 1.05 * HEIGHT * pxPerUnit / PIN_ONLY;
-    const state = ws.state, cells = world.cells, W = world.width, top = world.top;
+    const state = ws.state, cells = world.cells, W = world.width;
     let n = 0, dig = 0, carry = 0, tools = 0;
     const gen = ws.gen, loadAmount = ws.loadAmount, loadRes = ws.loadRes;
 
@@ -681,7 +682,8 @@ export function createFigureLayer(gl, world, look) {
       ru8[ob + 4] = digging[i] * 255;
       if (digging[i] > 0.02 && sizeClass[n] !== 2) dig++;
       // Underground: a roof over its head (the column's top solid cell is above its feet).
-      ru8[ob + 5] = top[ws.y[i] * W + ws.x[i]] > ws.z[i] ? 255 : 0;
+      // (Ground only: a worker in its own doorway is not underground.)
+      ru8[ob + 5] = groundTop(world, ws.y[i] * W + ws.x[i]) > ws.z[i] ? 255 : 0;
       const carried = loadAmount[i] > 0 ? loadRes[i] + 1 : 0;
       ru8[ob + 6] = carried;
       if (carried && sizeClass[n] !== 2) carry++;

@@ -897,3 +897,74 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
   .ro-blds h3 { margin-top: 6px; }
   .ro-bld { padding: 2px 7px 2px 4px; font-size: 12px; }
 }
+
+/* ---- Milestone 4: the castle line beside the resource bar, messages, ruin labels (src/ui/castle.js) ---- */
+
+.top-row {
+  position: absolute;
+  top: calc(var(--gap) + var(--safe-t));
+  left: calc(var(--gap) + var(--safe-l));
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: calc(100% - 2 * var(--gap) - 180px - var(--safe-l) - var(--safe-r));
+  pointer-events: none;
+}
+.top-row > * { pointer-events: auto; }
+.top-row .resources { position: static; max-width: none; flex: 0 1 auto; min-width: 0; }
+.castle-line { display: flex; align-items: center; gap: 2px; height: 40px; padding: 4px 6px; flex: none; }
+.castle-line[hidden] { display: none; }
+.cl-item {
+  display: flex; align-items: center; gap: 5px; height: 30px; padding: 0 8px 0 4px; border-radius: 8px;
+  font: inherit; color: var(--text); background: none; border: 0; cursor: pointer; white-space: nowrap;
+}
+.cl-item:hover { background: rgba(255, 255, 255, 0.08); }
+.cl-item + .cl-item { border-left: 1px solid rgba(255, 255, 255, 0.14); border-radius: 0 8px 8px 0; }
+.cl-name { font-size: 12px; color: var(--muted); }
+.cl-bar { position: relative; width: 46px; height: 7px; border-radius: 4px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+.cl-bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; border-radius: 4px; background: #7fd08a; transition: width 0.3s; }
+.cl-text { font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 34px; }
+.cl-item.strong .cl-bar i { background: #e8d07a; }
+.cl-item.warn { background: rgba(255, 80, 50, 0.24); box-shadow: inset 0 0 0 1.5px #ff5a3c; }
+.cl-item.warn .cl-bar i { background: #ff7a5c; }
+.cl-item.warn .cl-text { color: #ffb4a4; }
+.cl-item.gone .cl-bar { opacity: 0.4; }
+
+.messages {
+  position: absolute;
+  top: calc(var(--gap) + 90px + var(--safe-t)); /* under the paused note */
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.message {
+  display: flex; align-items: baseline; gap: 8px; padding: 7px 14px;
+  font-weight: 700; font-size: 14px; pointer-events: auto;
+  border-color: rgba(255, 120, 90, 0.7); background: rgba(52, 28, 26, 0.9);
+  transition: opacity 0.6s;
+}
+.message small { font-weight: 500; color: var(--muted); font-size: 11.5px; }
+.message.fade { opacity: 0; pointer-events: none; }
+.ruin-label .wl-in { border-color: rgba(255, 255, 255, 0.75); }
+.ruin-label b { color: #fff; }
+
+@media (max-height: 460px) {
+  .top-row { gap: 4px; }
+  .castle-line { height: 34px; padding: 2px 3px; }
+  .cl-item { height: 28px; padding: 0 5px 0 3px; gap: 3px; }
+  .cl-name { display: none; }
+  .cl-bar { width: 30px; height: 6px; }
+  .cl-text { font-size: 11.5px; min-width: 30px; }
+  .messages { top: calc(var(--gap) + 74px + var(--safe-t)); }
+  .message { padding: 4px 10px; font-size: 12.5px; }
+}
+/* The roster's castle part: damaged pieces with a small health bar, fallen ones dashed. */
+.ro-health { display: inline-block; width: 30px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+.ro-health i { display: block; height: 100%; background: #e8c45a; }
+.ro-piece.warn { border-color: #ff5a3c; }
+.ro-piece.warn .ro-health i { background: #ff7a5c; }
+.ro-ruin { border-style: dashed; border-color: rgba(255, 255, 255, 0.55); }

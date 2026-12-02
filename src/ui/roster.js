@@ -4,14 +4,18 @@
 // at home, going home, halted, on custom orders and stuck. Tapping a number selects those
 // workers (the stuck ones also bring the camera to them). A Buildings part lists the player's
 // storage huts, smelters and building sites, a site with what has been delivered and what is
-// missing; tapping one brings the camera there. It is rewritten twice a second while
-// open, and only where a number changed.
+// missing; tapping one brings the camera there. A Castle part (milestone 4) lists the player's
+// damaged pieces, most damaged first, and the fallen ones waiting to be rebuilt, with what has
+// been delivered; tapping one goes there too. It is rewritten twice a second while open, and
+// only where a number changed.
 
 import { DIRECTIVES } from '../sim/directive-table.js';
-import { LISTS, MAX_STEPS, STEP_SIZE, W_NONE } from '../sim/constants.js';
+import { LISTS, MAX_STEPS, STEP_SIZE, W_NONE, PIECES, RESOURCES } from '../sim/constants.js';
 import { stepBase } from '../sim/scrolls.js';
-import { createRoster, fillRoster, scrollStepCounts, listBuildings } from '../sim/roster.js';
-import { BUILDING_ICONS } from '../render/markers.js';
+import { createRoster, fillRoster, scrollStepCounts, listBuildings, listRuins } from '../sim/roster.js';
+import { P_STANDING } from '../sim/piece-store.js';
+import { BUILDING_ICONS, PIECE_ICONS } from '../render/markers.js';
+import { pieceName } from './castle.js';
 import { buildingName, siteLong } from './sites.js';
 import { stepIcon } from '../render/markers.js';
 import { shelfSlots, workersWhere } from './orders.js';
@@ -104,7 +108,30 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     put(foot, footHtml);
     put(gateEl, gateHtml);
     put(sum, sumText, true);
-    put(bldEl, bldHtml);
+    put(bldEl, bldHtml + castleHtml());
+  }
+
+  /**
+   * The castle (milestone 4): the player's damaged pieces, most damaged first, and the pieces
+   * that fell and wait to be rebuilt, with what has been delivered. Tapping one goes there.
+   */
+  const ruins = [];
+  function castleHtml() {
+    const pc = world.pieces, items = [];
+    for (let s = 0; s < pc.count; s++) {
+      if (pc.state[s] !== P_STANDING || pc.owner[s] !== player || pc.health[s] >= pc.full[s]) continue;
+      items.push({ s, share: pc.health[s] / pc.full[s] });
+    }
+    items.sort((a, b) => a.share - b.share || a.s - b.s);
+    listRuins(world, player, ruins);
+    if (!items.length && !ruins.length) return '<h3>Castle</h3><p class="ro-none">Every piece of the castle is whole.</p>';
+    const at = (x, y, sx, sy) => `data-x="${x + sx / 2 - 0.5}" data-y="${y + sy / 2 - 0.5}"`;
+    const damaged = items.map(({ s, share }) => {
+      const pct = Math.round(share * 100);
+      return `<button type="button" class="ro-bld ro-piece${share < 0.5 ? ' warn' : ''}" ${at(pc.x[s], pc.y[s], pc.sx[s], pc.sy[s])} title="Go there">${pic(PIECE_ICONS[pc.kind[s]] || 'stoneWall', 15)}<b>${esc(pieceName(pc.kind[s]))}</b><span class="ro-health"><i style="width:${pct}%"></i></span><span>${pct}%</span></button>`;
+    });
+    const fallen = ruins.map((r) => `<button type="button" class="ro-bld ro-ruin" ${at(r.x, r.y, r.sx, r.sy)} title="Go there">${pic(PIECE_ICONS[r.kind] || 'stoneWall', 15)}<b>${esc(pieceName(r.kind))}</b><span>fallen · ${r.got} of ${r.cost} ${esc(RESOURCES[PIECES[r.kind].material].name)} to raise it</span></button>`);
+    return `<h3>Castle</h3><div class="ro-bld-list">${damaged.join('')}${fallen.join('')}</div>`;
   }
 
   // While a finger or the mouse is held down on the roster nothing is rewritten, so the button

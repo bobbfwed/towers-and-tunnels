@@ -30,17 +30,19 @@ export function bodyDistance(screen, k, px, py) {
  * The worker nearest to point (px, py) within `radius` CSS pixels, as an index into `screen`
  * (-1 for none). Nearest means nearest to the drawn body; where the point is on (or equally near
  * to) several bodies, the one in front wins. Only player `player`'s live workers count (the
- * marker layer lists only them anyway; this makes sure).
+ * marker layer lists only them anyway; this makes sure). maxDepth: workers further from the
+ * eye than this are left out (behind a castle wall the tap landed on).
  */
-export function pickWorker(screen, px, py, radius, world, player) {
+export function pickWorker(screen, px, py, radius, world, player, maxDepth = Infinity) {
   let best = -1, bestD = Infinity, bestDepth = Infinity;
   const ws = world.workers;
   for (let k = 0; k < screen.n; k++) {
     const i = screen.slot[k];
     if (i >= ws.count || ws.state[i] === W_NONE || ws.owner[i] !== player) continue;
+    const depth = screen.depth[k];
+    if (depth > maxDepth) continue;
     const d = bodyDistance(screen, k, px, py);
     if (d > radius) continue;
-    const depth = screen.depth[k];
     if (d < bestD - 1e-6 || (Math.abs(d - bestD) <= 1e-6 && depth < bestDepth)) {
       best = k; bestD = d; bestDepth = depth;
     }

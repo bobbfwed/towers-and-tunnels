@@ -4,7 +4,7 @@
 // Colours are 0 to 255 per channel, as they should look on a face that the sun lights fully.
 
 import {
-  TOPSOIL, DIRT, ROCK, STONE, IRON_ORE, SULFUR, BEDROCK, BODY,
+  TOPSOIL, DIRT, ROCK, STONE, IRON_ORE, SULFUR, BEDROCK, BODY, RUBBLE, WALL_STONE, WALL_WOOD, DOOR,
 } from '../sim/constants.js';
 
 export const DAY_LOOK = {
@@ -20,6 +20,14 @@ export const DAY_LOOK = {
     [SULFUR]: { top: [240, 206, 64], side: [236, 200, 58] },
     [BEDROCK]: { top: [70, 68, 76], side: [64, 62, 70] },
     [BODY]: { top: [128, 104, 112], side: [118, 96, 104] }, // a drowned worker: a dull mauve heap
+    // What a broken piece leaves (one material whatever it was made of): broken grey stone with
+    // splinters of timber here and there, darker and rougher than the plain stone of the map.
+    [RUBBLE]: { top: [150, 144, 136], side: [134, 128, 122], alt: [146, 104, 66], altShare: 4 },
+    // Piece materials. The ground mesh never draws them (pieces are models, pieces.js); these are
+    // the colours of their section on the cut face.
+    [WALL_STONE]: { top: [190, 190, 194], side: [176, 176, 182] },
+    [WALL_WOOD]: { top: [150, 108, 66], side: [140, 100, 60] },
+    [DOOR]: { top: [120, 82, 50], side: [112, 76, 46] },
   },
   // Grass is mixed toward a darker or a lighter green by a slow noise, so meadows have patches.
   grassDark: [92, 160, 70],
@@ -60,6 +68,8 @@ export const DAY_LOOK = {
     ore: [92, 64, 60], oreFleck: [236, 128, 48],
     sulfur: [222, 190, 64],
     water: [76, 156, 236],
+    pieceOutline: [255, 236, 200, 0.55],   // r g b alpha: the faint outlines of castle pieces
+    ruinOutline: [255, 255, 255, 0.5],     // the outline of a missing piece waiting to be rebuilt (any view)
     edge: [255, 244, 220],        // the outline around hollows
   },
   haze: [224, 233, 238],          // the far distance and the background

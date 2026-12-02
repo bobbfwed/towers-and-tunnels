@@ -32,13 +32,18 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
-Building. The published preview can be played with in a small way: the player selects workers,
-writes scrolls and hands them out, and runs a small economy (food, wood, stone, iron, tools,
-storage huts); there is no opponent, no walls and no fighting yet.
-- Milestones 1 (the engine proof) and 2 (selection, markers, scrolls, the editor, the path
-  preview) are built. Milestone 3 (the economy) is built too.
-- Milestone 4 (castles made of pieces, collapse, walls, doors, repair, moats) is next; its
-  rules brief is `.claude/briefs/m4-sim.md`. (Both files are on the owner's machine.)
+Building. The page can be played with in a small way: the player selects workers, writes
+scrolls and hands them out, runs a small economy, and has a castle of real pieces that can be
+damaged, undermined, repaired and added to. There is no opponent and no fighting yet.
+- Built: milestone 1 (the engine proof), 2 (selection, markers, scrolls, the editor, the path
+  preview), 3 (the economy), and the rules of milestone 4 (castles of pieces, collapse, walls,
+  doors, repair, moats).
+- Paused part way: the drawing and interface of milestone 4. It works and is committed; what
+  is still open (pictures, measurements, the check of every control, a few tests) is listed in
+  `.claude/briefs/m4-ui-handover.md`, and its brief is `.claude/briefs/m4-ui.md`.
+- Next, with briefs written: fighting and taking a keep (`m5a-sim.md`), then siege weapons,
+  runners with aiming orders and reinforced ground (`m5b-sim.md`). (All these files are on
+  the owner's machine, in `.claude/briefs/`.)
 - `PLAN.md` has the build order and, in its "Status" table, how far it has got. The first
   playable version (0.1.00) is solo against one bot on a small, dense two-castle map; online
   play, with chat, follows as 0.2.

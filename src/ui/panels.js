@@ -16,6 +16,8 @@ import { DIRECTIVES, D_MOVE, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT,
 import { MATERIALS, LIMIT_TICKS, LIMIT_TILES, TICKS_PER_SECOND, STEP_SIZE, TOOL_NONE, TOOL_TIERS, TOOLS } from '../sim/constants.js';
 import { stepBase } from '../sim/scrolls.js';
 import { stepIcon, RESOURCE_ICONS, TOOL_ICONS } from '../render/markers.js';
+import { stepWords } from './scroll-model.js';
+import { workerCapOf } from '../sim/pieces.js';
 
 const REFRESH_MS = 250;
 export const DIR_NAMES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -39,7 +41,9 @@ export function stepText(world, st, b) {
     case D_TAKE: text = `Take ${RESOURCES[a].name}`; break;
     case D_DROP: text = a === DROP_HERE ? 'Drop here' : 'Drop'; break;
     case D_REPEAT: text = bb ? `Repeat ×${bb}` : 'Repeat'; break;
-    default: text = DIRECTIVES[d] ? DIRECTIVES[d].name : '?';
+    // Any other step in the editor's words, from the table ("Build palisade segment",
+    // "Rebuild damage, door first"); the limit follows below.
+    default: text = DIRECTIVES[d] ? stepWords([d, a, bb, c, 0, 0]) : '?';
   }
   if (kind === LIMIT_TICKS) text += `, ${Math.round(limit / TICKS_PER_SECOND)} s`;
   else if (kind === LIMIT_TILES) text += `, ${limit} tiles`;
@@ -183,7 +187,10 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     const ws = world.workers;
     let n = 0;
     for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === player) n++;
-    const t = world.rules.workerCap > 0 ? `${n}/${world.rules.workerCap}` : String(n);
+    // The cap of the player's castle grows with the stone given to its keep (Reinforce castle).
+    const castle = world.castles.find((c) => c.owner === player);
+    const cap = castle ? workerCapOf(world, castle) : world.rules.workerCap;
+    const t = cap > 0 ? `${n}/${cap}` : String(n);
     if (workersB.textContent !== t) workersB.textContent = t;
   }
 
@@ -281,5 +288,7 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     /** The empty slot at the right of the selection line (for "Edit scroll", "Custom orders"). */
     get extra() { return line.querySelector('.sel-extra'); },
     element: line,
+    /** The resource bar (the castle line goes beside it). */
+    bar,
   };
 }

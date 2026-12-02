@@ -10,6 +10,7 @@ import {
   setViewUniforms, VARIANT_CUT,
 } from './gl.js';
 import { boxVisible, boxDistance } from './mat.js';
+import { groundTop } from './ground.js';
 
 const SMALL_QUADS = 16384; // a chunk with at most this many quads uses 16-bit indices
 
@@ -248,7 +249,7 @@ export function createTerrain(gl, world, look) {
 
   /** Brings the column-top texture up to date with the built meshes (cutaway only). */
   function syncTops() {
-    const W = world.width, top = world.top, cxs = world.chunksX;
+    const W = world.width, cxs = world.chunksX;
     if (!topTex) {
       topTex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, topTex);
@@ -263,7 +264,8 @@ export function createTerrain(gl, world, look) {
     for (let i = 0; i < n; i++) {
       if (topsMade && topVersion[i] === builtVersion[i]) continue;
       const cx = i % cxs, cy = (i - cx) / cxs, x0 = cx * CHUNK, y0 = cy * CHUNK;
-      for (let j = 0; j < CHUNK; j++) topScratch.set(top.subarray((y0 + j) * W + x0, (y0 + j) * W + x0 + CHUNK), j * CHUNK);
+      // Ground tops (ground.js): a wall's top is not a roof over the ground beside it.
+      for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) topScratch[j * CHUNK + i] = groundTop(world, (y0 + j) * W + x0 + i);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, CHUNK, CHUNK, gl.RED, gl.UNSIGNED_BYTE, topScratch);
       topVersion[i] = builtVersion[i];
     }

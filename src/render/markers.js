@@ -34,6 +34,7 @@ import { stepBase, findScroll } from '../sim/scrolls.js';
 import { HOME_ORDER, SCROLL_RAW } from '../sim/workers.js';
 import { createProgram, createBuffer, uniformLocations } from './gl.js';
 import { standHeight } from './standing.js';
+import { groundTop } from './ground.js';
 import { FIGURE_HEIGHT } from './figures.js';
 import { TEAM_COLOURS } from './models.js';
 
@@ -46,10 +47,16 @@ export const BADGE_ICONS = [
   'arrow', 'house', 'hourglass', 'axe', 'rock', 'ore', 'basket', 'crystal',
   'pickDown', 'pickLevel', 'pickUp', 'take', 'give', 'pause', 'loop',
   'hammer', 'furnace', 'toolMake', 'ironBar',
+  'palisade', 'stoneWall', 'reinforce', 'rebuild', 'moat',
 ];
 // Pictures of buildings and tools for the panels (chips, the roster), painted on the same sheet.
 export const BUILDING_ICONS = ['hut', 'smelterIcon'];       // by index in BUILDINGS
 export const TOOL_ICONS = ['axe', 'shovel'];                // by index in TOOLS
+// Milestone 4: castle pieces (by index in PIECES), Build defence's choices (by index in
+// DEFENCES), and what Rebuild damage mends first (by REPAIR_*: door, walls, towers, keep).
+export const PIECE_ICONS = ['keep', 'tower', 'stoneWall', 'door', 'palisade', 'stoneWall'];
+export const DEFENCE_ICONS = ['palisade', 'stoneWall'];
+export const REPAIR_ICONS = ['door', 'stoneWall', 'tower', 'keep'];
 export const RESOURCE_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal', 'ironBar']; // by resource
 
 // The icon of each directive, by its key in DIRECTIVES. A function gets the step's arguments
@@ -69,6 +76,10 @@ export const ICON_BY_DIRECTIVE = {
   build: 'hammer',
   smelt: 'furnace',
   tool: 'toolMake',
+  defence: (a) => DEFENCE_ICONS[a] || 'stoneWall',
+  reinforce: 'reinforce',
+  rebuild: 'rebuild',
+  moat: 'moat',
 };
 if (COLLECT_ICONS.length !== RESOURCES.length) throw new Error('markers: a resource has no Collect icon');
 
@@ -355,6 +366,74 @@ function paintSheet() {
     g.fillRect(-1.4, -6, 2.8, 4.6); g.strokeRect(-1.4, -6, 2.8, 4.6);      // chimney
     g.fillStyle = '#ff8a2a'; rr(-2.2, 1.2, 4.4, 4.2, 2); g.fill();          // the glowing mouth
     g.fillStyle = '#ffd36a'; rr(-1.1, 2.8, 2.2, 2.6, 1); g.fill();
+  });
+
+  // Milestone 4: castles. Build defence (a palisade, a stone wall), Reinforce castle, Rebuild
+  // damage, Dig moat, and the pieces Rebuild damage can mend first (door, tower, keep).
+  const STONE = '#a9aab2', STONE_LIGHT = '#d4d5da', STONE_INK = '#3a3c46';
+  const stakes = () => {
+    for (const [x, h] of [[-4.4, 4.6], [-1.5, 5.6], [1.5, 5], [4.4, 5.8]]) {
+      poly([x - 1.3, 5.6, x - 1.3, 5.6 - h + 2.2, x, 5.6 - h, x + 1.3, 5.6 - h + 2.2, x + 1.3, 5.6], '#b07a42', '#4a2e14', 0.8);
+    }
+    line(-6, 2.2, 6, 2.2, '#5e3c1e', 1.1);
+  };
+  icon('palisade', stakes);
+  const wallShape = (y0) => {
+    // A crenellated wall: three merlons on a block, brick courses on it.
+    poly([-6, 5.6, -6, y0, -4.4, y0, -4.4, y0 + 1.8, -1.6, y0 + 1.8, -1.6, y0, 1.6, y0, 1.6, y0 + 1.8, 4.4, y0 + 1.8, 4.4, y0, 6, y0, 6, 5.6], STONE, STONE_INK, 0.9);
+    line(-5.6, y0 + 4.4, 5.6, y0 + 4.4, '#7d7f8a', 0.7);
+    line(-5.6, y0 + 7.2, 5.6, y0 + 7.2, '#7d7f8a', 0.7);
+    line(-1.8, y0 + 1.9, -1.8, y0 + 4.4, '#7d7f8a', 0.7); line(2.6, y0 + 4.4, 2.6, y0 + 7.2, '#7d7f8a', 0.7);
+    line(-3.6, y0 + 7.2, -3.6, 5.4, '#7d7f8a', 0.7); line(0.8, y0 + 1.9, 0.8, y0 + 4.4, '#7d7f8a', 0.6);
+  };
+  icon('stoneWall', () => wallShape(-4.6));
+  icon('reinforce', () => {
+    wallShape(-3.2);
+    // Fresh timber braces across it, and a green plus.
+    line(-5, 4.6, 1.6, -1.6, '#c8955a', 1.6); line(-5, -1.2, 1.6, 4.8, '#c8955a', 1.6);
+    g.fillStyle = '#2f9a44'; g.beginPath(); g.arc(4.2, -4.2, 2.9, 0, 7); g.fill();
+    line(4.2, -5.8, 4.2, -2.6, '#fff', 1.2); line(2.6, -4.2, 5.8, -4.2, '#fff', 1.2);
+  });
+  icon('rebuild', () => {
+    // A wall with a bite out of it, a brick going back in, and a trowel.
+    poly([-6, 5.6, -6, -1.8, -3.4, -1.8, -3.4, 0.6, 0.4, 0.6, 0.4, 2.2, 6, 2.2, 6, 5.6], STONE, STONE_INK, 0.9);
+    line(-5.6, 3.8, 5.6, 3.8, '#7d7f8a', 0.7);
+    g.fillStyle = '#e0a05a'; g.strokeStyle = '#5a3416'; g.lineWidth = 0.8;
+    g.fillRect(-2.6, -2.4, 3.6, 2.2); g.strokeRect(-2.6, -2.4, 3.6, 2.2);
+    poly([2.4, -1.2, 6.2, -5.6, 6.6, -1.8], '#cfd5de', '#3c424c', 0.8);         // trowel blade
+    line(2.6, -1.4, 1.4, -0.2, '#7a4f28', 1.5);                                  // its handle
+  });
+  icon('moat', () => {
+    // A ditch between grass banks, filled with water, and a spade at its edge.
+    poly([-6.4, 0, -3.6, 0, -2.6, 5.4, 2.6, 5.4, 3.6, 0, 6.4, 0, 6.4, 5.8, -6.4, 5.8], '#7fb24a', '#2f4a1a', 0.8);
+    poly([-3.3, 1.4, 3.3, 1.4, 2.5, 5.2, -2.5, 5.2], '#3d8fe0');
+    g.beginPath(); g.moveTo(-2.4, 2.8); g.quadraticCurveTo(-1.2, 2.0, 0, 2.8); g.quadraticCurveTo(1.2, 3.6, 2.4, 2.8);
+    g.strokeStyle = '#cfe8ff'; g.lineWidth = 0.8; g.stroke();
+    g.save(); g.translate(3.4, -2.6); g.rotate(0.5);
+    line(0, 3.2, 0, -3.6, '#8a5a30', 1.3);
+    poly([-1.6, -3.4, 1.6, -3.4, 1.4, -5.6, 0, -6.6, -1.4, -5.6], '#7f8794', '#363b44', 0.6);
+    g.restore();
+  });
+  icon('door', () => {
+    g.fillStyle = STONE; g.strokeStyle = STONE_INK; g.lineWidth = 0.9;
+    g.fillRect(-6, -5.6, 12, 11.2); g.strokeRect(-6, -5.6, 12, 11.2);
+    g.beginPath(); g.moveTo(-3.6, 5.6); g.lineTo(-3.6, -1); g.quadraticCurveTo(0, -5.6, 3.6, -1); g.lineTo(3.6, 5.6); g.closePath();
+    g.fillStyle = '#9c6a3c'; g.fill(); g.strokeStyle = '#3e2814'; g.stroke();
+    line(0, -3.2, 0, 5.4, '#5e3c1e', 0.8);
+    line(-3.4, 0.6, 3.4, 0.6, '#3c3e48', 1.1); line(-3.4, 3.4, 3.4, 3.4, '#3c3e48', 1.1);
+  });
+  icon('tower', () => {
+    poly([-3.6, 5.8, -3.6, -3.4, -4.4, -3.4, -4.4, -6.2, -2.4, -6.2, -2.4, -4.6, -1, -4.6, -1, -6.2, 1, -6.2, 1, -4.6, 2.4, -4.6, 2.4, -6.2, 4.4, -6.2, 4.4, -3.4, 3.6, -3.4, 3.6, 5.8], STONE, STONE_INK, 0.9);
+    g.fillStyle = '#3768d6'; g.fillRect(-3.5, -2.6, 7, 1.3);
+    g.fillStyle = '#2a2c36'; g.fillRect(-0.5, 0.2, 1, 2.8);
+  });
+  icon('keep', () => {
+    poly([-6.2, 5.8, -6.2, -1.6, -4.6, -1.6, -4.6, -0.4, -3.2, -0.4, -3.2, -1.6, 3.2, -1.6, 3.2, -0.4, 4.6, -0.4, 4.6, -1.6, 6.2, -1.6, 6.2, 5.8], STONE, STONE_INK, 0.9);
+    poly([-2.6, -1.6, -2.6, -4.4, -1.4, -4.4, -1.4, -3.4, 1.4, -3.4, 1.4, -4.4, 2.6, -4.4, 2.6, -1.6], STONE_LIGHT, STONE_INK, 0.9);
+    line(0.2, -4.4, 0.2, -6.9, '#4a3a2a', 0.8);
+    poly([0.4, -6.9, 3.6, -6.2, 0.4, -5.4], '#3768d6');
+    g.beginPath(); g.moveTo(-1.4, 5.8); g.lineTo(-1.4, 3); g.quadraticCurveTo(0, 1.4, 1.4, 3); g.lineTo(1.4, 5.8); g.closePath();
+    g.fillStyle = '#7a5230'; g.fill();
   });
 
   // Pictures for the panels only (the resource bar): logs for wood, a worker's hooded head.
@@ -668,7 +747,7 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
     if (!X) { stats.ms = performance.now() - t0; return; }
     const player = o.player, selected = o.selected, hover = o.hover;
     const surface = view.mode === 0, cut = view.mode === 1;
-    const plane = view.plane, top = world.top, W = world.width;
+    const plane = view.plane, W = world.width;
     const pxUnit = figures.pxPerUnit;
     if (screen.slot.length < ws.count) growScreen(ws.count);
 
@@ -678,10 +757,12 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
       if (z !== z) continue;                       // out of view (NaN)
       const x = X[i], y = Y[i];
       if (cut && plane[0] * x + plane[1] * y + plane[2] * (z + 0.85) > plane[3]) continue;
-      const under = top[ws.y[i] * W + ws.x[i]] > ws.z[i];
+      // Ground only (ground.js): a worker in its own doorway is not underground.
+      const gt = groundTop(world, ws.y[i] * W + ws.x[i]);
+      const under = gt > ws.z[i];
       if (surface && under) {
         // Out of sight underground: counted in a pill over the ground above.
-        const gz = top[ws.y[i] * W + ws.x[i]] + 1;
+        const gz = gt + 1;
         if (project(m, x, y, gz, cssW, cssH)) pills = push(pills, i, P[0], P[1], P[2], 0, 0, x, y, gz);
         continue;
       }

@@ -1,5 +1,5 @@
 // The start of a match (page side): builds the world and sets it going as a game. Workers come
-// out of the castle gates by the game's own rule (world.rules), and every player gets six
+// out of the castle gates by the game's own rule (world.rules), and every player gets eight
 // starter scrolls, created by commands at tick 0, with the first one on the gate:
 //   Woodcutter     walk toward the castle's wood (following the road), collect wood, go home,
 //                  drop it, make an axe if the old one is worn and the stock can pay, repeat
@@ -12,11 +12,17 @@
 //   Hut builder    take wood, walk part of the way to the wood, build a storage hut there, go
 //                  home, repeat (the unfinished site draws the next loads in; then a new one)
 //   Smelter crew   smelt iron at the smelter, wait a while, repeat
+//   Wall mender    take stone, mend the castle (the door first), repeat: it waits at the gate,
+//                  stone in hand, until a piece within reach is damaged or has fallen
+//   Moat digger    along the castle's front wall, on the side away from the wood: a ditch of
+//                  five tiles, dug one tile at a time toward the road, then home
+// (The last two are for trying the castle directives at once; nobody follows them at the start.)
 //
 // With the economy on (the page's match; the benchmark leaves it off) a new worker costs food,
-// each player starts with some stock, ten workers and a smelter beside the gate, and the first
-// workers are spread over the starter jobs by commands at tick 0, so an untouched castle grows on
-// its own food (ECONOMY below).
+// each player starts with some stock and ten workers, and the first workers are spread over the
+// starter jobs by commands at tick 0, so an untouched castle grows on its own food (ECONOMY
+// below). The map generator builds each castle (keep, walls, towers, door) and puts a smelter
+// beside its gate.
 //
 // The directions and distances are worked out from where the map generator put things around
 // each castle, so the lists work for both castles of any generated map.
@@ -29,15 +35,15 @@ import { applyCommand } from './sim/commands.js';
 import {
   OBJ_PINE, OBJ_LEAF_TREE, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, DIR_DX, DIR_DY, IRON_ORE, WATER,
   LEVELS, RES_WOOD, RES_STONE, RES_IRON_ORE, RES_FOOD, DIG_DOWN, DIG_LEVEL, LIMIT_NONE,
-  LIMIT_TILES, LIMIT_TICKS, DEFAULT_RULES, STORE_REACH, OBJ_SMELTER, BUILD_STORAGE, BUILD_SMELTER,
-  TOOL_AXE, TOOL_SHOVEL, FLAG_PATH, DIR_E, TICKS_PER_SECOND, W_NONE,
+  LIMIT_TILES, LIMIT_TICKS, DEFAULT_RULES, STORE_REACH, BUILD_STORAGE,
+  TOOL_AXE, TOOL_SHOVEL, DIR_E, TICKS_PER_SECOND, W_NONE, REPAIR_DOOR,
 } from './sim/constants.js';
-import { isSolid, addObject } from './sim/world.js';
+import { isSolid } from './sim/world.js';
 import { spawnWorker, workerHandle } from './sim/workers.js';
 import { compassDir } from './sim/directives.js';
 import {
   D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT, D_BUILD, D_SMELT, D_MAKE_TOOL,
-  DROP_AT_STORE,
+  D_REBUILD, D_MOAT, DROP_AT_STORE,
 } from './sim/directive-table.js';
 
 export const DEFAULT_WORKERS_PER_CASTLE = 30;
@@ -48,7 +54,8 @@ export const ECONOMY = {
   workerFood: 35,                    // food a castle takes from the stock for each new worker
   startStock: [20, 10, 0, 20, 0, 0], // wood, stone, iron ore, food, sulfur, iron
   startWorkers: 10,                  // out of the gate at tick 0
-  // How the first workers are spread, by starter scroll (in the order of starterScrolls).
+  // How the first workers are spread, by starter scroll (in the order of starterScrolls; the wall
+  // mender and the moat digger get nobody).
   startJobs: [3, 3, 1, 1, 1, 1],
 };
 const TOOL_TRY_TICKS = 2 * TICKS_PER_SECOND; // Make tool gives up after this when the stock cannot pay
@@ -74,6 +81,12 @@ const MINER_RAMP_MAX = 18;
 const MINER_RAMP_DEFAULT = 12;   // when no plan reaches ore
 const MINER_GALLERY_MAX = 34;    // the longest gallery a plan may need before the first ore
 const MINER_GALLERY_MORE = 16;   // room for the gallery to go on once the first ore is used up
+// The moat digger. The castle's front wall stands FRONT_WALL tiles out from its centre, the gate
+// GATE_OUT (map generator): the ditch runs one tile in front of the wall, from MOAT_FROM tiles to
+// one side of the road back toward it, MOAT_TILES long. Every tile of it lies beside the wall or
+// a tower, where the map generator puts no tree, crop or boulder, so Dig moat always can dig.
+const FRONT_WALL = 7, GATE_OUT = 11;
+const MOAT_FROM = 6, MOAT_TILES = 5;
 
 /** The one of the 8 compass directions closest in angle to the vector (vx, vy). */
 export function nearestDir(vx, vy) {
@@ -240,7 +253,7 @@ function minerRound(front, walk, plan) {
 }
 
 /**
- * The four starter scrolls of the castle `castle` (from world.castles), as scroll definitions
+ * The eight starter scrolls of the castle `castle` (from world.castles), as scroll definitions
  * for createScroll. Pure: reads the map only.
  */
 export function starterScrolls(world, castle) {
@@ -262,6 +275,8 @@ export function starterScrolls(world, castle) {
   const sides = [woodSide > 0 ? right : left, woodSide > 0 ? left : right, (out + 1) & 7, (out + 7) & 7, out]
     .filter((d) => d !== woodDir && d !== foodDir);
   const plan = planMine(world, castle, sides);
+  // The moat goes on the side away from the wood, so no woodcutter walks into it.
+  const moatSide = woodSide > 0 ? right : left;
   const front = plan.dir;
   // Stone: the straight walk that passes the most boulders (not down the miners' line); if none
   // passes any, two legs to the nearest boulder, the straight leg never along the miners' line.
@@ -301,6 +316,19 @@ export function starterScrolls(world, castle) {
     { name: 'Hut builder', colour: 6, main: [step(D_TAKE, RES_WOOD), step(D_MOVE, woodDir, 0, 0, LIMIT_TILES, hutWalk(wood)), step(D_BUILD, BUILD_STORAGE), HOME, step(D_REPEAT, 0, HUT_ROUNDS - 1)] },
     // The crew lets the miner's ore pile up first, so the first iron comes after some minutes.
     { name: 'Smelter crew', colour: 5, main: [step(D_WAIT, 0, 0, 0, LIMIT_TICKS, SMELT_START_TICKS), step(D_SMELT), step(D_WAIT, 0, 0, 0, LIMIT_TICKS, SMELT_REST_TICKS), step(D_REPEAT, 1, 0)] },
+    // Stone from the gate's store, then the nearest damaged piece of stone within reach of the
+    // gate (the door would come first, but it is wood: with stone the walls and towers come).
+    // With nothing to mend it ends at once, and the round starts again: it waits at the gate.
+    { name: 'Wall mender', colour: 7, main: [step(D_TAKE, RES_STONE), step(D_REBUILD, REPAIR_DOOR), REPEAT] },
+    // Out along the side away from the wood, back to the tile in front of the wall, then toward
+    // the road: a step, a ditch dug behind it (Dig moat digs the tile just left), and again. It
+    // ends beside the road and walks home away from the ditch, never across it.
+    { name: 'Moat digger', colour: 4, main: [
+      step(D_MOVE, moatSide, 0, 0, LIMIT_TILES, MOAT_FROM),
+      step(D_MOVE, (out + 4) & 7, 0, 0, LIMIT_TILES, GATE_OUT - FRONT_WALL - 1),
+      step(D_MOVE, (moatSide + 4) & 7, 0, 0, LIMIT_TILES, 1), step(D_MOAT), step(D_REPEAT, 2, MOAT_TILES - 1),
+      HOME,
+    ] },
   ];
 }
 
@@ -309,29 +337,6 @@ function hutWalk(wood) {
   if (!wood) return 6;
   const d = Math.max(Math.abs(wood.dx), Math.abs(wood.dy));
   return Math.max(4, Math.min(16, Math.round(d - HUT_SHORT)));
-}
-
-/**
- * A free tile for the starting smelter of `castle`: 3 to 5 tiles from the gate, not road, no
- * object, ground within one level of the gate's, outside the keep. Null if none.
- */
-export function smelterTile(world, castle) {
-  const W = world.width, top = world.top, gx = castle.gateX, gy = castle.gateY;
-  const gz = top[gy * W + gx];
-  for (let r = 3; r <= 5; r++) {
-    for (let dy = -r; dy <= r; dy++) {
-      for (let dx = -r; dx <= r; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-        const x = gx + dx, y = gy + dy;
-        if (x < 1 || y < 1 || x >= W - 1 || y >= world.height - 1) continue;
-        const t = y * W + x;
-        if (world.objectAtTile[t] !== -1 || (world.flags[t] & FLAG_PATH) || Math.abs(top[t] - gz) > 1) continue;
-        if (Math.abs(x - castle.x) <= 6 && Math.abs(y - castle.y) <= 6) continue;
-        return { x, y };
-      }
-    }
-  }
-  return null;
 }
 
 /**
@@ -350,10 +355,7 @@ export function buildMatchWorld({ seed = 1, size = 160, workers = null, economy 
     world.rules.workerFood = ECONOMY.workerFood;
     world.rules.startStock = ECONOMY.startStock.slice();
     for (const c of world.castles) {
-      // A finished smelter beside the gate, so the smelter crew has somewhere to work.
-      const at = smelterTile(world, c);
-      if (at) addObject(world, OBJ_SMELTER, at.x, at.y, 0, c.owner, BUILD_SMELTER);
-      // The first workers, out of the gate at once, facing away from the keep (as spawn.js does).
+      // (The map generator has put a smelter beside the gate.) The first workers, out of the gate at once, facing away from the keep (as spawn.js does).
       const n = Math.min(ECONOMY.startWorkers, cap);
       const dir = compassDir(c.x, c.y, c.gateX, c.gateY, DIR_E);
       for (let k = 0; k < n; k++) spawnWorker(world, c.owner, c.gateX, c.gateY, dir);

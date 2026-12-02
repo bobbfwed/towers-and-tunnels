@@ -18,9 +18,10 @@
 //
 // A vertex is 16 bytes: x y z as float32 (world units), then r g b and the kind as bytes.
 
-import { LEVELS, AIR, WATER, TOPSOIL, MATERIALS, FLAG_PATH, OBJ_CROP } from '../sim/constants.js';
+import { LEVELS, WATER, TOPSOIL, FLAG_PATH, OBJ_CROP } from '../sim/constants.js';
 import { LOOK } from './palette.js';
 import { surfaceCorners } from './mesher.js';
+import { groundTop, GROUND_SOLID, PIECE_CELL } from './ground.js';
 
 export const CUT_VERTEX_BYTES = 16;
 const QUAD_BYTES = 4 * CUT_VERTEX_BYTES;
@@ -32,8 +33,9 @@ export const KIND_RIM = 254;     // the strip of surface colour along the top
 const RIM_HEIGHT = 0.22;         // levels
 const DEFAULT_RIM = [128, 128, 128];
 
-const SOLID = new Uint8Array(256);
-for (let m = 0; m < MATERIALS.length; m++) SOLID[m] = MATERIALS[m].solid ? 1 : 0;
+// Ground only: a piece cell (a palisade in a tunnel, a wall on the surface) shows in its own
+// colour, as the section of the piece (PIECE_CELL), never as ground.
+const SOLID = GROUND_SOLID;
 
 // Colours per kind, from the look.
 const COLOUR = new Uint8Array(256 * 3);
@@ -104,7 +106,7 @@ function quadKind(u0, u1, z0, zl, zr, k) {
  * out.quads quads in out.buffer.
  */
 export function buildCutFace(world, cut, player, out, allKnown = false) {
-  const W = world.width, H = world.height, cells = world.cells, top = world.top;
+  const W = world.width, H = world.height, cells = world.cells;
   const known = world.known, flags = world.flags, objType = world.objects.type, atTile = world.objectAtTile;
   const bit = allKnown ? 0 : 1 << (player & 7);
   const axis = cut.axis, side = cut.side, s = cut.slice;
@@ -119,23 +121,25 @@ export function buildCutFace(world, cut, player, out, allKnown = false) {
   const corners = out.corners;
 
   for (let u = 0; u < length; u++) {
-    growTo(out, out.quads + LEVELS + 4);
+    growTo(out, out.quads + 2 * LEVELS + 4);
     const x = axis === 1 ? u : s, y = axis === 1 ? s : u;
-    const column = y * W + x, b = column * LEVELS, T = top[column];
+    // The ground's top (ground.js): the cells of a wall standing on it are drawn above it, in
+    // their own colours, as the section of the wall.
+    const column = y * W + x, b = column * LEVELS, T = groundTop(world, column);
     // A cell below the top is open to the sky on a side (a cliff or ravine wall) when it is
     // above that side neighbour's top: isKnown's rule, worked out once per column.
     let open = T;
-    if (x > 0 && top[column - 1] < open) open = top[column - 1];
-    if (x < W - 1 && top[column + 1] < open) open = top[column + 1];
-    if (y > 0 && top[column - W] < open) open = top[column - W];
-    if (y < H - 1 && top[column + W] < open) open = top[column + W];
+    if (x > 0 && groundTop(world, column - 1) < open) open = groundTop(world, column - 1);
+    if (x < W - 1 && groundTop(world, column + 1) < open) open = groundTop(world, column + 1);
+    if (y > 0 && groundTop(world, column - W) < open) open = groundTop(world, column - W);
+    if (y < H - 1 && groundTop(world, column + W) < open) open = groundTop(world, column + W);
 
     // Runs of equal kind from the bottom up to the cell under the top. -1: open (no quad).
     let runKind = -2, runStart = 0;
     for (let z = 0; z < T; z++) {
       const m = cells[b + z];
       const isKnown = bit === 0 || (known[b + z] & bit) !== 0 || z > open;
-      const k = !isKnown ? KIND_UNKNOWN : SOLID[m] === 1 ? m : m === WATER ? WATER : -1;
+      const k = !isKnown ? KIND_UNKNOWN : SOLID[m] === 1 || PIECE_CELL[m] === 1 ? m : m === WATER ? WATER : -1;
       if (k !== runKind) {
         if (runKind >= 0) quadKind(u, u + 1, runStart, z, z, runKind);
         runKind = k; runStart = z;
@@ -161,6 +165,19 @@ export function buildCutFace(world, cut, player, out, allKnown = false) {
     let z = T + 1;
     while (z < LEVELS && cells[b + z] === WATER) z++;
     if (z > T + 1) quadKind(u, u + 1, T + 1, z, z, WATER);
+    // Pieces standing on the ground (or on each other): the section of a wall, a tower, a door,
+    // in runs of one material. Always known: they stand in the open.
+    if (world.pieces && world.pieces.head[column] !== -1) {
+      const top = world.top[column];
+      let run = -1, from = 0;
+      for (let zz = T + 1; zz <= top + 1; zz++) {
+        const m = zz <= top ? cells[b + zz] : 0;
+        const k = PIECE_CELL[m] === 1 ? m : -1;
+        if (k === run) continue;
+        if (run >= 0) quadKind(u, u + 1, from, zz, zz, run);
+        run = k; from = zz;
+      }
+    }
   }
   O = null;
   return out;

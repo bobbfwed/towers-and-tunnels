@@ -8,6 +8,9 @@ import { createWorld, finishBulk, setCell, isSolid, cloneWorld } from '../src/si
 import { generateMap } from '../src/sim/mapgen.js';
 import { blast } from '../src/sim/blast.js';
 import { buildChunkMesh, createMeshOutput, QUAD_BYTES, VERTEX_BYTES, surfaceCorners } from '../src/render/mesher.js';
+import { groundTop } from '../src/render/ground.js';
+import { addPiece, isPieceMaterial, NO_CASTLE } from '../src/sim/pieces.js';
+import { PIECE_WALL, PIECE_TOWER, PIECE_DOOR, PIECE_PALISADE } from '../src/sim/constants.js';
 
 /** A world whose column (x, y) is solid from level 1 up to heightAt(x, y). */
 function worldFrom(size, heightAt) {
@@ -225,6 +228,69 @@ test('the surface has no holes (ray crossing counts match solid and air)', () =>
     }
   }
   assert.ok(checked > 1000);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Milestone 4: castle pieces are drawn as models (src/render/pieces.js), never by the mesher. Their
+// cells count as open space for the ground beside and under them.
+// ---------------------------------------------------------------------------------------------
+
+test('the mesher skips piece cells: a wall on flat ground leaves the ground mesh exactly as it was', () => {
+  const bare = worldFrom(48, () => 10), walled = worldFrom(48, () => 10);
+  assert.ok(addPiece(walled, PIECE_WALL, 0, 20, 21, 11) >= 0);
+  assert.ok(addPiece(walled, PIECE_TOWER, 1, 24, 24, 11, false, NO_CASTLE) >= 0);
+  assert.ok(addPiece(walled, PIECE_DOOR, 0, 18, 26, 11, true) >= 0);
+  assert.equal(walled.top[21 * 48 + 20], 14, 'the rules see the wall as the top');
+  const a = buildChunkMesh(bare, 1, 1, createMeshOutput()), b = buildChunkMesh(walled, 1, 1, createMeshOutput());
+  assert.equal(b.groundQuads, a.groundQuads);
+  assert.deepEqual(b.ground.subarray(0, b.groundQuads * QUAD_BYTES), a.ground.subarray(0, a.groundQuads * QUAD_BYTES));
+  assert.equal(b.maxZ, a.maxZ, 'no face reaches up into the wall');
+  // The drawn surface under a wall is the ground's.
+  assert.deepEqual(surfaceCorners(walled, 21, 21, [0, 0, 0, 0]), [11, 11, 11, 11]);
+});
+
+test('the ground under and beside pieces has no holes (pieces count as air; also a palisade in a tunnel, a wall over a crater)', () => {
+  const w = roughWorld();
+  // A wall on the table's edge, a tower half over the crater, a wall section over the hole just
+  // under the surface, a palisade standing in the tunnel, a door on the rolling ground.
+  const onTop = (x, y) => w.top[y * 48 + x] + 1;
+  addPiece(w, PIECE_WALL, 0, 30, 9, onTop(30, 9));
+  addPiece(w, PIECE_TOWER, 0, 15, 16, onTop(14, 16));
+  addPiece(w, PIECE_WALL, 0, 8, 10, onTop(10, 10), false);
+  addPiece(w, PIECE_PALISADE, 0, 32, 40, 6);
+  addPiece(w, PIECE_DOOR, 1, 4, 20, onTop(4, 20), true);
+  const tris = triangles(allQuads(w));
+  let checked = 0, inPieces = 0;
+  // Every fourth column, and every column of a piece and the ring around it.
+  const columns = new Set();
+  for (let y = 1; y < 48; y += 4) for (let x = 1; x < 48; x += 4) columns.add(y * 48 + x);
+  for (let t = 0; t < 48 * 48; t++) {
+    if (w.pieces.head[t] === -1) continue;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) columns.add(t + dy * 48 + dx);
+  }
+  for (const column of columns) {
+    {
+      const x = column % 48, y = (column - x) / 48;
+      if (x < 1 || y < 1 || x > 46 || y > 46) continue;
+      const t = groundTop(w, y * 48 + x);
+      for (let z = 1; z < LEVELS - 1; z += 2) {
+        if (z >= t && z <= t + 1) continue;
+        const m = w.cells[(y * 48 + x) * LEVELS + z];
+        if (isPieceMaterial(m)) inPieces++;
+        const solid = isSolid(m) && !isPieceMaterial(m);
+        const o = [x + 0.5137, y + 0.4291, z + 0.5731];
+        for (const d of [[0, 0, 1], [1, 0, 0], [0, -1, 0]]) {
+          const n = crossings(tris, o, d);
+          if ((n & 1) !== (solid ? 1 : 0)) {
+            assert.fail(`ray from (${o}) along (${d}): ${n} crossings, but the cell is ${solid ? 'ground' : 'open'}`);
+          }
+          checked++;
+        }
+      }
+    }
+  }
+  assert.ok(checked > 1000);
+  assert.ok(inPieces > 5, 'some rays start inside pieces');
 });
 
 test('surfaceCorners matches the mesh corners', () => {

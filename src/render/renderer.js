@@ -9,6 +9,7 @@
 
 import { createTerrain } from './terrain.js';
 import { createObjectLayer } from './objects.js';
+import { createPieceLayer } from './pieces.js';
 import { createFigureLayer } from './figures.js';
 import { createMarkerLayer } from './markers.js';
 import { createTrailLayer } from './trail.js';
@@ -49,6 +50,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   const look = LOOK;
   const terrain = createTerrain(gl, world, look);
   const objects = createObjectLayer(gl, world, look);
+  const pieces = createPieceLayer(gl, world, look, objects.boxes); // castles, sharing the objects' solids
   const figures = createFigureLayer(gl, world, look);
   const markers = createMarkerLayer(gl, world, { scale: markerScale });
   const trail = createTrailLayer(gl); // the scroll editor's marks on the ground (empty otherwise)
@@ -160,6 +162,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     stats.chunksDrawn = 0; stats.triangles = 0; stats.drawCalls = 0;
     terrain.update(cam.x, cam.y, terrain.ready ? REBUILD_BUDGET_MS : START_BUDGET_MS, stats);
     objects.update(stats);
+    pieces.update(time, alpha, view.player);
     figures.update(cam, alpha, dt, canvas.clientHeight || 1);
     stats.figures = figures.stats.drawn;
     stats.figureMs = figures.stats.ms;
@@ -199,6 +202,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
 
     gl.disable(gl.CULL_FACE); // models may hang parts upside down
     objects.draw(cam, stats, view);
+    pieces.draw(cam, stats, view);
     if (mode === VIEW_CUT) underground.drawCutFace(cam, stats, view);
 
     if (mode !== VIEW_XRAY) {
@@ -233,6 +237,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
       gl.disable(gl.DEPTH_TEST);
       underground.drawXray(cam, stats, view, view.xrayFresh ? XRAY_START_BUDGET_MS : XRAY_BUDGET_MS);
       view.xrayFresh = false;
+      pieces.drawLines(cam, stats, view, true); // the castle's outlines over the plan
       figures.drawShadows(cam, stats, view); // in the X-ray: a glow under workers underground
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);
@@ -245,6 +250,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
       gl.depthMask(false);
     }
     figures.drawPins(cam, cssW, cssH, stats, view);
+    if (mode !== VIEW_XRAY) pieces.drawLines(cam, stats, view, false); // ruins waiting to be rebuilt
     if (trail.count) trail.draw(cam, stats);
     if (overlay) markers.draw(cam, cssW, cssH, stats);
     gl.depthMask(true);
@@ -256,9 +262,9 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   }
 
   return {
-    gl, stats, draw, figures, markers, trail, setView, view,
+    gl, stats, draw, figures, markers, trail, pieces, setView, view,
     get underground() { return underground; },
-    get ready() { return terrain.ready && objects.ready; },
+    get ready() { return terrain.ready && objects.ready && pieces.ready; },
     get lost() { return lost; },
     get scale() { return scale; },
     get builtChunks() { return terrain.builtCount; },

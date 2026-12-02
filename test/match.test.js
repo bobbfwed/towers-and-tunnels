@@ -28,20 +28,20 @@ function run(ticks, options = { seed: 1 }) {
   return { world, scrollIds, rises };
 }
 
-test('the match starts with six valid starter scrolls per player, the first on the gate, recorded', () => {
+test('the match starts with eight valid starter scrolls per player, the first on the gate, recorded', () => {
   const { world, scrollIds } = createMatch({ seed: 1 });
   assert.equal(world.recording, true);
   assert.equal(world.rules.workerCap, 30);
   for (const c of world.castles) {
     const p = c.owner;
-    assert.equal(scrollIds[p].length, 6);
+    assert.equal(scrollIds[p].length, 8);
     assert.deepEqual(world.scrolls.filter((s) => s && s.owner === p).map((s) => s.name),
-      ['Woodcutter', 'Food gatherer', 'Stone hauler', 'Miner', 'Hut builder', 'Smelter crew']);
+      ['Woodcutter', 'Food gatherer', 'Stone hauler', 'Miner', 'Hut builder', 'Smelter crew', 'Wall mender', 'Moat digger']);
     assert.equal(world.gateScroll[p], scrollIds[p][0]);
     for (const def of starterScrolls(world, c)) assert.ok(checkScrollDef(def), def.name);
   }
-  // Six creations and one gate per player, all at tick 0.
-  assert.equal(world.commandLog.length, 14);
+  // Eight creations and one gate per player, all at tick 0.
+  assert.equal(world.commandLog.length, 18);
   assert.ok(world.commandLog.every((e) => e.tick === 0));
   // ?workers=N: N in all, half per castle.
   assert.equal(buildMatchWorld({ seed: 1, workers: 200 }).rules.workerCap, 100);
@@ -92,11 +92,11 @@ test('the economy match starts with ten workers spread over the jobs, a smelter 
   for (const c of world.castles) {
     const p = c.owner;
     const followers = scrollIds[p].map((id) => world.scrolls.find((s) => s && s.owner === p && s.id === id).followers);
-    assert.deepEqual(followers, ECONOMY.startJobs);
+    assert.deepEqual(followers.slice(0, ECONOMY.startJobs.length), ECONOMY.startJobs);
+    assert.deepEqual(followers.slice(ECONOMY.startJobs.length), [0, 0], 'nobody on the wall mender and the moat digger');
     const smelters = listBuildings(world, p).filter((b) => b.type === OBJ_SMELTER && b.finished);
-    // Milestone 4: the map generator puts one beside each gate, and the match (src/match.js) still
-    // adds its own, so there are two until the match drops that.
-    assert.ok(smelters.length >= 1, 'a finished smelter beside the gate');
+    // Milestone 4: the map generator puts one beside each gate; the match adds none of its own.
+    assert.equal(smelters.length, 1, 'a finished smelter beside the gate');
     for (const sm of smelters) assert.ok(Math.max(Math.abs(sm.x - c.gateX), Math.abs(sm.y - c.gateY)) <= 5);
   }
   // The benchmark's match keeps its old settings: no food cost, no first workers.
