@@ -34,6 +34,7 @@ first thing to read and the first thing to update when something is decided.
 | 2026-12-01 | 0.0.05 | The owner decided: a full castle at the start; siege weapons aimed by direction, degrees and strength carried to the weapon by a runner, each weapon with its own hidden strength; everyone defends himself; a castle is beaten when its keep is destroyed or taken. |
 | 2026-12-01 | 0.0.05 | **Milestone 3 closed.** A check of 102 controls against the running page found and fixed one fault (the roster rewrote itself twice a second, so a tap could be lost). Worn paths change colour without a reload. The untouched match on seeds 1 to 6: 20 to 21 workers after five minutes, 29 after ten, nobody dies, the storage hut is finished in the first minute and used, the first iron tool comes after about six minutes. 226 tests. |
 | 2026-12-01 | 0.0.05 | **Milestone 4, the rules, built:** castles made of pieces (keep, wall sections, towers, a door, wall segments closing the ring; a smelter beside the gate); doors only their owner's workers pass; a piece that loses more than half its footing falls as one block and breaks into rubble; blasts damage pieces instead of holing them; Build defence (a palisade or wall segment behind the worker), Reinforce castle (stone to the keep raises the worker cap), Rebuild damage (ruins can be rebuilt), Dig moat. Woods, fields and boulders are placed on the gate's side so no wall stands between them and the gate. 255 tests, one page-side test failing until the drawing package adds four icons. Noted for tuning: craters under a wall bring it down far faster than direct hits do. |
+| 2026-12-01 | 0.0.05 | The owner added: reinforcing the castle can include the ground, by packing rocks around the keep so that weapon impacts do nearly nothing to it. To be built with the siege rules. |
 
 Next step: milestone 4: castles made of pieces, collapse, walls, doors, repair and moats
 (section 8), then fighting and siege weapons.
@@ -128,6 +129,13 @@ handle it.
   each weapon throws a little differently from every other, in a way the player can only find
   out by watching where its shots land; and new settings reach a weapon only when a worker
   walks them there.
+- **The ground around a keep can be reinforced** (decided 2026-12-01, in the owner's words:
+  "reinforce parts of the castle can include reinforce ground, by adding rocks around the
+  keep, making the impact from weapons do nearly nothing to the ground"). Workers bring stone
+  and pack it into the ground at and around their castle; ground reinforced like this hardly
+  craters when a shot lands on it, which protects the footing of the keep and walls against
+  bombardment. The maintainer's reading, to be confirmed: reinforced ground can still be dug
+  by workers, slowly, so undermining stays a way in when bombardment is not.
 - **Everyone defends himself** (decided 2026-12-01): a worker hit by an enemy hits back until
   one of them is dead, then goes on with its list. Workers told to fight also seek enemies out.
 - **A castle is beaten when its keep is destroyed or taken** (decided 2026-12-01): broken by
