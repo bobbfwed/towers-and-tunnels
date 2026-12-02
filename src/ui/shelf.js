@@ -47,9 +47,8 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2"/><path d="M2.5 8h15M2.5 12.5h15M8 3v14"/></svg>
       <span>Roster</span>
     </button>
-    <div class="shelf-cards">
-      <button type="button" class="card card-new" title="Write a new scroll"><span class="plus">+</span><span>New scroll</span></button>
-    </div>`;
+    <div class="shelf-cards"></div>
+    <button type="button" class="card card-new" title="Write a new scroll"><span class="plus">+</span><span>New scroll</span></button>`;
   root.appendChild(el);
   const rosterBtn = el.querySelector('.shelf-roster');
   const cardsEl = el.querySelector('.shelf-cards');
@@ -119,7 +118,8 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
       const sc = world.scrolls[s];
       seen.add(sc.id);
       const c = cards.get(sc.id) || makeCard(sc.id);
-      // Keep the order: each card right after the one before it, the "New scroll" card last.
+      // Keep the order: each card right after the one before it. (The "New scroll" card stands
+      // outside the scrolling row, so it is always in reach however many scrolls there are.)
       const want = prev ? prev.nextSibling : cardsEl.firstChild;
       if (want !== c.el) cardsEl.insertBefore(c.el, want);
       prev = c.el;
@@ -145,7 +145,6 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
       if (sh.sel !== sel) { sh.sel = sel; c.el.classList.toggle('current', sel); }
     }
     for (const [id, c] of cards) if (!seen.has(id)) { c.el.remove(); cards.delete(id); }
-    if (newCard !== cardsEl.lastChild) cardsEl.appendChild(newCard);
     el.classList.toggle('has-sel', selection.size > 0);
     if (menuFor >= 0 && !cards.has(menuFor)) closeMenu();
   }

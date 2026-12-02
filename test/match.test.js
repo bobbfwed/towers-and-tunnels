@@ -3,7 +3,7 @@
 // recorded commands replay to the same state.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { W_NONE, RES_WOOD, RES_STONE, RES_FOOD, RESOURCES, DIR_DX, DIR_DY, OBJ_SMELTER, OBJ_STORAGE, TOOL_NONE, TIER_IRON } from '../src/sim/constants.js';
+import { W_NONE, RES_WOOD, RES_STONE, RES_FOOD, RESOURCES, DIR_DX, DIR_DY, OBJ_SMELTER, OBJ_STORAGE, TOOL_NONE, TIER_IRON, LEVELS, WALL_STONE, WALL_WOOD } from '../src/sim/constants.js';
 import { ACT_DROP } from '../src/sim/workers.js';
 import { listBuildings } from '../src/sim/roster.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
@@ -106,16 +106,35 @@ test('the economy match starts with ten workers spread over the jobs, a smelter 
 });
 
 for (const seed of [1, 2, 3]) {
-  test(`the economy, seed ${seed}: five untouched minutes grow both castles, bring stock in, make tools and a hut; the log replays`, () => {
+  test(`the economy, seed ${seed}: five untouched minutes grow both castles, bring stock in, make tools and a hut, nobody dies or is stuck against a wall; the log replays`, () => {
     const { world } = createMatch({ seed, economy: true });
     const bot = createDemoBot({ world, player: 1, issue: (c) => applyCommand(world, c) });
     const R = RESOURCES.length, rises = [new Int32Array(R), new Int32Array(R)];
     let prev = world.stock.slice();
     const hutDrops = [0, 0], ironTools = [0, 0];
     const o = world.objects, wk = world.workers;
+    // Milestone 4: nobody dies, and nobody is stuck or pacing against a castle wall (a piece's
+    // cell beside its feet or head), looked at every 100 ticks.
+    const deaths = [], against = [];
+    let liveGen = new Int32Array(0);
+    const nextToWall = (i) => {
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) for (let dz = 0; dz <= 1; dz++) {
+        const x = wk.x[i] + dx, y = wk.y[i] + dy;
+        if (x < 0 || y < 0 || x >= world.width || y >= world.height) continue;
+        const m = world.cells[(y * world.width + x) * LEVELS + wk.z[i] + dz];
+        if (m === WALL_STONE || m === WALL_WOOD) return true;
+      }
+      return false;
+    };
     for (let t = 0; t < 6000; t++) {
+      if (liveGen.length < wk.capacity) liveGen = new Int32Array(wk.capacity);
+      for (let i = 0; i < wk.count; i++) liveGen[i] = wk.state[i] === W_NONE ? -1 : wk.gen[i];
       stepWorld(world);
       bot.afterTick();
+      for (let i = 0; i < wk.count; i++) if (liveGen[i] >= 0 && (wk.state[i] === W_NONE || wk.gen[i] !== liveGen[i])) deaths.push(`tick ${t}: worker ${i}`);
+      if (t % 100 === 99) for (let i = 0; i < wk.count; i++) {
+        if (wk.state[i] !== W_NONE && (wk.stuckTimer[i] > 0 || wk.pacing[i] > 0) && nextToWall(i)) against.push(`tick ${t}: worker ${i} of player ${wk.owner[i]} at ${wk.x[i]}, ${wk.y[i]}`);
+      }
       // Loads put into a storage hut (the starter woodcutters use the one the hut builder puts up),
       // and iron tools (the smelter crew starts late, so there is none in the first five minutes).
       for (let i = 0; i < wk.count; i++) {
@@ -144,7 +163,31 @@ for (const seed of [1, 2, 3]) {
       assert.ok(hutDrops[p] >= 10, `player ${p}: the hut is not used (${hutDrops[p]} loads)`);
       assert.equal(ironTools[p], 0, `player ${p}: an iron tool in the first five minutes`);
     }
+    assert.deepEqual(deaths, [], 'no worker dies');
+    assert.deepEqual(against, [], 'no worker stuck against a castle wall');
     const replay = replayCommands(buildMatchWorld({ seed, economy: true }), JSON.parse(JSON.stringify(world.commandLog)), 6000);
     assert.equal(stateChecksum(replay), stateChecksum(world));
   });
 }
+
+test('the wall mender mends a damaged door with wood and a damaged wall section with stone', async () => {
+  const { damagePiece } = await import('../src/sim/pieces.js');
+  const { PIECE_WALL } = await import('../src/sim/constants.js');
+  const { world, scrollIds } = createMatch({ seed: 1, economy: true });
+  const c = world.castles[0], pc = world.pieces;
+  // The door, and the wall section of the front nearest the gate.
+  let wall = -1;
+  for (let s = 0; s < pc.count; s++) {
+    if (pc.castle[s] !== 0 || pc.kind[s] !== PIECE_WALL || pc.x[s] !== c.x + 7) continue;
+    if (wall < 0 || Math.abs(pc.y[s] - c.y) < Math.abs(pc.y[wall] - c.y)) wall = s;
+  }
+  damagePiece(world, c.door, 200);
+  damagePiece(world, wall, 150);
+  // Two of the first workers (still at the gate at tick 0) get the Wall mender.
+  const ws = world.workers, first = [];
+  for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === 0) first.push(i);
+  assert.ok(applyCommand(world, { t: 'assign', p: 0, workers: first.slice(0, 2).map((i) => ws.gen[i] * 65536 + i), id: scrollIds[0][6] }));
+  for (let t = 0; t < 2400 && (pc.health[c.door] < pc.full[c.door] || pc.health[wall] < pc.full[wall]); t++) stepWorld(world);
+  assert.equal(pc.health[c.door], pc.full[c.door], 'the door is mended');
+  assert.equal(pc.health[wall], pc.full[wall], 'the wall section is mended');
+});

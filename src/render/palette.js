@@ -22,12 +22,15 @@ export const DAY_LOOK = {
     [BODY]: { top: [128, 104, 112], side: [118, 96, 104] }, // a drowned worker: a dull mauve heap
     // What a broken piece leaves (one material whatever it was made of): broken grey stone with
     // splinters of timber here and there, darker and rougher than the plain stone of the map.
-    [RUBBLE]: { top: [150, 144, 136], side: [134, 128, 122], alt: [146, 104, 66], altShare: 4 },
+    // (Darker than the map's rock and speckled with pale broken blocks, so a heap reads as debris
+    // in a crater of rock.)
+    [RUBBLE]: { top: [108, 102, 98], side: [98, 92, 88], alt: [196, 192, 184], altShare: 6 },
     // Piece materials. The ground mesh never draws them (pieces are models, pieces.js); these are
     // the colours of their section on the cut face.
-    [WALL_STONE]: { top: [190, 190, 194], side: [176, 176, 182] },
-    [WALL_WOOD]: { top: [150, 108, 66], side: [140, 100, 60] },
-    [DOOR]: { top: [120, 82, 50], side: [112, 76, 46] },
+    // (Unlit on the cut face, so a shade darker than the lit models.)
+    [WALL_STONE]: { top: [150, 150, 156], side: [136, 136, 144] },
+    [WALL_WOOD]: { top: [130, 92, 56], side: [122, 86, 52] },
+    [DOOR]: { top: [108, 74, 44], side: [100, 68, 40] },
   },
   // Grass is mixed toward a darker or a lighter green by a slow noise, so meadows have patches.
   grassDark: [92, 160, 70],

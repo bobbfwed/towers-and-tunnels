@@ -8,6 +8,8 @@
 
 import { W_NONE } from '../sim/constants.js';
 import { workerHandle, workerFromHandle } from '../sim/workers.js';
+import { pieceAtCell } from '../sim/pieces.js';
+import { pickCell } from '../render/pick.js';
 
 export const PICK_RADIUS_MOUSE = 24;   // CSS pixels around the pointer
 export const PICK_RADIUS_TOUCH = 36;   // around a finger
@@ -48,6 +50,20 @@ export function pickWorker(screen, px, py, radius, world, player, maxDepth = Inf
     }
   }
   return best;
+}
+
+/**
+ * How far from the eye (along `forward`, as the marker layer measures a worker's depth) a tap
+ * may still reach a worker: where the ray o + t * d hits a cell of a castle piece (a wall, a
+ * tower, the keep, a door), a little past that point; Infinity when it hits ground or nothing,
+ * so the see-through outlines of workers behind hills stay selectable. `pick` is a reusable
+ * record from createPick.
+ */
+export function tapReach(world, o, d, eye, forward, pick) {
+  if (!pickCell(world, o[0], o[1], o[2], d[0], d[1], d[2], pick)) return Infinity;
+  if (pieceAtCell(world, pick.x, pick.y, pick.z) < 0) return Infinity;
+  const t = pick.t;
+  return forward[0] * (o[0] + d[0] * t - eye[0]) + forward[1] * (o[1] + d[1] * t - eye[1]) + forward[2] * (o[2] + d[2] * t - eye[2]) + 0.8;
 }
 
 /**

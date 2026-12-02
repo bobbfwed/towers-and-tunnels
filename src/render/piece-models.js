@@ -53,7 +53,7 @@ export const PIECE_COLOURS = {
   walk: [150, 140, 124],      // the walkway on top of a wall
   slit: [44, 46, 56],         // arrow slits
   crack: [66, 64, 72],
-  newStone: [214, 204, 180],  // a reinforcing band: fresh, warmer stone
+  newStone: [204, 198, 186],  // a reinforcing band: fresh, a little warmer stone
   wood: [150, 104, 62],       // the gate's planks
   woodDark: [104, 70, 42],
   woodLight: [176, 128, 80],
@@ -107,17 +107,24 @@ const C = PIECE_COLOURS;
  * thin dark strokes, the second set a little aside, so it reads as a jagged line.
  */
 function crack(face, u0, v0, u1, v1, at, w, len, k) {
-  const lean = (rnd(k) - 0.5) * 0.16, h1 = len * (0.45 + 0.2 * rnd(k + 1));
-  const t = 0.035, p = 0.04; // half width, how far it stands proud of the face
-  for (let s = 0; s < 2; s++) {
-    const off = s === 0 ? 0 : lean, wa = s === 0 ? w : w + h1 - 0.04, wb = s === 0 ? w + h1 : w + len;
-    if (face === 0 || face === 2) {
-      const u = u0 + (u1 - u0) * at + off, v = face === 0 ? v0 : v1;
-      put(u - t, v - p, wa, u + t, v + p, wb, C.crack, 0, 1);
-    } else {
-      const v = v0 + (v1 - v0) * at + off, u = face === 1 ? u1 : u0;
-      put(u - p, v - t, wa, u + p, v + t, wb, C.crack, 0, 1);
-    }
+  // Three strokes stepping sideways, thinner toward the end, on a patch where the face has
+  // spalled (a darker stone), so the crack reads from the default camera distance.
+  const side = rnd(k) < 0.5 ? -1 : 1, step = 0.1 + 0.08 * rnd(k + 1);
+  const p = 0.04; // how far it stands proud of the face
+  const along = (a) => (face === 0 || face === 2 ? u0 + (u1 - u0) * a : v0 + (v1 - v0) * a);
+  const lo = along(0) + 0.06, hi = along(1) - 0.06;  // kept on the face
+  const c0 = Math.min(hi, Math.max(lo, along(at)));
+  const patch = (a0, a1, wa, wb, col, depth) => {
+    a0 = Math.max(lo - 0.04, a0); a1 = Math.min(hi + 0.04, a1);
+    if (a1 <= a0) return;
+    if (face === 0 || face === 2) { const v = face === 0 ? v0 : v1; put(a0, v - depth, wa, a1, v + depth, wb, col, 0, 1); }
+    else { const u = face === 1 ? u1 : u0; put(u - depth, a0, wa, u + depth, a1, wb, col, 0, 1); }
+  };
+  patch(c0 - 0.24, c0 + 0.24, w + len * 0.25, w + len * 0.62, C.stoneB, 0.02);
+  for (let s = 0; s < 3; s++) {
+    const c = c0 + side * step * s, t = 0.055 - s * 0.012;
+    const wa = w + (len / 3) * s - 0.03, wb = w + (len / 3) * (s + 1);
+    patch(c - t, c + t, wa, wb, C.crack, p);
   }
 }
 
@@ -170,8 +177,11 @@ function wallModel(H, stage, reinforced) {
     put(u, face - 0.03, w, u + 0.55, face + 0.03, w + 0.3, c);
   }
   if (stage >= STAGE_CRACKED) {
-    crack(0, 0, 0.05, A, T - 0.05, 0.2 + 0.6 * rnd(7), 0.5 + rnd(8), 1.1, 9);
-    if (A > 1) crack(2, 0, 0.05, A, T - 0.05, 0.2 + 0.6 * rnd(10), 0.8, 1.2, 11);
+    crack(0, 0, 0.05, A, T - 0.05, 0.15 + 0.3 * rnd(7), 0.5 + rnd(8), 1.4, 9);
+    if (A > 1) {
+      crack(0, 0, 0.05, A, T - 0.05, 0.6 + 0.3 * rnd(16), H - 1.8, 1.4, 17);
+      crack(2, 0, 0.05, A, T - 0.05, 0.2 + 0.6 * rnd(10), 0.8, 1.4, 11);
+    }
   }
   if (stage === STAGE_BROKEN) {
     crack(0, 0, 0.05, A, T - 0.05, Math.min(0.95, b0 / A + 0.02), H - depth - 1.3, 1.3, 12);

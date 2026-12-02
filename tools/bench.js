@@ -173,6 +173,7 @@ function start() {
       maxAtFrame: frames.subarray(0, count).indexOf(times[count - 1]),
       triangles: Math.round(triSum / count),
       drawCalls: Math.round(callSum / count),
+      pieceRebuilds: renderer.pieces ? renderer.pieces.stats.rebuilds : 0, piecesStanding: renderer.pieces ? renderer.pieces.stats.standing : 0,
       cpuMs: cpuSum / count,
       rebuilds,
       rebuildAvgMs: rebuilds ? (s.rebuildMs - rebuildMs0) / rebuilds : 0,

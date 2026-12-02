@@ -27,7 +27,7 @@ import { pickCell, createPick } from './render/pick.js';
 import { createInput } from './ui/input.js';
 import { createHud } from './ui/hud.js';
 import { createUndergroundControl } from './ui/underground.js';
-import { createSelection, pickWorker, workersInBox, PICK_RADIUS_MOUSE, PICK_RADIUS_TOUCH } from './ui/select.js';
+import { createSelection, pickWorker, workersInBox, tapReach, PICK_RADIUS_MOUSE, PICK_RADIUS_TOUCH } from './ui/select.js';
 import { createPanels } from './ui/panels.js';
 import { createShelf, GATE_SVG, esc } from './ui/shelf.js';
 import { createEditor } from './ui/editor.js';
@@ -37,7 +37,6 @@ import { createAreaView } from './ui/area.js';
 import { createSiteLabels } from './ui/sites.js';
 import { createCastlePanels } from './ui/castle.js';
 import { groundTop } from './render/ground.js';
-import { pieceAtCell } from './sim/pieces.js';
 import { handOut, setGate, shelfSlots } from './ui/orders.js';
 import { runPreview, workerStart, gateStart } from './ui/preview.js';
 import { toDef } from './ui/scroll-model.js';
@@ -292,11 +291,8 @@ function workerAt(sx, sy, isTouch) {
   const screen = renderer.markers.screen;
   // A tap on a castle piece (a wall, a tower, the keep) does not reach the workers behind it:
   // only workers nearer than the point it hits count.
-  let maxDepth = Infinity;
-  if (pickAt(sx, sy) && pieceAtCell(world, hit.x, hit.y, hit.z) >= 0) {
-    const f = cam.forward, e = cam.eye;
-    maxDepth = f[0] * (o[0] + d[0] * hit.t - e[0]) + f[1] * (o[1] + d[1] * hit.t - e[1]) + f[2] * (o[2] + d[2] * hit.t - e[2]) + 0.8;
-  }
+  pickAt(sx, sy); // sets the ray o, d (from the cut plane in the cutaway)
+  const maxDepth = tapReach(world, o, d, cam.eye, cam.forward, hit);
   const k = pickWorker(screen, sx, sy, isTouch ? PICK_RADIUS_TOUCH : PICK_RADIUS_MOUSE, world, PLAYER, maxDepth);
   return k >= 0 ? screen.slot[k] : -1;
 }

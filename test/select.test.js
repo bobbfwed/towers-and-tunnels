@@ -230,3 +230,25 @@ test('a worker\'s badge under the rules of milestone 3', () => {
   w.workers.scroll[i] = -1; w.workers.idle[i] = 1;
   assert.equal(workerIcon(w, i), -1, 'waiting at the gate: no badge');
 });
+
+test('a tap on a castle wall does not select a worker behind it; a tap on open ground still can', async () => {
+  const { tapReach } = await import('../src/ui/select.js');
+  const { createPick } = await import('../src/render/pick.js');
+  const { addPiece } = await import('../src/sim/pieces.js');
+  const { PIECE_WALL } = await import('../src/sim/constants.js');
+  // Ground up to level 10; a wall section along x = 10..13 at y = 16, levels 11..14.
+  const w = createWorld(32, 32);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) for (let z = 1; z <= 10; z++) w.cells[(y * 32 + x) * 48 + z] = 2;
+  finishBulk(w);
+  assert.ok(addPiece(w, PIECE_WALL, 0, 10, 16, 11) >= 0);
+  // An eye to the south looking north, level, at the wall's middle; a worker behind the wall.
+  const eye = [12.5, 26, 13], forward = [0, -1, 0], p = createPick();
+  const reach = tapReach(w, eye, forward, eye, forward, p);
+  assert.ok(Math.abs(reach - (26 - 17 + 0.8)) < 1e-6, 'the wall\'s face, 9 tiles off, and a hair');
+  const s = screenOf([[3, 100, 100, 30, 9.2], [4, 104, 100, 30, 12]]); // one in front of the wall's face, one behind
+  assert.equal(s.slot[pickWorker(s, 104, 90, PICK_RADIUS_MOUSE, W0, 0, reach)], 3, 'the one behind the wall is passed over');
+  assert.equal(pickWorker(screenOf([[4, 104, 100, 30, 12]]), 104, 90, PICK_RADIUS_MOUSE, W0, 0, reach), -1, 'nobody, rather than the one behind');
+  // Over the wall, on the ground: no limit (workers behind a hill keep their see-through outline and can be picked).
+  assert.equal(tapReach(w, [20.5, 26, 15], [0, -0.6, -0.8], eye, forward, p), Infinity);
+  assert.equal(tapReach(w, [12.5, 26, 40], [0, 0, 1], eye, forward, p), Infinity, 'a ray into the sky');
+});

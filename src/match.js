@@ -12,10 +12,13 @@
 //   Hut builder    take wood, walk part of the way to the wood, build a storage hut there, go
 //                  home, repeat (the unfinished site draws the next loads in; then a new one)
 //   Smelter crew   smelt iron at the smelter, wait a while, repeat
-//   Wall mender    take stone, mend the castle (the door first), repeat: it waits at the gate,
-//                  stone in hand, until a piece within reach is damaged or has fallen
-//   Moat digger    along the castle's front wall, on the side away from the wood: a ditch of
-//                  five tiles, dug one tile at a time toward the road, then home
+//   Wall mender    home first; then wood to mend the door, stone to mend the walls and towers
+//                  near the gate, repeat (each load is put back before the next is taken). With
+//                  nothing to mend it stays at the gate, taking and putting back.
+//   Moat digger    from the gate: along the castle's front wall, on the side away from the wood,
+//                  a ditch of five tiles, dug one tile at a time toward the road, then home. It
+//                  is measured from the gate tile, so it is for a worker standing on the gate (a
+//                  new one, or one waiting there); handed out twice, the second walks into the ditch
 // (The last two are for trying the castle directives at once; nobody follows them at the start.)
 //
 // With the economy on (the page's match; the benchmark leaves it off) a new worker costs food,
@@ -36,7 +39,7 @@ import {
   OBJ_PINE, OBJ_LEAF_TREE, OBJ_BOULDER, OBJ_CROP, OBJ_BUSH, DIR_DX, DIR_DY, IRON_ORE, WATER,
   LEVELS, RES_WOOD, RES_STONE, RES_IRON_ORE, RES_FOOD, DIG_DOWN, DIG_LEVEL, LIMIT_NONE,
   LIMIT_TILES, LIMIT_TICKS, DEFAULT_RULES, STORE_REACH, BUILD_STORAGE,
-  TOOL_AXE, TOOL_SHOVEL, DIR_E, TICKS_PER_SECOND, W_NONE, REPAIR_DOOR,
+  TOOL_AXE, TOOL_SHOVEL, DIR_E, TICKS_PER_SECOND, W_NONE, WALK_TICKS, REPAIR_DOOR, REPAIR_WALLS,
 } from './sim/constants.js';
 import { isSolid } from './sim/world.js';
 import { spawnWorker, workerHandle } from './sim/workers.js';
@@ -69,9 +72,15 @@ const HUT_ROUNDS = 4;
 // Collect stone (and food) give up after this: once the boulders near the road are used up, a hauler would
 // walk on toward stone it notices in the ravine wall, and fall in.
 const STONE_TICKS = 12 * TICKS_PER_SECOND;
+const STONE_TICKS_MIN = 6 * TICKS_PER_SECOND; // (stoneLimit) gathering a load from a boulder by hand
 const FOOD_TICKS = 15 * TICKS_PER_SECOND; // the same for food, once the field is bare
 const WOOD_TICKS = 10 * TICKS_PER_SECOND; // and for wood, once the near trees are gone (the forests lie 17 to 19 tiles out)
 const ORE_TICKS = 20 * TICKS_PER_SECOND;  // and for ore, so a miner whose gallery missed comes back
+// ... but never longer than walking back out of its own gallery and ramp takes (and never shorter
+// than gathering a load by hand). A miner whose gallery found nothing turns at the gallery's end
+// and walks back the way it came; with more time it would walk on past the gate, and a miner
+// digging diagonally away from the castle would walk on into the castle's corner and pace there.
+const ORE_TICKS_MIN = 7 * TICKS_PER_SECOND;
 const LOOK_RADIUS = 30;          // tiles around a gate searched for wood, food and boulders
 const MINER_WALK_MIN = 3;        // tiles along the castle front before the ramp starts
 const MINER_WALK_MAX = 8;
@@ -248,7 +257,7 @@ function minerRound(front, walk, plan) {
     step(D_MOVE, front, 0, 0, LIMIT_TILES, walk),
     step(D_DIG, front, DIG_DOWN, 0, LIMIT_TILES, plan.ramp),
     step(D_DIG, front, DIG_LEVEL, IRON_ORE, LIMIT_TILES, plan.gallery),
-    step(D_COLLECT, RES_IRON_ORE, 0, 0, LIMIT_TICKS, ORE_TICKS), HOME, DROP,
+    step(D_COLLECT, RES_IRON_ORE, 0, 0, LIMIT_TICKS, Math.max(ORE_TICKS_MIN, Math.min(ORE_TICKS, (plan.ramp + plan.gallery) * WALK_TICKS))), HOME, DROP,
   ];
 }
 
@@ -281,6 +290,7 @@ export function starterScrolls(world, castle) {
   // Stone: the straight walk that passes the most boulders (not down the miners' line); if none
   // passes any, two legs to the nearest boulder, the straight leg never along the miners' line.
   const ray = boulderRay(world, gx, gy, front);
+  const stoneTicks = (moves) => stoneLimit(world, gx, gy, moves);
   const boulder = ray < 0 ? nearestBoulder(world, gx, gy) : null;
   const stoneMoves = [];
   if (ray >= 0) stoneMoves.push(step(D_MOVE, ray, 0));
@@ -303,7 +313,7 @@ export function starterScrolls(world, castle) {
     // home before the next round, so a round that found no tree cannot drift away from the gate.
     { name: 'Woodcutter', colour: 0, main: [step(D_MOVE, woodDir, 1), step(D_COLLECT, RES_WOOD, 0, 0, LIMIT_TICKS, WOOD_TICKS), step(D_HOME, 0, 0, 0, LIMIT_TICKS, HOMEWARD_TICKS), step(D_DROP, DROP_AT_STORE, 0, 0, LIMIT_TICKS, DROP_TICKS), MAKE(TOOL_AXE), HOME, REPEAT] },
     { name: 'Food gatherer', colour: 1, main: [step(D_MOVE, foodDir, 0), step(D_COLLECT, RES_FOOD, 0, 0, LIMIT_TICKS, FOOD_TICKS), HOME, DROP, REPEAT] },
-    { name: 'Stone hauler', colour: 2, main: [...stoneMoves, step(D_COLLECT, RES_STONE, 0, 0, LIMIT_TICKS, STONE_TICKS), HOME, DROP, REPEAT] },
+    { name: 'Stone hauler', colour: 2, main: [...stoneMoves, step(D_COLLECT, RES_STONE, 0, 0, LIMIT_TICKS, stoneTicks(stoneMoves)), HOME, DROP, REPEAT] },
     // The miner's round is written out twice. A new worker starts on the gate tile; one coming
     // back up the tunnel stops at the first tile within reach of the gate, STORE_REACH tiles
     // along the same line. The second round walks that much less before the ramp, so every
@@ -316,10 +326,15 @@ export function starterScrolls(world, castle) {
     { name: 'Hut builder', colour: 6, main: [step(D_TAKE, RES_WOOD), step(D_MOVE, woodDir, 0, 0, LIMIT_TILES, hutWalk(wood)), step(D_BUILD, BUILD_STORAGE), HOME, step(D_REPEAT, 0, HUT_ROUNDS - 1)] },
     // The crew lets the miner's ore pile up first, so the first iron comes after some minutes.
     { name: 'Smelter crew', colour: 5, main: [step(D_WAIT, 0, 0, 0, LIMIT_TICKS, SMELT_START_TICKS), step(D_SMELT), step(D_WAIT, 0, 0, 0, LIMIT_TICKS, SMELT_REST_TICKS), step(D_REPEAT, 1, 0)] },
-    // Stone from the gate's store, then the nearest damaged piece of stone within reach of the
-    // gate (the door would come first, but it is wood: with stone the walls and towers come).
-    // With nothing to mend it ends at once, and the round starts again: it waits at the gate.
-    { name: 'Wall mender', colour: 7, main: [step(D_TAKE, RES_STONE), step(D_REBUILD, REPAIR_DOOR), REPEAT] },
+    // The door is wood and the walls stone, so a round takes each in turn: wood for the door (or
+    // any wooden piece near the gate), then stone for the walls (then the towers, the keep). A
+    // load left over is put back first (Drop at store), or Take would put it down as a pile on
+    // the ground. Rebuild damage ends at once when nothing within reach needs it, so with
+    // nothing to mend it stays at the gate. Home first, so the round starts at the store.
+    { name: 'Wall mender', colour: 7, main: [
+      HOME, DROP, step(D_TAKE, RES_WOOD), step(D_REBUILD, REPAIR_DOOR),
+      DROP, step(D_TAKE, RES_STONE), step(D_REBUILD, REPAIR_WALLS), step(D_REPEAT, 1, 0),
+    ] },
     // Out along the side away from the wood, back to the tile in front of the wall, then toward
     // the road: a step, a ditch dug behind it (Dig moat digs the tile just left), and again. It
     // ends beside the road and walks home away from the ditch, never across it.
@@ -330,6 +345,38 @@ export function starterScrolls(world, castle) {
       HOME,
     ] },
   ];
+}
+
+/**
+ * How long the stone hauler's Collect may look for stone: no longer than walking on from the end
+ * of its moves over ground that stays within a level of itself takes. Past a drop or water (the
+ * ravine), a hauler that found no boulder would walk on and fall in or drown, so it gives up
+ * before; never longer than STONE_TICKS, never shorter than gathering a load.
+ */
+function stoneLimit(world, gx, gy, moves) {
+  const W = world.width, H = world.height, top = world.top;
+  let ex = 0, ey = 0, dir = 0;
+  for (const m of moves) {
+    dir = m[1];
+    if (m[4] === LIMIT_TILES) { ex += DIR_DX[dir] * m[5]; ey += DIR_DY[dir] * m[5]; }
+  }
+  const diagonal = DIR_DX[dir] !== 0 && DIR_DY[dir] !== 0;
+  // A round starts wherever the last one's Drop ended: anywhere within STORE_REACH of the gate.
+  // The shortest safe walk from any of those starts counts.
+  let tiles = 40;
+  for (let oy = -STORE_REACH; oy <= STORE_REACH; oy++) for (let ox = -STORE_REACH; ox <= STORE_REACH; ox++) {
+    let x = gx + ox + ex, y = gy + oy + ey, n = 0;
+    for (; n < tiles; n++) {
+      const nx = x + DIR_DX[dir], ny = y + DIR_DY[dir];
+      if (nx < 2 || ny < 2 || nx >= W - 2 || ny >= H - 2) break;
+      const a = top[y * W + x], b = top[ny * W + nx];
+      if (a - b > 1 || world.cells[(ny * W + nx) * LEVELS + b + 1] === WATER) break;
+      x = nx; y = ny;
+    }
+    tiles = n;
+  }
+  const ticks = Math.round(tiles * WALK_TICKS * (diagonal ? 1.4 : 1));
+  return Math.max(STONE_TICKS_MIN, Math.min(STONE_TICKS, ticks));
 }
 
 /** How far the hut builder walks toward the wood: to the forest edge, a few tiles short of its middle. */

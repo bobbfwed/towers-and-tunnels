@@ -36,11 +36,8 @@ Building. The page can be played with in a small way: the player selects workers
 scrolls and hands them out, runs a small economy, and has a castle of real pieces that can be
 damaged, undermined, repaired and added to. There is no opponent and no fighting yet.
 - Built: milestone 1 (the engine proof), 2 (selection, markers, scrolls, the editor, the path
-  preview), 3 (the economy), and the rules of milestone 4 (castles of pieces, collapse, walls,
-  doors, repair, moats).
-- Paused part way: the drawing and interface of milestone 4. It works and is committed; what
-  is still open (pictures, measurements, the check of every control, a few tests) is listed in
-  `.claude/briefs/m4-ui-handover.md`, and its brief is `.claude/briefs/m4-ui.md`.
+  preview), 3 (the economy), and 4 (castles of pieces, collapse, walls, doors,
+  repair, moats).
 - Next, with briefs written: fighting and taking a keep (`m5a-sim.md`), then siege weapons,
   runners with aiming orders and reinforced ground (`m5b-sim.md`). (All these files are on
   the owner's machine, in `.claude/briefs/`.)
@@ -101,6 +98,10 @@ the owner's and may be used here too.
   (building ground meshes), and the page `tools/bench.html?size=160&workers=200` (sizes 160
   or 512, workers up to 800), which also
   works from the published site so it can be run on a phone. Record results in `PLAN.md` 5.5.
+- Check every control on the page with real input: serve on a spare port
+  (`node tools/serve.mjs 5174`), then `node tools/controls.mjs` and `node tools/controls.mjs
+  --touch` (prints PASS or FAIL per control). Run both after any change to the interface, and
+  add a line to the tool for every new control.
 - See the map as text: `node tools/mapview.mjs [--seed=N] [--shrink=2] [--slice=Y]`.
 - Lint/format: none.
 

@@ -30,7 +30,7 @@ import {
 
 const MAX_DEBRIS = 160;          // boxes in flight at most (the oldest give way)
 const DEBRIS_LIFE = 0.85;        // seconds
-const DUST_LIFE = 1.0;
+const DUST_LIFE = 0.7;
 const GRAVITY = 15;              // levels per second per second
 const DECOR_HEIGHT = 5;          // banners and battlements reach this far above a piece's box
 const TILT_PER_LEVEL = 0.035;    // radians of lean per level fallen (for show)
@@ -191,7 +191,7 @@ export function createPieceLayer(gl, world, look, boxes) {
     const wood = material === RES_WOOD;
     const cols = wood ? [PIECE_COLOURS.wood, PIECE_COLOURS.woodDark, PIECE_COLOURS.woodLight] : [PIECE_COLOURS.body, PIECE_COLOURS.light, PIECE_COLOURS.dark];
     const cx = x + sx / 2, cy = y + sy / 2, now = clock;
-    for (let k = 0; k < n + 4; k++) {
+    for (let k = 0; k < n + 6; k++) {
       const d = nextDebris;
       nextDebris = (nextDebris + 1) % MAX_DEBRIS;
       const dust = k >= n;
@@ -203,7 +203,8 @@ export function createPieceLayer(gl, world, look, boxes) {
       dvx[d] = (ox / len) * speed + (r(k * 7 + 4) - 0.5);
       dvy[d] = (oy / len) * speed + (r(k * 7 + 5) - 0.5);
       dvz[d] = dust ? 0.7 : 2 + 3 * r(k * 7 + 6);
-      dsize[d] = dust ? Math.max(1, Math.min(2.6, Math.max(sx, sy) * 0.55)) : 0.16 + 0.26 * r(k + 90);
+      // Dust: small puffs (opaque boxes, so kept small and short-lived, or they read as rocks).
+      dsize[d] = dust ? 0.45 + 0.25 * r(k + 90) + Math.min(0.4, Math.max(sx, sy) * 0.08) : 0.16 + 0.26 * r(k + 90);
       dborn[d] = now;
       dlife[d] = (dust ? DUST_LIFE : DEBRIS_LIFE) * (0.75 + 0.25 * r(k + 60));
       dfloor[d] = z;
@@ -227,7 +228,7 @@ export function createPieceLayer(gl, world, look, boxes) {
       const x = dx0[d] + dvx[d] * t, y = dy0[d] + dvy[d] * t;
       if (dkind[d] === 1) {
         // Dust swells, rises a little and shrinks away.
-        s = dsize[d] * (0.5 + 0.7 * Math.sqrt(k)) * (1 - k * k * k);
+        s = dsize[d] * (0.6 + 0.8 * Math.sqrt(k)) * (1 - k * k);
         z = dz0[d] + dvz[d] * t;
       } else {
         s = dsize[d] * (1 - k * k);

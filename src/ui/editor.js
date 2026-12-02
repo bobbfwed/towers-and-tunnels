@@ -54,8 +54,9 @@ const ARROW_SVG = '<svg class="arr" viewBox="-8 -8 16 16" aria-hidden="true"><pa
  * from the table: "door: 20 wood to raise again".
  */
 function repairWhat(g) {
-  return PIECES.filter((p) => p.group === g)
-    .map((p) => `${p.name}: ${p.cost} ${RESOURCES[p.material].name} to raise again`).join(' · ');
+  const short = (n) => n.replace(/^stone /, '').replace(/^palisade segment$/, 'palisade');
+  return `raised again for ${PIECES.filter((p) => p.group === g)
+    .map((p) => `${p.cost} ${RESOURCES[p.material].name} (${short(p.name)})`).join(', ')}`;
 }
 
 /** A cost by resource in words: "20 wood", "10 wood, 15 stone". */

@@ -8,7 +8,7 @@
 //     cutaway (the empty space where the land was taken away), plain dark for the X-ray.
 // Nothing here runs while both views are off.
 
-import { CHUNK, IRON_ORE, SULFUR, STONE, WATER } from '../sim/constants.js';
+import { CHUNK, IRON_ORE, SULFUR, STONE, WATER, WALL_STONE, WALL_WOOD, DOOR } from '../sim/constants.js';
 import { createProgram, uniformLocations, quadIndices, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms } from './gl.js';
 import { buildCutFace, createCutFaceOutput, CUT_VERTEX_BYTES, KIND_UNKNOWN, KIND_RIM } from './cutface.js';
 import {
@@ -82,9 +82,23 @@ void main() {
       if (h > 0.45 && k < 0.025) c *= 0.78;
     } else if (kind == ${WATER}) {
       c *= 0.95 + 0.08 * step(0.85, fract(l.y * 2.0 + h));
+    } else if (kind == ${WALL_STONE}) {
+      // The section of a stone wall: courses of blocks, two to a level, the joints staggered.
+      vec2 bk = vec2(g.x * 1.5 + 0.5 * floor(g.y * 2.0), g.y * 2.0);
+      vec2 bf = fract(bk);
+      float joint = min(min(bf.x, 1.0 - bf.x) / 1.5, min(bf.y, 1.0 - bf.y) * 0.5);
+      c = vColour * (0.92 + 0.12 * hash2(floor(bk)));
+      c *= 1.0 - 0.32 * (1.0 - smoothstep(0.0, max(0.025, aa), joint));
+      line = 0.0;
+    } else if (kind == ${WALL_WOOD} || kind == ${DOOR}) {
+      // Timber: upright planks with dark seams.
+      float px = fract(g.x * 3.0);
+      c = vColour * (0.9 + 0.12 * hash2(vec2(floor(g.x * 3.0), 7.0)));
+      c *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, max(0.05, aa * 3.0), min(px, 1.0 - px)));
+      line = 0.0;
     }
-    // Deeper is a little darker, as in a real section.
-    c *= 0.74 + 0.26 * smoothstep(4.0, 30.0, vWorld.z);
+    // Deeper is a little darker, as in a real section (not the pieces standing on the ground).
+    if (kind != ${WALL_STONE} && kind != ${WALL_WOOD} && kind != ${DOOR}) c *= 0.74 + 0.26 * smoothstep(4.0, 30.0, vWorld.z);
     c = mix(c, c * 0.8, line);
   }
   outColour = vec4(hazed(c, vWorld), 1.0);

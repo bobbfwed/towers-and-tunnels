@@ -1,0 +1,345 @@
+// The check of every control on the running page, with real input: drives headless Edge over its
+// debugging port and sends mouse, wheel, key and touch events through the browser (so the page's
+// own hit testing, focus and handlers run as for a player), then reads the result from
+// window.__tt. Prints one line per control, PASS or FAIL, and the page's errors.
+// Usage: node tools/controls.mjs [url] [--touch]     (the page must be served: tools/serve.mjs)
+//   default url: http://127.0.0.1:5174/?dev=1 ; --touch: a phone held sideways (844 by 390),
+//   touch gestures instead of the mouse.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const args = process.argv.slice(2);
+const touch = args.includes('--touch');
+const url = args.find((a) => !a.startsWith('--')) || 'http://127.0.0.1:5174/?dev=1';
+const W = touch ? 844 : 1600, H = touch ? 390 : 900;
+const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const port = 9800 + Math.floor(Math.random() * 150);
+const profile = mkdtempSync(join(tmpdir(), 'edge-controls-'));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const browser = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--mute-audio', '--hide-scrollbars',
+  `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--window-size=${W},${H}`, 'about:blank'], { stdio: 'ignore' });
+
+let ws, nextId = 1;
+const waiting = new Map(), errors = [];
+function send(method, params = {}) {
+  return new Promise((resolve) => { const id = nextId++; waiting.set(id, resolve); ws.send(JSON.stringify({ id, method, params })); });
+}
+async function js(expr) {
+  const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+  if (r.result?.exceptionDetails) throw new Error(`page: ${r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text}`);
+  return r.result?.result?.value;
+}
+const frames = (n = 3) => js(`__tt.frames(${n})`);
+const results = [];
+async function check(name, fn) {
+  try {
+    const r = await fn();
+    const ok = r === true || (r && r.ok);
+    results.push({ name, ok, note: r && r.note ? r.note : '' });
+  } catch (err) { results.push({ name, ok: false, note: err.message }); }
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 1, y: 1, button: 'left' }).catch(() => {});
+}
+
+// --- input ---
+const mouse = (type, x, y, extra = {}) => send('Input.dispatchMouseEvent', { type, x, y, button: 'none', ...extra });
+async function click(x, y, { button = 'left', modifiers = 0, count = 1 } = {}) {
+  if (touch) return tap(x, y);
+  await mouse('mouseMoved', x, y, { modifiers });
+  await mouse('mousePressed', x, y, { button, buttons: button === 'left' ? 1 : 2, clickCount: count, modifiers });
+  await mouse('mouseReleased', x, y, { button, clickCount: count, modifiers });
+  await frames(2);
+}
+async function drag(x0, y0, x1, y1, { button = 'left', modifiers = 0, steps = 10 } = {}) {
+  const buttons = button === 'left' ? 1 : 2;
+  await mouse('mouseMoved', x0, y0, { modifiers });
+  await mouse('mousePressed', x0, y0, { button, buttons, clickCount: 1, modifiers });
+  for (let k = 1; k <= steps; k++) { await mouse('mouseMoved', x0 + (x1 - x0) * k / steps, y0 + (y1 - y0) * k / steps, { button, buttons, modifiers }); await frames(1); }
+  await mouse('mouseReleased', x1, y1, { button, clickCount: 1, modifiers });
+  await frames(2);
+}
+async function key(code, keyName = code, { hold = 0, modifiers = 0 } = {}) {
+  const text = keyName.length === 1 ? keyName : undefined;
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', code, key: keyName, text, modifiers, windowsVirtualKeyCode: vk(code) });
+  if (hold) await sleep(hold);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', code, key: keyName, modifiers, windowsVirtualKeyCode: vk(code) });
+  await frames(2);
+}
+function vk(code) {
+  if (code.startsWith('Key')) return code.charCodeAt(3);
+  if (code.startsWith('Digit')) return code.charCodeAt(5);
+  return { Space: 32, Escape: 27, Equal: 187, Minus: 189, F3: 114, ArrowUp: 38 }[code] || 0;
+}
+const touchPoint = (x, y, id = 0) => ({ x, y, id, radiusX: 4, radiusY: 4, force: 1 });
+async function tap(x, y) {
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touchPoint(x, y)] });
+  await sleep(40);
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await frames(2);
+}
+async function swipe(pts0, pts1, { steps = 10, holdMs = 0 } = {}) {
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pts0.map(([x, y], i) => touchPoint(x, y, i)) });
+  if (holdMs) { await sleep(holdMs); await frames(2); }
+  for (let k = 1; k <= steps; k++) {
+    await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pts0.map(([x, y], i) => touchPoint(x + (pts1[i][0] - x) * k / steps, y + (pts1[i][1] - y) * k / steps, i)) });
+    await frames(1);
+  }
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await frames(2);
+}
+/** The middle of the first element matching a selector, or null. */
+const centre = (sel) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (e) e.scrollIntoView({ block: 'nearest', inline: 'nearest' }); if (!e || e.offsetParent === null && getComputedStyle(e).position !== 'fixed') return null; const r = e.getBoundingClientRect(); return r.width ? [r.left + r.width / 2, r.top + r.height / 2] : null; })()`);
+async function press(sel) {
+  const c = await centre(sel);
+  if (!c) throw new Error(`no ${sel} on screen`);
+  await click(c[0], c[1]);
+  return c;
+}
+const camera = () => js('({ x: __tt.camera.goal.x, y: __tt.camera.goal.y, d: __tt.camera.goal.distance, turn: __tt.camera.goal.turn, tilt: __tt.camera.goal.tilt })');
+const moved = (a, b, f = ['x', 'y', 'd', 'turn', 'tilt']) => f.some((k) => Math.abs(a[k] - b[k]) > 1e-3);
+
+/** A player-0 worker on the surface and on screen, after placing the camera over the gate: [slot, x, y]. */
+async function workerOnScreen() {
+  return js(`(async () => {
+    const c = __tt.world.castles[0];
+    // Look round the gate until a worker stands apart from the others on screen (several on one
+    // tile would make which one a tap takes a guess).
+    for (const [dx, dy] of [[4, 3], [6, -6], [8, 8], [0, 12], [12, 0], [-2, -12]]) {
+      __tt.setCamera({ x: c.gateX + dx, y: c.gateY + dy, distance: ${touch ? 30 : 40}, turn: 0, tilt: 55 });
+      await __tt.frames(6);
+      const all = __tt.list().filter((w) => !w.under).map((w) => ({ w, s: __tt.screenOf(w.slot) })).filter((o) => o.s);
+      for (const { w, s } of all) {
+        if (all.some((o) => o.w !== w && Math.hypot(o.s.fx - s.fx, o.s.fy - s.fy) < ${touch ? 36 : 50})) continue;
+        if (s.fx > 150 && s.fx < ${W - 300} && s.hy > 90 && s.fy < ${H - (touch ? 90 : 160)}) return [w.slot, (s.fx + s.hx) / 2, (s.fy + s.hy) / 2];
+      }
+    }
+    return null;
+  })()`);
+}
+
+async function main() {
+  const pages = async () => { for (let i = 0; i < 60; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) return p.webSocketDebuggerUrl; } catch { /* starting */ } await sleep(250); } throw new Error('Edge did not start'); };
+  ws = new WebSocket(await pages());
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  ws.onmessage = (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.id && waiting.has(msg.id)) { waiting.get(msg.id)(msg); waiting.delete(msg.id); }
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
+  };
+  await send('Page.enable'); await send('Runtime.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: touch, ...(touch ? { screenOrientation: { type: 'landscapePrimary', angle: 90 } } : {}) });
+  if (touch) { await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }); await send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' }); }
+  await send('Page.navigate', { url });
+  for (let i = 0; i < 120; i++) { await sleep(250); try { if (await js('!!(window.__tt && __tt.ready)')) break; } catch { /* loading */ } }
+  await check('page ready', () => js('__tt.ready'));
+  await js('__tt.runTicks(600)'); // the first workers spread out over their jobs
+  await js('__tt.pause(true)'); // a still world: workers stay where they were found
+  const mx = W * 0.45, my = H * 0.45;
+
+  // --- camera ---
+  if (!touch) {
+    await check('left-drag moves the view', async () => { const a = await camera(); await drag(mx, my, mx + 120, my + 60); return moved(a, await camera(), ['x', 'y']); });
+    await check('wheel zooms', async () => { const a = await camera(); await mouse('mouseWheel', mx, my, { deltaX: 0, deltaY: 300 }); await frames(2); return (await camera()).d > a.d; });
+    await check('right-drag turns and tilts', async () => { const a = await camera(); await drag(mx, my, mx + 90, my + 40, { button: 'right' }); const b = await camera(); return moved(a, b, ['turn']) && moved(a, b, ['tilt']); });
+    for (const [code, k, field] of [['KeyW', 'w', 'y'], ['KeyA', 'a', 'x'], ['KeyS', 's', 'y'], ['KeyD', 'd', 'x'], ['ArrowUp', 'ArrowUp', 'y'], ['KeyQ', 'q', 'turn'], ['KeyE', 'e', 'turn'], ['KeyR', 'r', 'tilt'], ['KeyF', 'f', 'tilt'], ['Equal', '=', 'd'], ['Minus', '-', 'd']]) {
+      await check(`key ${k} moves the view (${field})`, async () => { await js('__tt.setCamera({ turn: 0, tilt: 50, distance: 70 })'); const a = await camera(); await key(code, k, { hold: 150 }); return moved(a, await camera(), [field]); });
+    }
+  } else {
+    await check('one finger moves the view', async () => { const a = await camera(); await swipe([[mx, my]], [[mx + 120, my + 40]]); return moved(a, await camera(), ['x', 'y']); });
+    await check('pinch zooms and twists', async () => { const a = await camera(); await swipe([[mx - 60, my], [mx + 60, my]], [[mx - 140, my - 30], [mx + 140, my + 30]]); const b = await camera(); return b.d < a.d && moved(a, b, ['turn']); });
+    await check('two fingers up or down tilt', async () => { const a = await camera(); await swipe([[mx - 60, my], [mx + 60, my]], [[mx - 60, my + 70], [mx + 60, my + 70]]); return moved(a, await camera(), ['tilt']); });
+  }
+  await check('compass turns north-up', async () => { await js('__tt.setCamera({ turn: 70 })'); await press('.compass'); await sleep(600); return Math.abs((await camera()).turn) < 0.05; });
+
+  // --- selecting ---
+  const w = await workerOnScreen();
+  await check('a tap on a worker selects it', async () => { if (!w) throw new Error('no worker on screen'); await js('__tt.select([])'); const under = await js(`(() => { const e = document.elementFromPoint(${w[1]}, ${w[2]}); return e ? e.tagName + '.' + e.className : ''; })()`); await click(w[1], w[2]); return { ok: await js(`__tt.selected.includes(${w[0]})`), note: `at ${w.map(Math.round)}, under the point: ${under}` }; });
+  if (!touch) {
+    await check('Shift-click adds and takes out', async () => { await js('__tt.select([])'); await click(w[1], w[2], { modifiers: 8 }); const a = await js('__tt.selected.length'); await sleep(450); await click(w[1], w[2], { modifiers: 8 }); return a === 1 && (await js('__tt.selected.length')) === 0; });
+    await check('Shift-drag draws a selection box', async () => { await js('__tt.select([])'); await drag(w[1] - 60, w[2] - 60, w[1] + 60, w[2] + 60, { modifiers: 8 }); return js(`__tt.selected.includes(${w[0]})`); });
+    await check('double-click selects the same scroll', async () => {
+      await js('__tt.select([])');
+      await mouse('mouseMoved', w[1], w[2]);
+      await mouse('mousePressed', w[1], w[2], { button: 'left', buttons: 1, clickCount: 1 }); await mouse('mouseReleased', w[1], w[2], { button: 'left', clickCount: 1 });
+      await mouse('mousePressed', w[1], w[2], { button: 'left', buttons: 1, clickCount: 2 }); await mouse('mouseReleased', w[1], w[2], { button: 'left', clickCount: 2 });
+      await frames(2);
+      return js(`(() => { const s = __tt.world.workers.scroll[${w[0]}]; let n = 0; for (const x of __tt.list()) if (__tt.world.workers.scroll[x.slot] === s) n++; return __tt.selected.length === n && n > 0; })()`);
+    });
+  } else {
+    await check('hold, then drag draws a selection box', async () => { await js('__tt.select([])'); await swipe([[w[1] - 50, w[2] - 50]], [[w[1] + 50, w[2] + 50]], { holdMs: 450 }); return js(`__tt.selected.includes(${w[0]})`); });
+    await check('double tap selects the same scroll', async () => { await js('__tt.select([])'); await tap(w[1], w[2]); await tap(w[1], w[2]); return js('__tt.selected.length >= 1'); });
+  }
+  await check('a tap on a castle wall does not select a worker behind it', async () => js(`(async () => {
+    const T = __tt, W = T.world, c = W.castles[0], wk = await import('/src/sim/workers.js');
+    // A worker of ours just inside the north wall, the camera outside looking at the wall's face.
+    const pc = W.pieces; let s = -1;
+    for (let k = 0; k < pc.count; k++) if (pc.castle[k] === 0 && pc.kind[k] === 2 && pc.sx[k] === 4 && pc.y[k] < c.y) { s = k; break; }
+    const x = pc.x[s] + 2, y = pc.y[s] + 1;
+    const i = wk.spawnWorker(W, 0, x, y, 2);
+    T.setCamera({ x: x + 0.5, y: y - 3, distance: 18, turn: 0, tilt: 25 }); await T.frames(4);
+    window.__wallWorker = i;
+    return true;
+  })()`).then(async () => {
+    await js('__tt.select([])');
+    const p = await js('(() => { const s = __tt.screenOf(window.__wallWorker); return s ? [(s.fx + s.hx) / 2, (s.fy + s.hy) / 2] : null; })()');
+    const hidden = p === null;
+    if (p) await click(p[0], p[1]);
+    const ok = !(await js('__tt.selected.includes(window.__wallWorker)'));
+    return { ok, note: hidden ? 'worker not drawn on screen at all' : '' };
+  }));
+  await check('a tap on empty ground clears the selection', async () => { await workerOnScreen(); await js(`__tt.select([${w ? w[0] : 0}])`); const p = [W * 0.5, H * 0.3]; const under = await js(`document.elementFromPoint(${p[0]}, ${p[1]}).tagName`); await click(p[0], p[1]); return { ok: (await js('__tt.selected.length')) === 0, note: under }; });
+  if (!touch) await check('Escape clears the selection', async () => { await js(`__tt.select([${w[0]}])`); await key('Escape', 'Escape'); return (await js('__tt.selected.length')) === 0; });
+
+  // --- quick orders ---
+  const halted = () => js(`!!__tt.world.workers.halted[${w[0]}]`);
+  if (!touch) {
+    await check('key H halts, H again resumes', async () => { await js(`__tt.select([${w[0]}])`); await key('KeyH', 'h'); const a = await halted(); await key('KeyH', 'h'); return a && !(await halted()); });
+    await check('key T turns round', async () => { const d = await js(`__tt.world.workers.dir[${w[0]}]`); await key('KeyT', 't'); return (await js(`__tt.world.workers.dir[${w[0]}]`)) === ((d + 4) & 7); });
+    await check('key G sends home', async () => { await key('KeyG', 'g'); const r = await js(`__tt.world.workers.homing[${w[0]}]`); await js(`__tt.issue({ t: 'quick', p: 0, workers: [__tt.world.workers.gen[${w[0]}] * 65536 + ${w[0]}], order: 'resume' })`); return r === 2; });
+  }
+  await check('the Halt button halts, Resume resumes', async () => { await js(`__tt.select([${w[0]}])`); await frames(3); await press('.sel-orders [data-order="halt"]'); const a = await halted(); await press('.sel-orders [data-order="halt"]'); return a && !(await halted()); });
+  await check('the Turn button turns round', async () => { const d = await js(`__tt.world.workers.dir[${w[0]}]`); await press('.sel-orders [data-order="turn"]'); return (await js(`__tt.world.workers.dir[${w[0]}]`)) === ((d + 4) & 7); });
+  await check('the Home button sends home', async () => { await press('.sel-orders [data-order="home"]'); const r = await js(`__tt.world.workers.homing[${w[0]}]`); await press('.sel-orders [data-order="halt"]'); await press('.sel-orders [data-order="halt"]'); return r === 2; });
+
+  // --- pause ---
+  await check('the pause button stops and restarts the clock', async () => { await js('__tt.pause(false)'); await press('.tools .pause'); const a = await js('__tt.ticker.paused'); await press('.tools .pause'); const b = await js('__tt.ticker.paused'); return a && !b; });
+  if (!touch) await check('Space pauses and goes on', async () => { await key('Space', ' '); const a = await js('__tt.ticker.paused'); await key('Space', ' '); return a && !(await js('__tt.ticker.paused')); });
+  await js('__tt.pause(true)');
+
+  // --- the shelf ---
+  await check('a card\'s count selects its workers', async () => { await js('__tt.select([])'); await sleep(500); await frames(3); await press('.card:not(.card-new) .count'); return (await js('__tt.selected.length')) > 0; });
+  await check('a card\'s Hand out gives the scroll to the selection', async () => {
+    await js(`__tt.select([${w[0]}])`); await frames(2);
+    const name = await js('document.querySelectorAll(".shelf-cards .card")[1].querySelector(".card-name").textContent');
+    await press('.shelf-cards .card:nth-child(2) .hand');
+    const s = await js(`__tt.world.scrolls[__tt.world.workers.scroll[${w[0]}]]?.name`);
+    return { ok: s === name, note: `${s} / ${name}` };
+  });
+  await check('a card\'s menu opens and closes', async () => { await press('.card:not(.card-new) .card-more'); const a = await js('!document.querySelector(".card-menu, .menu")?.hidden'); await key('Escape', 'Escape'); return a; });
+  await check('dragging a card onto a worker hands the scroll out', async () => {
+    if (touch) return { ok: true, note: 'not a touch gesture' };
+    const p = await workerOnScreen();
+    const c = await centre('.shelf-cards .card:nth-child(3) .card-name');
+    const name = await js('document.querySelectorAll(".shelf-cards .card")[2].querySelector(".card-name").textContent');
+    await drag(c[0], c[1], p[1], p[2], { steps: 14 });
+    const s = await js(`__tt.world.scrolls[__tt.world.workers.scroll[${p[0]}]]?.name`);
+    return { ok: s === name, note: `${s} / ${name}` };
+  });
+
+  // --- the editor with the castle choosers ---
+  await check('New scroll opens the editor', async () => { await key('Escape', 'Escape'); await press('.card-new'); return js('__tt.editor.isOpen'); });
+  await check('the palette adds Build defence; its chooser picks a stone wall', async () => {
+    await press('.pal[data-d="11"]');
+    await press('.ed-list.main .row:nth-last-child(1 of .row) .chip[data-arg="0"]');
+    const n = await js('document.querySelectorAll(".ed-options .opt[data-arg=\\"0\\"] .choices button").length');
+    await press('.ed-options .opt[data-arg="0"] .choices button[data-v="1"]');
+    const m = await js('__tt.editor.model.lists[0].at(-1)');
+    return { ok: n === 2 && m[0] === 11 && m[1] === 1, note: `${n} choices, step ${m}` };
+  });
+  await check('the palette adds Rebuild damage; its chooser picks keep first', async () => {
+    await press('.ed-tabs [data-tab="palette"]');
+    await press('.pal[data-d="13"]');
+    await press('.ed-list.main .row:nth-last-child(1 of .row) .chip[data-arg="0"]');
+    const n = await js('document.querySelectorAll(".ed-options .opt[data-arg=\\"0\\"] .choices button").length');
+    await press('.ed-options .opt[data-arg="0"] .choices button[data-v="3"]');
+    const m = await js('__tt.editor.model.lists[0].at(-1)');
+    return { ok: n === 4 && m[0] === 13 && m[1] === 3, note: `${n} choices, step ${m}` };
+  });
+  await check('the palette adds Reinforce castle and Dig moat', async () => {
+    await press('.ed-tabs [data-tab="palette"]');
+    await press('.pal[data-d="12"]'); await press('.ed-tabs [data-tab="palette"]'); await press('.pal[data-d="14"]');
+    const l = await js('__tt.editor.model.lists[0].map((s) => s[0])');
+    return { ok: l.slice(-2).join() === '12,14', note: l.join() };
+  });
+  await check('a step moves down and is removed with its buttons', async () => {
+    const before = await js('__tt.editor.model.lists[0].length');
+    await press('.ed-list.main .row:nth-child(1 of .row) .mv.down');
+    const moved = await js('__tt.editor.model.lists[0][1][0]') === 11;
+    await press('.ed-list.main .row:nth-last-child(1 of .row) .rm');
+    return moved && (await js('__tt.editor.model.lists[0].length')) === before - 1;
+  });
+  await check('Save keeps the scroll on the shelf', async () => {
+    await press('.ed-save');
+    const ok = !(await js('__tt.editor.isOpen')) && (await js('__tt.scrolls.length')) === 9;
+    return ok;
+  });
+  await check('Cancel and Escape close the editor', async () => { await press('.card-new'); await press('.ed-cancel'); const a = !(await js('__tt.editor.isOpen')); await press('.card-new'); await key('Escape', 'Escape'); return a && !(await js('__tt.editor.isOpen')); });
+
+  // --- the castle: damage, the line, the roster, the message ---
+  await check('blasting the door turns the castle line\'s door bar to a warning', async () => {
+    await js(`(async () => {
+      const W = __tt.world, c = W.castles[0], pc = W.pieces, d = c.door;
+      __tt.setCamera({ x: pc.x[d] + 3, y: pc.y[d] + 1, distance: 30, turn: -90, tilt: 45 });
+      __tt.pause(false);
+      for (let k = 0; k < 6; k++) __tt.issue({ t: 'blast', x: pc.x[d] + 2, y: pc.y[d], z: W.top[pc.y[d] * W.width + pc.x[d]] - 1, radius: 2 });
+      await __tt.frames(20);
+    })()`);
+    return js('(() => { const e = document.querySelector(".cl-item[data-part=door]"); return { ok: e.classList.contains("warn"), note: e.textContent.trim() }; })()');
+  });
+  await check('the Blast toggle blasts a crater where tapped', async () => {
+    await js(`(async () => { const c = __tt.world.castles[0]; __tt.setCamera({ x: c.gateX + 8, y: c.gateY + 8, distance: 40, turn: 0, tilt: 55 }); await __tt.frames(6); })()`);
+    const sum = () => js('Array.from(__tt.world.top).reduce((a, b) => a + b, 0)');
+    const before = await sum();
+    await press('.tools .blast');
+    await click(W * 0.45, H * 0.5);
+    await press('.tools .blast');
+    const off = !(await js('__tt.panels.blast'));
+    return { ok: (await sum()) < before && off };
+  });
+  await check('a wall section undermined falls, and a message says so', async () => {
+    await js(`(async () => {
+      const W = __tt.world, c = W.castles[0], pc = W.pieces;
+      let s = -1; for (let k = 0; k < pc.count; k++) if (pc.castle[k] === 0 && pc.kind[k] === 2 && pc.sx[k] === 4 && pc.y[k] > c.y && pc.state[k] === 1) { s = k; break; }
+      __tt.setCamera({ x: pc.x[s] + 2, y: pc.y[s] + 6, distance: 30, turn: 0, tilt: 45 });
+      for (let k = 0; k < 4; k++) __tt.issue({ t: 'blast', x: pc.x[s] + k, y: pc.y[s] + 1, z: pc.z[s] - 2, radius: 3 });
+      __tt.runTicks(40); await __tt.frames(6);
+    })()`);
+    const msgs = await js('[...document.querySelectorAll(".message span")].map((e) => e.textContent)');
+    return { ok: msgs.length > 0, note: msgs.join(' / ') || 'no message' };
+  });
+  await check('a tap on the message moves the camera there', async () => {
+    const a = await camera(); await js('__tt.setCamera({ x: 20, y: 20 })'); const b = await camera();
+    await press('.message'); await sleep(300);
+    return moved(b, await camera(), ['x', 'y']) || !a;
+  });
+  await check('the castle line\'s keep moves the camera to the keep', async () => { await js('__tt.setCamera({ x: 100, y: 100 })'); await press('.cl-item[data-part="keep"]'); const c = await camera(); const k = await js('__tt.world.castles[0]'); return Math.hypot(c.x - k.x, c.y - k.y) < 6; });
+  await check('the roster opens with its Castle part; a damaged piece moves the camera', async () => {
+    await press('.shelf-roster');
+    const open = await js('__tt.roster.isOpen');
+    const items = await js('document.querySelectorAll(".ro-piece, .ro-ruin").length');
+    await js('__tt.setCamera({ x: 100, y: 100 })');
+    if (items) await press('.ro-piece, .ro-ruin');
+    const c = await camera();
+    await press('.ro-close');
+    return { ok: open && items > 0 && Math.hypot(c.x - 100, c.y - 100) > 10 && !(await js('__tt.roster.isOpen')), note: `${items} castle items` };
+  });
+  await check('the roster selects the workers on a scroll', async () => { await press('.shelf-roster'); await js('__tt.select([])'); await js('(() => { const b = [...document.querySelectorAll(".ro-count")].sort((x, y) => Number(y.textContent) - Number(x.textContent))[0]; b.dataset.pick = "1"; })()'); await press('.ro-count[data-pick]'); const n = await js('__tt.selected.length'); await press('.ro-close'); return n > 0; });
+
+  // --- underground ---
+  if (!touch) for (const [code, k, mode] of [['Digit2', '2', 1], ['Digit3', '3', 2], ['Digit1', '1', 0]]) await check(`key ${k} switches the view`, async () => { await key(code, k); return (await js('__tt.view.mode')) === ['surface', 'cut', 'xray'][mode]; });
+  for (const [m, mode] of [['1', 1], ['2', 2], ['0', 0]]) await check(`the ${['Surface', 'Cutaway', 'X-ray'][mode]} button`, async () => { await press(`.ug-switch [data-mode="${m}"]`); await frames(4); return (await js('__tt.view.mode')) === ['surface', 'cut', 'xray'][mode]; });
+  await check('the cutaway slider moves the cut', async () => {
+    await press('.ug-switch [data-mode="1"]'); await frames(3);
+    const a = await js('JSON.stringify(__tt.view.cut)');
+    const r = await js('(() => { const e = document.querySelector(".ug-slider input"); const b = e.getBoundingClientRect(); return [b.left, b.top + b.height / 2, b.width]; })()');
+    await (touch ? tap(r[0] + r[2] * 0.8, r[1]) : click(r[0] + r[2] * 0.8, r[1]));
+    const b = await js('JSON.stringify(__tt.view.cut)');
+    await press('.ug-switch [data-mode="0"]');
+    return { ok: a !== b, note: `${a} -> ${b}` };
+  });
+  if (!touch) await check('F3 shows the statistics', async () => { const a = await js('document.querySelector(".stats").hidden'); await key('F3', 'F3'); const b = await js('document.querySelector(".stats").hidden'); await key('F3', 'F3'); return a !== b; });
+  await check('the statistics button shows them', async () => { const a = await js('document.querySelector(".stats").hidden'); await press('.stats-toggle'); const b = await js('document.querySelector(".stats").hidden'); await press('.stats-toggle'); return a !== b; });
+
+  let fail = 0;
+  for (const r of results) { if (!r.ok) fail++; console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.note ? `  (${r.note})` : ''}`); }
+  console.log(`${results.length - fail} of ${results.length} controls work${touch ? ' (touch, 844 by 390)' : ' (mouse and keys, 1600 by 900)'}.`);
+  console.log(errors.length ? `Page errors (${errors.length}):\n${[...new Set(errors)].slice(0, 10).join('\n')}` : 'No page errors.');
+  return fail;
+}
+
+let code = 0;
+try { code = (await main()) ? 1 : 0; } catch (err) { console.error(`FAILED: ${err.message}`); code = 2; }
+finally { try { ws.close(); } catch { /* closed */ } browser.kill(); await sleep(500); try { rmSync(profile, { recursive: true, force: true }); } catch { /* Edge may hold a file */ } }
+process.exit(code);

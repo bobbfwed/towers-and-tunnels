@@ -932,6 +932,7 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
 
 .messages {
   position: absolute;
+  z-index: 20; /* over the labels pinned to the world */
   top: calc(var(--gap) + 90px + var(--safe-t)); /* under the paused note */
   left: 50%;
   transform: translateX(-50%);
@@ -941,7 +942,7 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
   gap: 5px;
   pointer-events: none;
 }
-.message {
+.messages .message { /* (beats button.panel's padding) */
   display: flex; align-items: baseline; gap: 8px; padding: 7px 14px;
   font-weight: 700; font-size: 14px; pointer-events: auto;
   border-color: rgba(255, 120, 90, 0.7); background: rgba(52, 28, 26, 0.9);
@@ -960,7 +961,7 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
   .cl-bar { width: 30px; height: 6px; }
   .cl-text { font-size: 11.5px; min-width: 30px; }
   .messages { top: calc(var(--gap) + 74px + var(--safe-t)); }
-  .message { padding: 4px 10px; font-size: 12.5px; }
+  .messages .message { padding: 4px 10px; font-size: 12.5px; }
 }
 /* The roster's castle part: damaged pieces with a small health bar, fallen ones dashed. */
 .ro-health { display: inline-block; width: 30px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
