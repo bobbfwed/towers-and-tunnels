@@ -32,7 +32,8 @@
 // up), or forgets the foe and goes on. A digger that is struck abandons its dig. The workers of a
 // beaten player (conquest.js) only defend themselves and otherwise stand still.
 //
-// After the workers, the pieces (pieces.js), then the castles (conquest.js: keeps held by enemy
+// After the workers, the siege weapons fire and the shots fly and land (engines.js, milestone 5b),
+// then the pieces (pieces.js), then the castles (conquest.js: keeps held by enemy
 // fighters, beaten castles, the end of the match); then new workers come out of the gates when
 // world.rules switch that on.
 // Workers are stepped in slot order and look at nothing but the world, so every device that
@@ -59,6 +60,8 @@ import { stepPieces } from './pieces.js';
 import { doorBlocks, piecesChecksum } from './piece-store.js';
 import { fightTurn, forgetFoe } from './fight.js';
 import { stepConquest } from './conquest.js';
+import { stepEngines, stepShots } from './engines.js';
+import { enginesChecksum } from './engine-store.js';
 
 // Lookup tables built once, so the rules read a byte instead of an object property.
 const SOLID = new Uint8Array(256);
@@ -104,7 +107,10 @@ export function stepWorld(world) {
     else if (s === W_DROWN) stepDrowner(world, ws, i);
     else if (s === W_DIG) stepDigger(world, ws, i);
   }
-  // Pieces after the workers: a wall undermined this tick drops now (pieces.js).
+  // Milestone 5b: siege weapons fire, then the shots in flight move and land (engines.js).
+  stepEngines(world);
+  stepShots(world);
+  // Pieces after the workers: a wall undermined (or a shot) this tick drops now (pieces.js).
   stepPieces(world);
   // Then the castles: keeps held by enemy fighters, beaten castles, the end of the match.
   stepConquest(world);
@@ -369,6 +375,7 @@ function decide(world, ws, i, advance) {
  * where it is. It still defends itself (decide asks the fight first).
  */
 function standBeaten(ws, i) {
+  ws.crewOf[i] = -1;
   ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
   ws.aimDir[i] = NO_STEP; ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1;
   ws.blocked[i] = 0;
@@ -585,6 +592,8 @@ function mixWorker(ws, i) {
   h = hash32((h + ws.foe[i]) | 0);
   h = hash32(h ^ (ws.fight[i] | (ws.blowTimer[i] << 8)));
   h = hash32((h + ws.post[i]) | 0);
+  h = hash32((h + ws.crewOf[i]) | 0);
+  h = hash32((h + ws.crewShots[i]) | 0);
   const base = i * REPEAT_SLOTS;
   for (let r = 0; r < REPEAT_SLOTS; r++) {
     const v = ws.repeat[base + r];
@@ -662,6 +671,10 @@ export function stateChecksum(world) {
   // Milestone 5a: beaten players and the end of the match.
   const beaten = world.beaten;
   for (let p = 0; p < MAX_PLAYERS; p++) h = hash32((h + beaten[p]) | 0);
+  // Milestone 5b: siege weapons, shots in flight, the world's generator, the scatter switch.
+  h = hash32(h ^ enginesChecksum(world));
+  h = hash32((h + world.rng[0]) | 0);
+  h = hash32((h + (world.rules.noScatter | 0)) | 0);
   const over = world.over;
   h = hash32((h + (over === null ? -2 : over.tick)) | 0);
   h = hash32((h + (over === null ? -2 : over.winner)) | 0);

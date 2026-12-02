@@ -6,15 +6,22 @@
 // Pieces (milestone 4) are not cut: a blast damages every piece that has a cell inside its radius,
 // once however many of its cells are there, by the radius times a number by material (wood takes
 // twice what stone takes). A piece whose health runs out breaks into rubble where it stands.
+//
+// Milestone 5b. Packed rock (a material with `packed`: ground reinforced round a keep) goes only
+// strictly within a quarter of the radius (rounded down), with no ragged edge: a crater of radius
+// 2 or 3 leaves it whole, radius 4 to 7 takes only the centre cell. A siege weapon (or its site)
+// whose foot is in the blast takes ENGINE_BLAST_DAMAGE per unit of radius; one whose ground went is
+// removed, as objects are.
 
 import {
   LEVELS, AIR, MATERIALS, HARDNESS_NEVER, BLAST_SOFT_HARDNESS, BLAST_RAGGEDNESS, BLAST_SALT,
-  W_NONE,
+  W_NONE, ENGINE_BLAST_DAMAGE,
 } from './constants.js';
 import { hash3 } from './rng.js';
 import { setCell, objectAt, removeObject, clearPath } from './world.js';
 import { killWorker } from './workers.js';
 import { isPieceMaterial, pieceAtCell, damagePiece, blastDamage } from './pieces.js';
+import { removeEngine, damageEngine } from './engine-store.js';
 
 // Hardness per material id, with air and water counted as soft, so the bowl test is one
 // lookup. (Air is skipped anyway; water inside the bowl goes with the ground.)
@@ -23,6 +30,7 @@ for (let m = 0; m < MATERIALS.length; m++) {
   REACH_HARDNESS[m] = Math.max(MATERIALS[m].hardness, BLAST_SOFT_HARDNESS);
 }
 const SOFT2 = BLAST_SOFT_HARDNESS * BLAST_SOFT_HARDNESS;
+const PACKED = Uint8Array.from({ length: 256 }, (_, m) => (m < MATERIALS.length && MATERIALS[m].packed ? 1 : 0));
 const JITTER_SPAN = BLAST_RAGGEDNESS * 2 + 1;
 // The pieces one blast has hit so far, so each is damaged once (grown if ever too small).
 let hit = new Int32Array(32);
@@ -39,6 +47,7 @@ export function blast(world, x, y, z, radius) {
   const cells = world.cells, top = world.top;
   const r2 = radius * radius;
   const salt = (world.seed ^ BLAST_SALT) | 0;
+  const quarter = radius >> 2, packed2 = quarter * quarter;
   let removed = 0;
   let hits = 0;
 
@@ -59,6 +68,10 @@ export function blast(world, x, y, z, radius) {
         if (tz <= 0 || tz >= LEVELS || d2 > r2) continue;
         const m = cells[base + tz];
         if (m === AIR) continue;
+        if (PACKED[m] === 1) {
+          if (d2 < packed2 && setCell(world, tx, ty, tz, AIR)) removed++;
+          continue;
+        }
         const h = REACH_HARDNESS[m];
         if (h >= HARDNESS_NEVER) {
           // A piece's cell inside the radius: the piece is hit (once).
@@ -80,6 +93,13 @@ export function blast(world, x, y, z, radius) {
       if (slot !== -1) {
         const footDz = topBefore + 1 - z;
         if (top[column] !== topBefore || flat2 + footDz * footDz <= r2) removeObject(world, slot);
+      }
+      // A siege weapon: removed if its ground went, damaged if its foot was in the blast.
+      const e = world.engines.atTile[column];
+      if (e !== -1) {
+        const footDz = topBefore + 1 - z;
+        if (top[column] !== topBefore) removeEngine(world, e);
+        else if (flat2 + footDz * footDz <= r2) damageEngine(world, e, radius * ENGINE_BLAST_DAMAGE);
       }
     }
   }

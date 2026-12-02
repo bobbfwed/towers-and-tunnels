@@ -57,12 +57,12 @@ export const TOOL_ICONS = ['axe', 'shovel'];                // by index in TOOLS
 export const PIECE_ICONS = ['keep', 'tower', 'stoneWall', 'door', 'palisade', 'stoneWall'];
 export const DEFENCE_ICONS = ['palisade', 'stoneWall'];
 export const REPAIR_ICONS = ['door', 'stoneWall', 'tower', 'keep'];
-export const RESOURCE_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal', 'ironBar']; // by resource
+export const RESOURCE_ICONS = ['log', 'rock', 'ore', 'basket', 'crystal', 'ironBar', 'rock', 'rock']; // by resource (shot and fire pots: stand-ins until they have pictures)
 
 // The icon of each directive, by its key in DIRECTIVES. A function gets the step's arguments
 // (a, b): Collect shows what it gathers, Dig which way it slopes. Adding a directive: add a row.
 // Iron is smelted, never collected from the ground; it borrows the ore picture until it has its own.
-const COLLECT_ICONS = ['axe', 'rock', 'ore', 'basket', 'crystal', 'ironBar']; // by resource index
+const COLLECT_ICONS = ['axe', 'rock', 'ore', 'basket', 'crystal', 'ironBar', 'rock', 'rock']; // by resource index (shot, fire pots: stand-ins)
 const DIG_ICONS = [null, 'pickDown', 'pickLevel', 'pickUp'];      // by slope (DIG_DOWN..DIG_UP)
 export const ICON_BY_DIRECTIVE = {
   move: 'arrow',

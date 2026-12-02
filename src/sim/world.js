@@ -12,10 +12,11 @@ import {
   LEVELS, CHUNK, CHUNK_SHIFT, AIR, BEDROCK, MATERIALS, OBJECT_TYPES, MAX_PLAYERS, RESOURCES,
   DEFAULT_RULES, OBJ_SITE, OBJ_STORAGE, FLAG_PATH, PATH_WEAR, BUILDINGS,
 } from './constants.js';
-import { hash32 } from './rng.js';
+import { hash32, createRng } from './rng.js';
 import { createWorkers, cloneWorkers } from './workers.js';
 import { cloneScrolls } from './scrolls.js';
 import { createPieces, createRuins, clonePieces, cloneRuins } from './piece-store.js';
+import { createEngines, createShots, cloneEngines, cloneShots } from './engine-store.js';
 
 // Lookup tables built once from MATERIALS, so the per-cell functions read a byte instead of
 // an object property.
@@ -84,6 +85,12 @@ export function createWorld(width, height) {
     // castle left unbeaten, -1 if none was).
     beaten: new Uint8Array(MAX_PLAYERS),
     over: null,
+    // Milestone 5b (engine-store.js, engines.js): the siege weapons, the shots in flight, and the
+    // world's own seeded generator (one 32-bit state), which draws each weapon's character and
+    // each shot's scatter. mapgen seeds it from the map's seed.
+    engines: createEngines(tiles),
+    shots: createShots(),
+    rng: createRng(0),
     // When recording is true, every accepted command is appended as { tick, command }.
     recording: false,
     commandLog: [],
@@ -461,6 +468,9 @@ export function cloneWorld(world) {
     pieces: clonePieces(world.pieces),
     ruins: cloneRuins(world.ruins),
     beaten: world.beaten.slice(),
+    engines: cloneEngines(world.engines),
+    shots: cloneShots(world.shots),
+    rng: world.rng.slice(),
     over: world.over ? { ...world.over } : null,
     rules: { ...world.rules, startStock: world.rules.startStock ? world.rules.startStock.slice() : undefined },
     // Log entries are never changed once written, so the copy may share them.

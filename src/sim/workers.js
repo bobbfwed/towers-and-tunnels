@@ -80,6 +80,14 @@ export const ACT_MOAT = 16;       // digging a moat; actTarget = tile index
 export const ACT_MAKE_WEAPON = 17; // making a hand weapon at a store
 export const ACT_ATTACK = 18;      // striking an enemy piece (Attack); actTarget = piece slot
 export const ACT_ATTACK_HUT = 19;  // striking an enemy hut or site (Attack); actTarget = object slot
+// Milestone 5b.
+export const ACT_ASSEMBLE = 20;    // handing materials to a siege weapon site; actTarget = engine slot
+export const ACT_FOUND_ENGINE = 21; // founding a siege weapon site; actTarget = tile index
+export const ACT_MAKE_AMMO = 22;   // making ammunition at a store
+export const ACT_SUPPLY = 23;      // handing ammunition to a weapon; actTarget = engine slot
+export const ACT_ORDERS = 24;      // giving a weapon new settings (Carry orders); actTarget = engine slot
+export const ACT_ATTACK_ENGINE = 25; // striking an enemy siege weapon (Attack); actTarget = engine slot
+export const ACT_PACK = 26;        // packing ground with stone (Reinforce castle, ground); actTarget = tile index
 
 // Fighting (milestone 5a, fight.js): workers.fight says what a worker with an enemy (workers.foe,
 // a worker HANDLE, NO_FOE for none) is doing about it. Stored as a flag beside the state, so a
@@ -88,12 +96,14 @@ export const FIGHT_NONE = 0;   // not fighting
 export const FIGHT_STRIKE = 1; // standing, the enemy in blow range: trading blows
 export const FIGHT_CHASE = 2;  // walking toward the enemy, which is in its area but out of reach
 export const NO_FOE = -1;
+// workers.crewOf of a crew member whose weapon is gone (milestone 5b): its Fire step ends.
+export const CREW_GONE = -2;
 
 // What a worker has noticed in the area around it and is walking toward (seekKind; seekAt is a
 // tile index y * width + x for objects, stores, pieces and ruins (the footprint tile nearest to
 // the worker), a cell index for cells).
 export const SEEK_NONE = 0, SEEK_OBJECT = 1, SEEK_CELL = 2, SEEK_STORE = 3, SEEK_PIECE = 4,
-  SEEK_RUIN = 5;
+  SEEK_RUIN = 5, SEEK_ENGINE = 6, SEEK_GROUND = 7; // milestone 5b: a siege weapon's tile; a tile to pack
 
 // workers.homing: 1 while a Go home step drives it, 2 while the quick order "home" does.
 export const HOME_STEP = 1, HOME_ORDER = 2;
@@ -179,6 +189,10 @@ export function createWorkers(capacity = WORKERS_START) {
     fight: new Uint8Array(capacity),     // FIGHT_NONE, FIGHT_STRIKE or FIGHT_CHASE
     blowTimer: new Uint8Array(capacity), // ticks until it may strike again (0: it may now)
     post: new Int32Array(capacity).fill(-1), // Guard here: the tile (y * width + x) it guards, -1
+
+    // --- milestone 5b: siege weapons ---
+    crewOf: new Int32Array(capacity).fill(-1), // the weapon (engine slot) it serves as crew, -1
+    crewShots: new Uint16Array(capacity), // shots that weapon fired while it served (Fire step)
   };
 }
 
@@ -190,7 +204,7 @@ const FIELDS = ['state', 'owner', 'dir', 'x', 'y', 'z', 'tx', 'ty', 'tz', 'moveT
   'actTarget', 'scroll', 'list', 'step', 'stepBegun', 'stepTicks', 'stepTiles', 'resumeStep',
   'loadRes', 'loadAmount', 'halted', 'idle', 'homeward', 'stuckTimer', 'pacing', 'repeat',
   'toolKind', 'toolTier', 'toolUses', 'seekKind', 'seekAt', 'seekMiss', 'aimDir',
-  'health', 'weapon', 'weaponBlows', 'foe', 'fight', 'blowTimer', 'post'];
+  'health', 'weapon', 'weaponBlows', 'foe', 'fight', 'blowTimer', 'post', 'crewOf', 'crewShots'];
 
 
 /** A full independent copy of a worker store (for cloneWorld). */
@@ -231,6 +245,7 @@ function resetMind(ws, i) {
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
   ws.weapon[i] = WEAPON_HANDS; ws.weaponBlows[i] = 0;
   ws.foe[i] = NO_FOE; ws.fight[i] = FIGHT_NONE; ws.blowTimer[i] = 0; ws.post[i] = -1;
+  ws.crewOf[i] = -1; ws.crewShots[i] = 0;
 }
 
 /**

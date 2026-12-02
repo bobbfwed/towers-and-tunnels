@@ -103,6 +103,7 @@ export function strikeWorker(world, i, j) {
 function engage(ws, i) {
   if (ws.action[i] !== ACT_NONE) { ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1; }
   ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1;
+  ws.crewOf[i] = -1; // a crew member that goes off to defend itself frees its place (milestone 5b)
 }
 
 /**

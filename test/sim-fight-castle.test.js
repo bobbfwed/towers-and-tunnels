@@ -8,7 +8,7 @@ import {
   WORKER_HEALTH, BLOW_TICKS, HAND_WEAPONS, WEAPON_SPEAR, WEAPON_SWORD, PIECES, PIECE_KEEP,
   PIECE_DOOR, PIECE_SEGMENT, PIECE_TOWER, PIECE_WALL, OBJ_STORAGE, OBJ_SITE, BUILD_STORAGE, BUILDINGS,
   ATTACK_DOOR, ATTACK_WALLS, ATTACK_KEEP, ATTACK_HUTS, ATTACK_ANY, ATTACK_TARGETS, REPAIR_DOOR,
-  KEEP_REACH, KEEP_HOLD_TICKS, BEATEN_NONE, BEATEN_FALLEN, BEATEN_TAKEN, MATERIALS,
+  KEEP_REACH, KEEP_HOLD_TICKS, BEATEN_NONE, BEATEN_FALLEN, BEATEN_TAKEN, MATERIALS, RESOURCES,
 } from '../src/sim/constants.js';
 import {
   D_WAIT, D_MOVE, D_TAKE, D_REPEAT, D_REBUILD, D_ATTACK, D_FIGHT, DIRECTIVES, validStep,
@@ -69,9 +69,9 @@ const halt = (w, p, i) => assert.ok(applyCommand(w, { t: 'quick', p, workers: [w
 test('Attack is a row of the table with five kinds of target; huts have a health', () => {
   assert.equal(DIRECTIVES[D_ATTACK].key, 'attack');
   assert.equal(DIRECTIVES[D_ATTACK].args[0].kind, 'target');
-  assert.deepEqual(ATTACK_TARGETS, ['door', 'walls and towers', 'keep', 'huts', 'anything']);
+  assert.deepEqual(ATTACK_TARGETS, ['door', 'walls and towers', 'keep', 'huts', 'anything', 'siege weapons']);
   assert.ok(validStep(attack(ATTACK_ANY), 0));
-  assert.ok(!validStep(attack(5), 0));
+  assert.ok(!validStep(attack(6), 0));
   assert.deepEqual(PIECES.map((p) => p.attack), [ATTACK_KEEP, ATTACK_WALLS, ATTACK_WALLS, ATTACK_DOOR, ATTACK_WALLS, ATTACK_WALLS]);
   for (const b of BUILDINGS) assert.ok(b.health > 0);
   assert.equal(PIECES[PIECE_DOOR].rubble, 1, 'a broken door can be climbed over');
@@ -117,7 +117,7 @@ test('a defender on "Rebuild damage, door first" with wood in hand slows the doo
   const { w, door } = doorWorld();
   w.castles.push({ x: 30, y: 10, gateX: 30, gateY: 14, owner: 1 });
   addStore(w, 1, 30, 14);
-  w.stock[1 * 6 + RES_WOOD] = 1000;
+  w.stock[1 * RESOURCES.length + RES_WOOD] = 1000;
   const d = spawnWorker(w, 1, 31, 15, DIR_S);
   give(w, d, [[D_TAKE, RES_WOOD, 0, 0, 0, 0], [D_MOVE, DIR_S, 0, 0, LIMIT_TILES, 4], [D_REBUILD, REPAIR_DOOR, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]], 1);
   run(w, tAlone);
@@ -297,7 +297,7 @@ test('a beaten player: its workers stand but defend themselves, its commands are
   const k1 = castle(w, 1, 40, 5, 34, 7);
   castle(w, 2, 20, 35, 26, 30);
   w.rules = { ...w.rules, workerCap: 10, spawnTicks: 5 };
-  w.stock[1 * 6 + RES_WOOD] = 100;
+  w.stock[1 * RESOURCES.length + RES_WOOD] = 100;
   // Player 1: a walker, a worker standing at its store busy taking wood, and a swordsman.
   const walker = spawnWorker(w, 1, 30, 20, DIR_W);
   give(w, walker, [[D_MOVE, DIR_W, 0, 0, 0, 0]], 1);

@@ -70,7 +70,7 @@ test('the four directives are rows of the table with their arguments and limits'
   assert.equal(DIRECTIVES[D_DEFEND].key, 'defence');
   assert.equal(DIRECTIVES[D_DEFEND].args[0].kind, 'defence');
   assert.equal(DIRECTIVES[D_DEFEND].args[0].max, 1);
-  assert.equal(DIRECTIVES[D_REINFORCE].args.length, 0);
+  assert.equal(DIRECTIVES[D_REINFORCE].args[0].kind, 'reinforce'); // milestone 5b: pieces or ground
   assert.equal(DIRECTIVES[D_REBUILD].args[0].kind, 'repair');
   assert.equal(DIRECTIVES[D_REBUILD].args[0].max, 3);
   assert.equal(DIRECTIVES[D_MOAT].args.length, 0);

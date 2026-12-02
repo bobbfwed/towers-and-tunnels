@@ -63,7 +63,8 @@ import {
   BUILDINGS, SMELT_TICKS, TOOLS, TOOL_TIERS, TOOL_AXE, TOOL_SHOVEL, TOOL_NONE,
   DIR_DX, DIR_DY, FLAG_PATH, DIG_NEVER, PIECES, PIECE_KEEP, DEFENCES, BUILD_TICKS,
   REINFORCE_HEALTH, REPAIR_HEALTH, W_NONE, HAND_WEAPONS, WEAPON_HANDS, BLOW_TICKS, ATTACK_ANY,
-  ATTACK_HUTS,
+  ATTACK_HUTS, ATTACK_ENGINES, AMMUNITION, REINFORCE_GROUND, GROUND_REINFORCE_RANGE, TOPSOIL, DIRT,
+  RUBBLE, PACKED_ROCK, RES_SHOT, RES_FIREPOT,
 } from './constants.js';
 import { DIRECTIVES, DROP_HERE } from './directive-table.js';
 import { stepBase, holdScroll, releaseScroll, findScroll } from './scrolls.js';
@@ -77,10 +78,17 @@ import {
   ACT_NONE, ACT_GATHER, ACT_GATHER_CELL, ACT_TAKE, ACT_DROP, ACT_TAKE_PILE, ACT_DROP_HERE,
   ACT_UNLOAD, ACT_BUILD, ACT_FOUND, ACT_SMELT, ACT_MAKE_TOOL, SEEK_NONE, SEEK_OBJECT, SEEK_CELL,
   SEEK_STORE, ACT_DEFEND, ACT_REINFORCE, ACT_REPAIR, ACT_RUIN, ACT_MOAT, SEEK_PIECE, SEEK_RUIN, HOME_STEP, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_NONE, SCROLL_RAW,
-  ACT_MAKE_WEAPON, ACT_ATTACK, ACT_ATTACK_HUT, workerHandle,
+  ACT_MAKE_WEAPON, ACT_ATTACK, ACT_ATTACK_HUT, workerHandle, ACT_ASSEMBLE, ACT_FOUND_ENGINE,
+  ACT_MAKE_AMMO, ACT_SUPPLY, ACT_ORDERS, ACT_ATTACK_ENGINE, ACT_PACK, SEEK_ENGINE, SEEK_GROUND, CREW_GONE,
   abandonWorkerDig, dropUnsupported,
 } from './workers.js';
 import { ringPlace, seekEnemy, wearWeapon, WEAPON_DAMAGE, WEAPON_BLOWS } from './fight.js';
+import { ENGINE_NONE, ENGINE_SITE, ENGINE_READY, damageEngine } from './engine-store.js';
+import {
+  engineCost, engineNeeds, addEngineSite, deliverToEngine, setEngineOrders, ammoRoom, supplyEngine,
+  engineArmed, ENGINE_CREW,
+} from './engines.js';
+import { pieceAtColumn } from './piece-store.js';
 
 const R_WALK = 0, R_STAND = 1, R_END = 2, R_GOTO = 3, R_CANNOT = 4;
 
@@ -482,6 +490,14 @@ const KIND_ATTACK = Uint8Array.from(PIECES, (p) => p.attack);
 const WEAPON_COST = new Uint16Array(HAND_WEAPONS.length * RES_COUNT);
 HAND_WEAPONS.forEach((w, k) => { for (let r = 0; r < RES_COUNT; r++) WEAPON_COST[k * RES_COUNT + r] = w.cost[r] || 0; });
 const FIGHTING = Uint8Array.from(DIRECTIVES, (row) => (row.key === 'fight' || row.key === 'guard' ? 1 : 0));
+// Milestone 5b: ammunition by kind (the resource it is carried as, its cost by resource); piece
+// cells (skipped to find a tile's ground); the ground that can be packed.
+const AMMO_RES = Uint8Array.from(AMMUNITION, (a) => a.res);
+const AMMO_COST = new Uint16Array(AMMUNITION.length * RES_COUNT);
+AMMUNITION.forEach((a, k) => { for (let r = 0; r < RES_COUNT; r++) AMMO_COST[k * RES_COUNT + r] = a.cost[r] || 0; });
+const PIECE_CELL = Uint8Array.from({ length: 256 }, (_, m) => (m < MATERIAL_COUNT && MATERIALS[m].piece ? 1 : 0));
+const SOFT_GROUND = new Uint8Array(256);
+SOFT_GROUND[TOPSOIL] = 1; SOFT_GROUND[DIRT] = 1; SOFT_GROUND[RUBBLE] = 1;
 // What seekPiece looks for: a piece below twice its normal health (Reinforce castle), or below
 // its normal health (Rebuild damage).
 const FIND_REINFORCE = 0, FIND_REPAIR = 1;
@@ -554,8 +570,10 @@ function seekRuin(world, ws, i, res) {
   return best;
 }
 
-// Whether the last thing seekAttack found is a hut (an object slot) rather than a piece. Scratch.
-let targetHut = false;
+// What the last thing seekAttack found is: a piece, a hut (an object slot) or a siege weapon
+// (an engine slot, milestone 5b). Scratch.
+const TARGET_PIECE = 0, TARGET_HUT = 1, TARGET_ENGINE = 2;
+let targetKind = TARGET_PIECE;
 
 /** Is the object in `slot` a building or building site of a player other than p? */
 function enemyHut(world, slot, p) {
@@ -568,13 +586,14 @@ function enemyHut(world, slot, p) {
  * or -1. Pieces as for Reinforce castle (standing, the nearest footprint tile within the area, the
  * worker's feet from one level below the piece's lowest level up to its top); huts and building
  * sites on its own tile or in the area, their ground within one level of its feet (so one walked
- * up to is always in reach). Nearest by the area rule's order; on a tie a piece wins, then the
- * lower slot. Leaves nearX, nearY, nearD measured to it and targetHut set.
+ * up to is always in reach); milestone 5b: siege weapons and their sites the same way as huts.
+ * Nearest by the area rule's order; on a tie a piece wins, then a hut, then a weapon, then the
+ * lower slot. Leaves nearX, nearY, nearD measured to it and targetKind set.
  */
 function seekAttack(world, ws, i, what) {
   const pc = world.pieces, p = ws.owner[i], zw = ws.z[i];
-  let best = -1, bestKey = 0, bx = 0, by = 0, bd = 0, hut = false;
-  if (what !== ATTACK_HUTS) {
+  let best = -1, bestKey = 0, bx = 0, by = 0, bd = 0, kind = TARGET_PIECE;
+  if (what !== ATTACK_HUTS && what !== ATTACK_ENGINES) {
     for (let s = 0; s < pc.count; s++) {
       if (pc.state[s] !== P_STANDING || pc.owner[s] === p) continue;
       if (what !== ATTACK_ANY && KIND_ATTACK[pc.kind[s]] !== what) continue;
@@ -599,12 +618,171 @@ function seekAttack(world, ws, i, what) {
       const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
       const d = ax > ay ? ax : ay;
       const key = d === 0 ? 0 : d * 64 + ringPlace(dx, dy, d);
-      if (best < 0 || key < bestKey) { best = slot; hut = true; bx = tx; by = ty; bd = d; }
+      if (best < 0 || key < bestKey) { best = slot; kind = TARGET_HUT; bestKey = key; bx = tx; by = ty; bd = d; }
       break;
     }
   }
-  nearX = bx; nearY = by; nearD = bd; targetHut = hut;
+  if (what === ATTACK_ENGINES || what === ATTACK_ANY) {
+    const e = seekEngine(world, ws, i, FIND_ENEMY, 0, 0);
+    if (e >= 0 && (best < 0 || engineKey < bestKey)) { best = e; kind = TARGET_ENGINE; bx = nearX; by = nearY; bd = nearD; }
+  }
+  nearX = bx; nearY = by; nearD = bd; targetKind = kind;
   return best;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Siege weapons and packed ground (milestone 5b)
+// ---------------------------------------------------------------------------------------------
+
+// What seekEngine looks for: a site of kind `arg` of its player that still needs what it carries;
+// a ready weapon of its player with room for the ammunition it carries; any ready weapon of its
+// player (for orders); one that still lacks crew; any weapon or site of another player (Attack).
+const FIND_SITE = 0, FIND_SUPPLY = 1, FIND_ORDERS = 2, FIND_CREW = 3, FIND_ENEMY = 4;
+// The key (area order) of the last weapon seekEngine found. Scratch.
+let engineKey = 0;
+
+function engineFits(world, e, mode, arg, p, res) {
+  const en = world.engines;
+  const st = en.state[e];
+  if (st === ENGINE_NONE) return false;
+  if (mode === FIND_ENEMY) return en.owner[e] !== p;
+  if (en.owner[e] !== p) return false;
+  if (mode === FIND_SITE) return en.kind[e] === arg && engineNeeds(world, e, res);
+  if (st !== ENGINE_READY) return false;
+  if (mode === FIND_SUPPLY) return ammoRoom(world, e, res) > 0;
+  if (mode === FIND_CREW) return en.crew[e] < ENGINE_CREW[en.kind[e]];
+  return true;
+}
+
+/**
+ * The nearest siege weapon (or site) that fits `mode` in worker i's area, its ground within one
+ * level of the worker's feet (so one walked up to is always in reach), or -1. Nearest by the area
+ * rule's order, ties to the lower slot. Leaves nearX, nearY, nearD measured to it, and engineKey.
+ */
+function seekEngine(world, ws, i, mode, arg, res) {
+  const en = world.engines, x = ws.x[i], y = ws.y[i], z = ws.z[i], p = ws.owner[i];
+  let best = -1, bestKey = 0;
+  for (let e = 0; e < en.count; e++) {
+    if (!engineFits(world, e, mode, arg, p, res)) continue;
+    const dx = en.x[e] - x, dy = en.y[e] - y;
+    const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    const d = ax > ay ? ax : ay;
+    if (d > SENSE_RADIUS) continue;
+    const dz = world.top[en.y[e] * world.width + en.x[e]] + 1 - z;
+    if (dz > 1 || dz < -1) continue;
+    const key = d === 0 ? 0 : d * 64 + ringPlace(dx, dy, d);
+    if (best < 0 || key < bestKey) { best = e; bestKey = key; nearX = en.x[e]; nearY = en.y[e]; nearD = d; }
+  }
+  engineKey = bestKey;
+  return best;
+}
+
+/** Is siege weapon e still in reach of worker i (its tile own or one of the 8 around, ground within a level)? */
+function engineInReach(world, ws, i, e) {
+  const en = world.engines;
+  const dx = en.x[e] - ws.x[i], dy = en.y[e] - ws.y[i];
+  if (dx > 1 || dx < -1 || dy > 1 || dy < -1) return false;
+  const dz = world.top[en.y[e] * world.width + en.x[e]] + 1 - ws.z[i];
+  return dz <= 1 && dz >= -1;
+}
+
+/**
+ * Where worker i may found a siege weapon site, as y * width + x: its own tile if no weapon stands
+ * there, else the first of the 8 around (north clockwise) with none, its ground within one level of
+ * the worker's feet. -1 for none. (A weapon may share its tile with an object.)
+ */
+function engineFreeTile(world, ws, i) {
+  const x = ws.x[i], y = ws.y[i], z = ws.z[i], width = world.width, height = world.height;
+  for (let n = 0; n < 9; n++) {
+    const tx = x + REACH_DX[n], ty = y + REACH_DY[n];
+    if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
+    const t = ty * width + tx;
+    const dz = world.top[t] + 1 - z;
+    if (dz > 1 || dz < -1 || world.engines.atTile[t] !== -1) continue;
+    return t;
+  }
+  return -1;
+}
+
+/** How many of ammunition `a` player p's stock can pay for. */
+function ammoAffordable(world, p, a) {
+  const stock = world.stock, base = p * RES_COUNT;
+  let n = 65535;
+  for (let r = 0; r < RES_COUNT; r++) {
+    const c = AMMO_COST[a * RES_COUNT + r];
+    if (c === 0) continue;
+    const k = (stock[base + r] / c) | 0;
+    if (k < n) n = k;
+  }
+  return n;
+}
+
+/** The ground cell of tile t: the highest solid cell that is not a piece's (-1 if none above bedrock). */
+function groundOf(world, t) {
+  const b = t * LEVELS, cells = world.cells;
+  let g = world.top[t];
+  while (g > 0 && PIECE_CELL[cells[b + g]] === 1) g--;
+  return g;
+}
+
+/** Can tile t be packed: its ground cell is topsoil, dirt or rubble, and no object but a pile stands on it? */
+function packable(world, t, g) {
+  if (g < 1 || SOFT_GROUND[world.cells[t * LEVELS + g]] === 0) return false;
+  const slot = world.objectAtTile[t];
+  return slot < 0 || world.objects.type[slot] === OBJ_PILE;
+}
+
+/**
+ * Reinforce castle, ground: the nearest tile in worker i's area, within GROUND_REINFORCE_RANGE
+ * tiles of its own keep's footprint (of its castle's centre if no keep stands), that can be packed
+ * and whose ground lies within one level of the worker's feet. A tile under a standing piece of
+ * its player wins over any other (it holds that piece up), but only one beside open ground (a
+ * worker cannot reach the middle of a keep). Leaves nearX, nearY, nearD measured to it; -1 for none.
+ */
+function seekPackTile(world, ws, i) {
+  const c = castleOf(world, ws.owner[i]);
+  if (c === null) return -1;
+  const pc = world.pieces, p = ws.owner[i];
+  let kx = c.x, ky = c.y, ksx = 1, ksy = 1;
+  const keep = c.keep === undefined ? -1 : c.keep;
+  if (keep >= 0 && pc.state[keep] === P_STANDING) { kx = pc.x[keep]; ky = pc.y[keep]; ksx = pc.sx[keep]; ksy = pc.sy[keep]; }
+  const x = ws.x[i], y = ws.y[i], z = ws.z[i], width = world.width, height = world.height;
+  let first = -1, fx = 0, fy = 0, fd = 0;
+  for (let n = -1; n < AREA_SIZE; n++) {
+    const dx = n < 0 ? 0 : AREA_DX[n], dy = n < 0 ? 0 : AREA_DY[n];
+    const tx = x + dx, ty = y + dy;
+    if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
+    const ox = tx < kx ? kx - tx : tx >= kx + ksx ? tx - (kx + ksx - 1) : 0;
+    const oy = ty < ky ? ky - ty : ty >= ky + ksy ? ty - (ky + ksy - 1) : 0;
+    if (ox > GROUND_REINFORCE_RANGE || oy > GROUND_REINFORCE_RANGE) continue;
+    const t = ty * width + tx;
+    const g = groundOf(world, t);
+    if (!packable(world, t, g)) continue;
+    const dz = g + 1 - z;
+    if (dz > 1 || dz < -1) continue;
+    const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    const d = ax > ay ? ax : ay;
+    const under = pieceAtColumn(pc, t, g + 1);
+    if (under >= 0 && pc.owner[under] === p) {
+      if (!openBeside(world, tx, ty)) continue;
+      nearX = tx; nearY = ty; nearD = d;
+      return t;
+    }
+    if (under < 0 && first < 0) { first = t; fx = tx; fy = ty; fd = d; }
+  }
+  if (first >= 0) { nearX = fx; nearY = fy; nearD = fd; }
+  return first;
+}
+
+/** Has tile (x, y) a neighbour (of the 8) with no piece in its column: somewhere to stand beside it? */
+function openBeside(world, x, y) {
+  const width = world.width, height = world.height, head = world.pieces.head;
+  for (let n = 1; n < 9; n++) {
+    const tx = x + REACH_DX[n], ty = y + REACH_DY[n];
+    if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
+    if (head[ty * width + tx] === -1) return true;
+  }
+  return false;
 }
 
 /** Can player p's stock pay for a hand weapon of kind `kind`? */
@@ -692,6 +870,7 @@ function leaveStep(ws, i) {
   ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1; ws.aimDir[i] = NO_STEP; ws.seekMiss[i] = -1;
   if (ws.homing[i] === HOME_STEP) ws.homing[i] = 0;
   ws.post[i] = -1;
+  ws.crewOf[i] = -1; ws.crewShots[i] = 0; // a crew member whose step ends frees its place
 }
 
 /** Puts worker i on step k of a list; the step begins the next time it thinks. */
@@ -981,7 +1160,8 @@ function runDefend(world, ws, i, steps, base) {
  * made of that, below twice its normal health, walking to it if it is in the area. Ends when the
  * load is used or nothing in the area can take it.
  */
-function runReinforce(world, ws, i) {
+function runReinforce(world, ws, i, steps, base) {
+  if (steps[base + 1] === REINFORCE_GROUND) return runPackGround(world, ws, i);
   const res = ws.loadRes[i];
   if (ws.loadAmount[i] === 0 || (res !== RES_WOOD && res !== RES_STONE)) return R_CANNOT;
   const s = seekPiece(world, ws, i, FIND_REINFORCE, res, 0);
@@ -1090,8 +1270,110 @@ function runGuard(world, ws, i) {
 function runAttack(world, ws, i, steps, base) {
   const t = seekAttack(world, ws, i, steps[base + 1]);
   if (t < 0) return R_END;
-  if (targetHut) return approach(world, ws, i, ACT_ATTACK_HUT, t, SEEK_OBJECT, BLOW_TICKS);
+  if (targetKind === TARGET_HUT) return approach(world, ws, i, ACT_ATTACK_HUT, t, SEEK_OBJECT, BLOW_TICKS);
+  if (targetKind === TARGET_ENGINE) return approach(world, ws, i, ACT_ATTACK_ENGINE, t, SEEK_ENGINE, BLOW_TICKS);
   return approach(world, ws, i, ACT_ATTACK, t, SEEK_PIECE, BLOW_TICKS);
+}
+
+/**
+ * Reinforce castle, ground (milestone 5b): with stone in its arms, pack the nearest tile that can
+ * be packed (seekPackTile), 1 stone a tile, standing beside it HANDOVER_TICKS; on to the next while
+ * stone is left. Ends when the stone is used up or nothing in the area is left to pack.
+ */
+function runPackGround(world, ws, i) {
+  if (ws.loadAmount[i] === 0 || ws.loadRes[i] !== RES_STONE) return R_CANNOT;
+  const t = seekPackTile(world, ws, i);
+  if (t < 0) return R_END;
+  return approach(world, ws, i, ACT_PACK, t, SEEK_GROUND);
+}
+
+/**
+ * Assemble siege weapon k: exactly like Build for huts. Hand what it carries to a site of kind k
+ * of its player in reach that still needs it; else walk toward such a site in the area; else found
+ * a new site where it stands (or the first tile around with no weapon), facing as it faces.
+ */
+function runAssemble(world, ws, i, steps, base) {
+  const kind = steps[base + 1], res = ws.loadRes[i];
+  if (ws.loadAmount[i] === 0 || engineCost(kind, res) === 0) return R_CANNOT;
+  const e = seekEngine(world, ws, i, FIND_SITE, kind, res);
+  if (e >= 0 && nearD <= 1) { startAction(ws, i, ACT_ASSEMBLE, HANDOVER_TICKS, e); return R_STAND; }
+  if (e >= 0 && mayLook(ws, i)) { aimAt(ws, i, SEEK_ENGINE, nearY * world.width + nearX, nearX, nearY); return R_WALK; }
+  const t = engineFreeTile(world, ws, i);
+  if (t < 0) return R_CANNOT;
+  startAction(ws, i, ACT_FOUND_ENGINE, HANDOVER_TICKS, t);
+  return R_STAND;
+}
+
+/**
+ * Make ammunition a: at one of its stores, the stock pays for as many as it can carry (at least
+ * one, else it cannot be done) and it carries them as its load. Another load in its arms is put
+ * down first, as for Collect; a full load of it already: the step ends.
+ */
+function runMakeAmmo(world, ws, i, steps, base) {
+  const a = steps[base + 1], res = AMMO_RES[a];
+  const amount = ws.loadAmount[i];
+  if (amount > 0 && ws.loadRes[i] !== res) return unload(world, ws, i);
+  if (amount >= LOAD_MAX) return R_END;
+  if (!atStore(world, i)) {
+    if (mayLook(ws, i)) seekStore(world, ws, i);
+    return R_WALK;
+  }
+  if (ammoAffordable(world, ws.owner[i], a) < 1) return R_CANNOT;
+  startAction(ws, i, ACT_MAKE_AMMO, HANDOVER_TICKS * 2, -1);
+  return R_STAND;
+}
+
+/**
+ * Supply weapon: with shot or fire pots in its arms, the nearest ready weapon of its player in the
+ * area with room for them; walk there and hand them over. Nothing of the kind, or no such weapon:
+ * it cannot be done.
+ */
+function runSupply(world, ws, i) {
+  const res = ws.loadRes[i];
+  if (ws.loadAmount[i] === 0 || (res !== RES_SHOT && res !== RES_FIREPOT)) return R_CANNOT;
+  const e = seekEngine(world, ws, i, FIND_SUPPLY, 0, res);
+  if (e < 0) return R_CANNOT;
+  return approach(world, ws, i, ACT_SUPPLY, e, SEEK_ENGINE);
+}
+
+/**
+ * Carry orders (the runner): the nearest ready weapon of its player in the area; walk there, stand
+ * HANDOVER_TICKS, and its three settings become this step's. With none in the area it walks on.
+ */
+function runOrders(world, ws, i) {
+  const e = seekEngine(world, ws, i, FIND_ORDERS, 0, 0);
+  if (e < 0) return R_WALK;
+  return approach(world, ws, i, ACT_ORDERS, e, SEEK_ENGINE);
+}
+
+/**
+ * Fire siege weapon [shots]: the nearest ready weapon of its player in the area that still lacks
+ * crew; walk there and become one of its crew, standing beside it (stepEngines fires it). Ends
+ * when the shots fired while it served reach the count (0: no count), when the weapon has no
+ * ammunition for a shot, or when the weapon is gone. With no such weapon in the area it walks on.
+ */
+function runFire(world, ws, i, steps, base) {
+  const count = steps[base + 1];
+  const en = world.engines;
+  let e = ws.crewOf[i];
+  if (e === CREW_GONE) { ws.crewOf[i] = -1; return R_END; }
+  if (count > 0 && ws.crewShots[i] >= count) { ws.crewOf[i] = -1; return R_END; }
+  if (e >= 0) {
+    if (e >= en.count || en.state[e] !== ENGINE_READY) { ws.crewOf[i] = -1; return R_END; }
+    if (!engineArmed(world, e)) { ws.crewOf[i] = -1; return R_END; }
+    if (engineInReach(world, ws, i, e)) return R_STAND;
+    ws.crewOf[i] = -1; // carried away from it: its place is free, it looks again
+  }
+  e = seekEngine(world, ws, i, FIND_CREW, 0, 0);
+  if (e < 0) return R_WALK;
+  if (nearD <= 1) {
+    if (!engineArmed(world, e)) return R_END;
+    ws.crewOf[i] = e;
+    en.crew[e]++;
+    return R_STAND;
+  }
+  if (mayLook(ws, i)) aimAt(ws, i, SEEK_ENGINE, nearY * world.width + nearX, nearX, nearY);
+  return R_WALK;
 }
 
 const FUNCTIONS = {
@@ -1114,6 +1396,11 @@ const FUNCTIONS = {
   fight: [noBegin, runFight],
   guard: [beginGuard, runGuard],
   attack: [noBegin, runAttack],
+  assemble: [noBegin, runAssemble],
+  ammo: [noBegin, runMakeAmmo],
+  supply: [noBegin, runSupply],
+  orders: [noBegin, runOrders],
+  fire: [noBegin, runFire],
 };
 const BEGIN = DIRECTIVES.map((row) => FUNCTIONS[row.key][0]);
 const RUN = DIRECTIVES.map((row) => FUNCTIONS[row.key][1]);
@@ -1348,6 +1635,79 @@ function finishAction(world, ws, i, sc) {
       damageObject(world, target, damage);
       return false;
     }
+    // Milestone 5b.
+    case ACT_ATTACK_ENGINE: {
+      const en = world.engines;
+      if (target >= en.count || en.state[target] === ENGINE_NONE || en.owner[target] === p ||
+        !engineInReach(world, ws, i, target)) return false;
+      const damage = WEAPON_DAMAGE[ws.weapon[i]];
+      wearWeapon(ws, i);
+      damageEngine(world, target, damage);
+      return false;
+    }
+    case ACT_ASSEMBLE: {
+      const en = world.engines, res = ws.loadRes[i];
+      if (amount === 0 || target >= en.count || en.owner[target] !== p || en.kind[target] !== arg ||
+        !engineNeeds(world, target, res) || !engineInReach(world, ws, i, target)) return false;
+      ws.loadAmount[i] = amount - deliverToEngine(world, target, res, amount);
+      if (ws.loadAmount[i] === 0) ws.loadRes[i] = 0;
+      return true;
+    }
+    case ACT_FOUND_ENGINE: {
+      const res = ws.loadRes[i];
+      if (amount === 0 || engineCost(arg, res) === 0 || world.engines.atTile[target] !== -1) return false;
+      const dz = world.top[target] + 1 - ws.z[i];
+      if (dz > 1 || dz < -1) return false;
+      const width = world.width;
+      const e = addEngineSite(world, arg, p, target % width, (target / width) | 0, ws.dir[i]);
+      if (e < 0) return false;
+      ws.loadAmount[i] = amount - deliverToEngine(world, e, res, amount);
+      if (ws.loadAmount[i] === 0) ws.loadRes[i] = 0;
+      return true;
+    }
+    case ACT_MAKE_AMMO: {
+      const res = AMMO_RES[arg];
+      const left = amount === 0 || ws.loadRes[i] === res ? LOAD_MAX - amount : 0;
+      const can = ammoAffordable(world, p, arg);
+      const n = left < can ? left : can;
+      if (n < 1) return false;
+      for (let r = 0; r < RES_COUNT; r++) world.stock[base + r] -= n * AMMO_COST[arg * RES_COUNT + r];
+      ws.loadRes[i] = res;
+      ws.loadAmount[i] = amount + n;
+      return true;
+    }
+    case ACT_SUPPLY: {
+      const en = world.engines, res = ws.loadRes[i];
+      if (amount === 0 || target >= en.count || en.owner[target] !== p || !engineInReach(world, ws, i, target)) return false;
+      const n = supplyEngine(world, target, res, amount);
+      if (n === 0) return false;
+      ws.loadAmount[i] = amount - n;
+      if (ws.loadAmount[i] > 0) return false; // the rest to the next weapon with room
+      ws.loadRes[i] = 0;
+      return true;
+    }
+    case ACT_ORDERS: {
+      const en = world.engines;
+      if (target >= en.count || en.state[target] !== ENGINE_READY || en.owner[target] !== p ||
+        !engineInReach(world, ws, i, target)) return false;
+      const sb = stepBase(ws.list[i], ws.step[i]);
+      setEngineOrders(world, target, sc.steps[sb + 1], sc.steps[sb + 2], sc.steps[sb + 3]);
+      return true;
+    }
+    case ACT_PACK: {
+      if (amount === 0 || ws.loadRes[i] !== RES_STONE) return false;
+      const width = world.width, tx = target % width, ty = (target / width) | 0;
+      const dx = tx - ws.x[i], dy = ty - ws.y[i];
+      if (dx > 1 || dx < -1 || dy > 1 || dy < -1) return false;
+      const g = groundOf(world, target);
+      if (!packable(world, target, g) || g + 1 - ws.z[i] > 1 || g + 1 - ws.z[i] < -1) return false;
+      setCell(world, tx, ty, g, PACKED_ROCK);
+      if (g - 1 >= 1 && SOFT_GROUND[world.cells[target * LEVELS + g - 1]] === 1) setCell(world, tx, ty, g - 1, PACKED_ROCK);
+      ws.loadAmount[i] = amount - 1;
+      if (ws.loadAmount[i] > 0) return false; // on to the next tile
+      ws.loadRes[i] = 0;
+      return true;
+    }
     default:
       return false;
   }
@@ -1558,6 +1918,7 @@ export function orderHome(world, i) {
   // A standing action is dropped; the step itself is kept and begins afresh afterwards.
   ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
   ws.stepBegun[i] = 0;
+  ws.crewOf[i] = -1; // it leaves the weapon it served
 }
 
 /** For the body: how much faster worker i digs (its shovel's speed, or 1). */

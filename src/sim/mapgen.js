@@ -59,6 +59,8 @@ export function generateMap({ seed = 1, width = 160, height = 160, castles = 2 }
   }
   const world = createWorld(width, height);
   world.seed = seed >>> 0;
+  // The world's own generator (milestone 5b: siege weapons' characters, scatter), from the seed.
+  world.rng = createRng((world.seed ^ 0x5e1e9e) | 0);
   const g = createContext(world);
 
   placeCastles(g);

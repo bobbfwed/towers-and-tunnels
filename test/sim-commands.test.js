@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LEVELS, DIRT, AIR, DIR_E, DIR_W, DIR_N, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, MAX_STEPS,
-  MAX_SCROLLS, NAME_MAX, LIST_MAIN, RES_WOOD, W_NONE, STONE, DIG_DOWN, DIG_UP, MATERIALS,
+  MAX_SCROLLS, NAME_MAX, LIST_MAIN, RES_WOOD, W_NONE, STONE, DIG_DOWN, DIG_UP, MATERIALS, RESOURCES,
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_DROP, D_REPEAT, DIRECTIVES } from '../src/sim/directive-table.js';
 import { createWorld, finishBulk, setCell, getCell, addStore, cloneWorld } from '../src/sim/world.js';
@@ -56,7 +56,7 @@ function refused(w, command, why) {
 test('the directive table: every row has an id equal to its index, a key, a category and limits', () => {
   DIRECTIVES.forEach((row, k) => {
     assert.equal(row.id, k);
-    assert.ok(row.key && row.name && ['move', 'gather', 'dig', 'carry', 'flow', 'build', 'craft', 'fight'].includes(row.category));
+    assert.ok(row.key && row.name && ['move', 'gather', 'dig', 'carry', 'flow', 'build', 'craft', 'fight', 'siege'].includes(row.category));
     assert.ok(row.args.length <= 3 && row.limits.length >= 1);
     for (const a of row.args) assert.ok(Number.isInteger(a.min) && Number.isInteger(a.max) && a.kind);
   });
@@ -98,7 +98,7 @@ test('createScroll is refused, with nothing changed, for each kind of invalid in
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[-1, 0, 0, 0, 0, 0]]) }, 'negative directive');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([move(8)]) }, 'direction out of range');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_MOVE, 0, 2, 0, 0, 0]]) }, 'follow path out of range');
-  refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_COLLECT, 6, 0, 0, 0, 0]]) }, 'resource out of range');
+  refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_COLLECT, RESOURCES.length, 0, 0, 0, 0]]) }, 'resource out of range');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_DIG, 0, 0, 0, 0, 0]]) }, 'slope DIG_NONE');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_DIG, 0, DIG_DOWN, MATERIALS.length, 0, 0]]) }, 'unknown material');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_HOME, 1, 0, 0, 0, 0]]) }, 'an unused argument not 0');

@@ -18,8 +18,9 @@
 
 import {
   W_NONE, MAX_STEPS, LEVELS, RESOURCES, BUILDINGS, OBJ_SITE, TOOL_NONE, TOOL_TIERS,
-  WORKER_HEALTH, WEAPON_HANDS, HAND_WEAPONS, KEEP_HOLD_TICKS, BEATEN_NONE,
+  WORKER_HEALTH, WEAPON_HANDS, HAND_WEAPONS, KEEP_HOLD_TICKS, BEATEN_NONE, ENGINES, SHOT_FP,
 } from './constants.js';
+import { ENGINE_NONE, ENGINE_READY, SHOT_NONE } from './engine-store.js';
 import { cloneWorld } from './world.js';
 import {
   createWorkers, workerHandle, workerFromHandle, SCROLL_RAW, HOME_ORDER, SEEK_NONE, SEEK_CELL,
@@ -332,3 +333,85 @@ export function listRuins(world, p, out = []) {
   out.length = n;
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Siege weapons and shots (milestone 5b)
+//
+// A weapon's secret character (its strength factor and angle error: world.engines.factor and
+// .error) is deliberately NOT given here: the player must find it out by watching where the shots
+// land. The interface must not read those two arrays either.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Player p's siege weapons and sites (p = -1: everybody's), into the array out (its records are
+ * reused; out.length is set). Each record: { slot, kind (index in ENGINES), owner, x, y, z (the
+ * level above its tile's ground), ready (false: still a site), dir (0..7), degrees (-22..22),
+ * strength (1..100), settingsTick (when the settings last changed: its founding or the last
+ * runner), shot, firePots (ammunition held), crew (serving now), crewNeeded, shotsLeft,
+ * shotsFull, shotsLeftPct (0..100), health, healthFull, fired (shots fired), lastX, lastY, lastZ,
+ * lastTick (the cell its last shot hit, and when; -1 before any), got and missing (Int32Array by
+ * resource, for a site; zero for a ready weapon) }. Returns out.
+ */
+export function listEngines(world, p, out = []) {
+  const en = world.engines;
+  let n = 0;
+  for (let e = 0; e < en.count; e++) {
+    if (en.state[e] === ENGINE_NONE || (p >= 0 && en.owner[e] !== p)) continue;
+    let rec = out[n];
+    if (!rec) {
+      rec = {
+        slot: 0, kind: 0, owner: 0, x: 0, y: 0, z: 0, ready: false, dir: 0, degrees: 0, strength: 0,
+        settingsTick: 0, shot: 0, firePots: 0, crew: 0, crewNeeded: 0, shotsLeft: 0, shotsFull: 0,
+        shotsLeftPct: 0, health: 0, healthFull: 0, fired: 0, lastX: -1, lastY: -1, lastZ: -1,
+        lastTick: -1, got: new Int32Array(RES_COUNT), missing: new Int32Array(RES_COUNT),
+      };
+      out[n] = rec;
+    }
+    const kind = en.kind[e], row = ENGINES[kind], ready = en.state[e] === ENGINE_READY;
+    rec.slot = e; rec.kind = kind; rec.owner = en.owner[e]; rec.x = en.x[e]; rec.y = en.y[e];
+    rec.z = world.top[en.y[e] * world.width + en.x[e]] + 1;
+    rec.ready = ready;
+    rec.dir = en.dir[e]; rec.degrees = en.deg[e]; rec.strength = en.strength[e];
+    rec.settingsTick = en.setTick[e];
+    rec.shot = en.shot[e]; rec.firePots = en.pots[e];
+    rec.crew = ready ? en.crew[e] : 0; rec.crewNeeded = row.crew;
+    rec.shotsFull = row.shots;
+    rec.shotsLeft = ready ? en.shotsLeft[e] : row.shots;
+    rec.shotsLeftPct = ((rec.shotsLeft * 100) / row.shots) | 0;
+    rec.healthFull = row.health; rec.health = row.health - en.damage[e];
+    rec.fired = en.fired[e];
+    rec.lastX = en.lastX[e]; rec.lastY = en.lastY[e]; rec.lastZ = en.lastZ[e]; rec.lastTick = en.lastTick[e];
+    for (let r = 0; r < RES_COUNT; r++) {
+      const got = ready ? 0 : en.got[e * RES_COUNT + r];
+      const cost = ready ? 0 : row.cost[r] || 0;
+      rec.got[r] = got;
+      rec.missing[r] = cost > got ? cost - got : 0;
+    }
+    n++;
+  }
+  out.length = n;
+  return out;
+}
+
+/**
+ * The shots in flight, into the array out (records reused; out.length set). Each record:
+ * { slot, owner, ammo (index in AMMUNITION), x, y, z } with the place now in tiles and levels
+ * (fractions: for drawing only). For a place between two ticks use shotPosition(world, slot,
+ * alpha, out) (from engines.js, re-exported here). Returns out.
+ */
+export function listShots(world, out = []) {
+  const sh = world.shots;
+  let n = 0;
+  for (let s = 0; s < sh.count; s++) {
+    if (sh.state[s] === SHOT_NONE) continue;
+    let rec = out[n];
+    if (!rec) { rec = { slot: 0, owner: 0, ammo: 0, x: 0, y: 0, z: 0 }; out[n] = rec; }
+    rec.slot = s; rec.owner = sh.owner[s]; rec.ammo = sh.ammo[s];
+    rec.x = sh.x[s] / SHOT_FP; rec.y = sh.y[s] / SHOT_FP; rec.z = sh.z[s] / SHOT_FP;
+    n++;
+  }
+  out.length = n;
+  return out;
+}
+
+export { shotPosition } from './engines.js';

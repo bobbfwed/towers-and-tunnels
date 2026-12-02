@@ -392,7 +392,7 @@ test('with a food cost a castle lets a worker out only for that much food, and t
   v.rules.workerCap = 2;
   run(v, 80);
   assert.equal(v.workers.alive, 2);
-  assert.equal(RESOURCES.length, 6);
+  assert.equal(RESOURCES.length, 8); // milestone 5b: shot and fire pots
   assert.equal(RESOURCES[5].name, 'iron');
   assert.ok(DIR_S && OBJ_LEAF_TREE && STONE && SEEK_STORE && objectAt && RES_IRON_ORE >= 0);
 });

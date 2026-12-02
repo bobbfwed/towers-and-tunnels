@@ -1,5 +1,6 @@
 // Node benchmark of the simulation core: map generation, setCell, blasts, stepping workers,
-// (milestone 4) castles of pieces under work and bombardment, and (milestone 5a) fighting.
+// (milestone 4) castles of pieces under work and bombardment, (milestone 5a) fighting and
+// (milestone 5b) siege weapons.
 // Prints plain lines with the best time of a few runs (for workers: the average and the worst
 // tick) and the final checksum of each run, so two machines can compare both speed and results
 // (the checksums must be equal everywhere).
@@ -9,7 +10,7 @@
 import { generateMap } from '../../src/sim/mapgen.js';
 import { setCell, cloneWorld } from '../../src/sim/world.js';
 import { blast } from '../../src/sim/blast.js';
-import { spawnWorker, setWorkerDig } from '../../src/sim/workers.js';
+import { spawnWorker, setWorkerDig, workerHandle } from '../../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../../src/sim/step.js';
 import { markKnown } from '../../src/sim/known.js';
 import { createRng, rngInt } from '../../src/sim/rng.js';
@@ -23,9 +24,10 @@ import { applyCommand } from '../../src/sim/commands.js';
 import { compassDir } from '../../src/sim/directives.js';
 import {
   D_MOVE, D_HOME, D_COLLECT, D_DIG, D_DROP, D_REPEAT, D_TAKE, D_BUILD, D_SMELT, D_MAKE_TOOL,
-  D_DEFEND, D_REINFORCE, D_REBUILD, D_MOAT, D_MAKE_WEAPON, D_FIGHT,
+  D_DEFEND, D_REINFORCE, D_REBUILD, D_MOAT, D_MAKE_WEAPON, D_FIGHT, D_FIRE,
 } from '../../src/sim/directive-table.js';
-import { WEAPON_SPEAR } from '../../src/sim/constants.js';
+import { WEAPON_SPEAR, ENGINES, ENGINE_CATAPULT, ENGINE_TREBUCHET, SINE } from '../../src/sim/constants.js';
+import { addEngineSite, finishEngine, setEngineOrders } from '../../src/sim/engines.js';
 
 /** Runs fn `runs` times (after one warm-up) and returns the best time and the last result. */
 function best(runs, fn) {
@@ -378,6 +380,87 @@ function fightRun(map) {
     `doors ${world.castles.map((c) => (c.door < 0 ? 'broken' : world.pieces.health[c.door])).join(' / ')}; match ${world.over ? `over, won by ${world.over.winner}` : 'running'}`);
 }
 fightRun(gen160.result);
+
+// Milestone 5b, siege weapons: the 160 map with its castles; each side gets four catapults and two
+// trebuchets placed by the benchmark within range of the other castle's keep and aimed at it (the
+// strength worked out from the distance, as if the runners had found it), each crewed by workers
+// on a Fire step (topped up by the benchmark when crew die) and kept supplied with plain shot by
+// the benchmark; the gates let out workers on a wood round up to 400 a castle. 3,000 ticks: time
+// per tick (average, worst), shots fired, starting castle pieces broken, the final checksum.
+function siegeRun(map) {
+  const world = cloneWorld(map);
+  world.rules = { spawnTicks: 4, workerCap: 400, workerFood: 0, startStock: [0, 0, 0, 0, 0, 0, 0, 0] };
+  const engines = [];
+  for (const c of world.castles) {
+    const other = world.castles.find((o) => o !== c);
+    const pc = world.pieces, k = other.keep;
+    const kx = pc.x[k] + 2, ky = pc.y[k] + 2;
+    const make = (name, main) => {
+      applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name, colour: 0, main } });
+      return world.lastScrollId;
+    };
+    const wood = make('Wood round', [[D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0],
+      [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]);
+    applyCommand(world, { t: 'gate', p: c.owner, id: wood });
+    const fire = make('Gunner', [[D_FIRE, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]);
+    const toward = Math.sign(kx - c.x);
+    // Catapults 30 tiles from the enemy keep, trebuchets 60, in a column across the road.
+    for (const [kind, dist, rows] of [[ENGINE_CATAPULT, 30, [-6, -2, 2, 6]], [ENGINE_TREBUCHET, 60, [-4, 4]]]) {
+      for (const dy of rows) {
+        const x = kx - toward * dist, y = ky + dy;
+        const e = addEngineSite(world, kind, c.owner, x, y, 0);
+        finishEngine(world, e);
+        // Aim: the nearest compass direction and the degrees from it (whole degrees from a table
+        // search, as a player would after a few corrections), the strength for that distance.
+        let best = 0, bestErr = 1e9;
+        for (let a = 0; a < 360; a++) {
+          const ex = Math.round(SINE[a] * dist / 1024), ey = -Math.round(SINE[(a + 90) % 360] * dist / 1024);
+          const err = (ex - (kx - x)) ** 2 + (ey - (ky - y)) ** 2;
+          if (err < bestErr) { bestErr = err; best = a; }
+        }
+        const dir = Math.round(best / 45) % 8, deg = Math.max(-22, Math.min(22, ((best - dir * 45 + 540) % 360) - 180));
+        const row = ENGINES[kind];
+        const real = Math.round(Math.hypot(kx - x, ky - y));
+        const strength = Math.max(1, Math.min(100, Math.round(((real - row.rangeMin) * 100) / (row.rangeMax - row.rangeMin))));
+        setEngineOrders(world, e, dir, deg, strength);
+        engines.push({ e, p: c.owner, x, y, fire, crew: row.crew });
+      }
+    }
+  }
+  const topUp = () => {
+    for (const g of engines) {
+      const en = world.engines;
+      if (en.state[g.e] !== 2) continue;
+      en.shot[g.e] = 20;
+      let n = 0;
+      for (let i = 0; i < world.workers.count; i++) if (world.workers.state[i] !== 0 && world.workers.crewOf[i] === g.e) n++;
+      for (; n < g.crew; n++) {
+        const i = spawnWorker(world, g.p, g.x - 1, g.y + n - 1, 2);
+        if (i >= 0) applyCommand(world, { t: 'assign', p: g.p, id: g.fire, workers: [workerHandle(world, i)] });
+      }
+    }
+  };
+  let total = 0, worst = 0, shots = 0;
+  for (let t = 1; t <= BRAIN_TICKS; t++) {
+    if (t % 100 === 1) topUp();
+    const t0 = performance.now();
+    stepWorld(world);
+    const dt = performance.now() - t0;
+    total += dt;
+    if (dt > worst) worst = dt;
+    const sh = world.shots;
+    for (let s = 0; s < sh.count; s++) if (sh.state[s] !== 0 && sh.t[s] === 1) shots++;
+  }
+  let broken = 0, standing = 0, ready = 0;
+  for (let r = 0; r < world.ruins.count; r++) broken += world.ruins.used[r];
+  for (let s = 0; s < world.pieces.count; s++) if (world.pieces.state[s] === 1) standing++;
+  for (let e = 0; e < world.engines.count; e++) if (world.engines.state[e] === 2) ready++;
+  console.log(`${'stepWorld, siege, 12 weapons'.padEnd(34)} ${ms3(total / BRAIN_TICKS)} ms average, worst ${worst.toFixed(3)} ms, ` +
+    `${world.workers.alive} workers at the end, state checksum ${stateChecksum(world)}`);
+  console.log(`  ${shots} shots fired; starting castle pieces broken ${broken} (pieces standing ${standing}); weapons left ${ready} of 12; ` +
+    `keeps ${world.castles.map((c) => (c.keep < 0 ? 'fallen' : world.pieces.health[c.keep])).join(' / ')}; match ${world.over ? `over, won by ${world.over.winner}` : 'running'}`);
+}
+siegeRun(gen160.result);
 
 // The knowledge marking alone: 100,000 calls of markKnown at seeded places on the 160 map, first
 // on a fresh copy (every bit new: the most a call can cost) and again on the same places (every

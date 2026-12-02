@@ -24,6 +24,10 @@ export const AIR = 0, TOPSOIL = 1, DIRT = 2, ROCK = 3, STONE = 4, IRON_ORE = 5, 
 // these cells as ground (pieces.js: isPieceMaterial). A broken piece leaves RUBBLE: ordinary soft
 // ground that is drawn like any other ground material.
 export const WALL_WOOD = 10, WALL_STONE = 11, DOOR = 12, RUBBLE = 13;
+// Milestone 5b. Ground packed with stone around a keep (Reinforce castle, ground): a blast removes
+// it only well inside its centre (see BLAST_PACKED in blast.js), workers dig it as slowly as stone,
+// and it gives no resource. Drawn as ground.
+export const PACKED_ROCK = 14;
 
 // Hardness is what a blast must overcome. A blast of radius r reaches a cell of hardness h out
 // to r * BLAST_SOFT_HARDNESS / h, so soft ground (2) goes out to the full radius, rock (3) to
@@ -58,6 +62,9 @@ export const MATERIALS = [
   { name: 'door', solid: true, liquid: false, hardness: HARDNESS_NEVER, digTicks: DIG_NEVER, piece: true },
   // What a broken piece leaves: ground, as soft and as quick to dig as dirt. It does not fall.
   { name: 'rubble', solid: true, liquid: false, hardness: 2, digTicks: 10 },
+  // packed: a blast removes it only strictly within a quarter of its radius (rounded down), with
+  // no ragged edge: a crater of radius 2 or 3 leaves it whole, one of 4 to 7 takes the centre cell.
+  { name: 'packed rock', solid: true, liquid: false, hardness: 4, digTicks: 40, packed: true },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -102,7 +109,7 @@ export const OBJECT_TYPES = [
 // ---------------------------------------------------------------------------------------------
 
 export const RES_WOOD = 0, RES_STONE = 1, RES_IRON_ORE = 2, RES_FOOD = 3, RES_SULFUR = 4,
-  RES_IRON = 5;
+  RES_IRON = 5, RES_SHOT = 6, RES_FIREPOT = 7;
 export const RESOURCES = [
   { name: 'wood', objects: [OBJ_PINE, OBJ_LEAF_TREE], cells: [] },
   { name: 'stone', objects: [OBJ_BOULDER], cells: [STONE] },
@@ -110,6 +117,9 @@ export const RESOURCES = [
   { name: 'food', objects: [OBJ_CROP, OBJ_BUSH], cells: [] },
   { name: 'sulfur', objects: [], cells: [SULFUR] },
   { name: 'iron', objects: [], cells: [] },          // made at a smelter from iron ore and wood
+  // Milestone 5b: ammunition for siege weapons, made at a store (Make ammunition, AMMUNITION).
+  { name: 'shot', objects: [], cells: [] },
+  { name: 'fire pots', objects: [], cells: [] },
 ];
 
 export const MAX_PLAYERS = 8;   // players 0..7 (also the bits of world.known)
@@ -334,8 +344,9 @@ export const LIMIT_NONE = 0, LIMIT_TICKS = 1, LIMIT_TILES = 2;
 // workerFood: food a castle takes from its owner's stock for each new worker (0: free; with
 // too little food, no worker comes out). startStock: what each player with a castle finds in his
 // stock when the match starts (given on the first tick), one number per resource.
+// noScatter (milestone 5b, for tests): 1 switches off the random scatter of siege weapon shots.
 export const DEFAULT_RULES = {
-  spawnTicks: 40, workerCap: 0, workerFood: 0, startStock: [0, 0, 0, 0, 0, 0],
+  spawnTicks: 40, workerCap: 0, workerFood: 0, startStock: [0, 0, 0, 0, 0, 0, 0, 0], noScatter: 0,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -415,8 +426,10 @@ export const REPAIR_GROUPS = ['door', 'walls', 'towers', 'keep'];
 // (wall sections, towers, palisades and stone wall segments), the keep, huts (building sites,
 // storage huts, smelters), or the nearest of anything. `attack` in each PIECES row says which
 // group a piece belongs to; every building belongs to ATTACK_HUTS.
-export const ATTACK_DOOR = 0, ATTACK_WALLS = 1, ATTACK_KEEP = 2, ATTACK_HUTS = 3, ATTACK_ANY = 4;
-export const ATTACK_TARGETS = ['door', 'walls and towers', 'keep', 'huts', 'anything'];
+// Milestone 5b adds ATTACK_ENGINES: siege weapons (built or still being assembled).
+export const ATTACK_DOOR = 0, ATTACK_WALLS = 1, ATTACK_KEEP = 2, ATTACK_HUTS = 3, ATTACK_ANY = 4,
+  ATTACK_ENGINES = 5;
+export const ATTACK_TARGETS = ['door', 'walls and towers', 'keep', 'huts', 'anything', 'siege weapons'];
 
 // rubble (milestone 5a): the height of the heap of RUBBLE a broken piece leaves on each footprint
 // tile (until 5a always half its height, rounded up). A door leaves a heap of 1, so that a broken
@@ -486,3 +499,92 @@ export const KEEP_REACH = 3;
 export const KEEP_HOLD_TICKS = 600;
 // How a castle was beaten (world.castles[k].beatenHow).
 export const BEATEN_NONE = 0, BEATEN_FALLEN = 1, BEATEN_TAKEN = 2;
+
+// ---------------------------------------------------------------------------------------------
+// Siege weapons (milestone 5b: engines.js). A weapon is assembled where a worker stands, like a
+// hut, then crewed and fired. Its aim is three settings the player sends by a runner (a compass
+// direction, degrees left or right of it, a strength), and each weapon throws a little
+// differently in a way the player only learns by watching where its shots land (its own strength
+// factor and angle error, drawn when it is finished and kept secret from the interface).
+// ENGINES: the kinds, by index (Assemble siege weapon's argument). cost: by resource id. crew:
+// workers needed to fire. ammo: units of one ammunition used per shot. rangeMin, rangeMax: the
+// throw at strength 0 and 100, in tiles. crater: blast radius of a plain shot. scatterDeg: up to
+// this many whole degrees either way per shot; scatterPermille: up to this many thousandths of the
+// distance either way. reload: ticks between shots. shots: shots before it is worn out (and
+// breaks). health: what Attack and blasts must take off it. archDiv: the arch's height is the
+// distance divided by this (4: a quarter, a catapult; 2: half, a trebuchet).
+// ---------------------------------------------------------------------------------------------
+
+export const ENGINE_CATAPULT = 0, ENGINE_TREBUCHET = 1;
+export const ENGINES = [
+  { key: 'catapult', name: 'catapult', cost: [30, 0, 0, 0, 0, 0, 0, 0], crew: 2, ammo: 1,
+    rangeMin: 10, rangeMax: 40, crater: 2, scatterDeg: 4, scatterPermille: 60, reload: 100,
+    shots: 60, health: 150, archDiv: 4 },
+  { key: 'trebuchet', name: 'trebuchet', cost: [50, 0, 0, 0, 0, 6, 0, 0], crew: 3, ammo: 2,
+    rangeMin: 25, rangeMax: 80, crater: 3, scatterDeg: 2, scatterPermille: 30, reload: 160,
+    shots: 120, health: 300, archDiv: 2 },
+];
+export const ENGINE_AMMO_MAX = 20;        // plain shot, and fire pots, a weapon holds (each)
+export const AIM_DEGREES_MAX = 22;        // the degrees setting runs -22..22
+export const STRENGTH_MIN = 1, STRENGTH_MAX = 100, STRENGTH_START = 50;
+// A weapon's own character, drawn evenly from the world's generator when it is finished: its
+// strength factor in percent, and its angle error in whole degrees (either way).
+export const ENGINE_FACTOR_MIN = 80, ENGINE_FACTOR_MAX = 120, ENGINE_ERROR_MAX = 6;
+// A blast takes this much health per unit of radius from a weapon whose foot is inside it (and
+// removes it outright if the ground under it went).
+export const ENGINE_BLAST_DAMAGE = 40;
+
+// Shots in flight. Positions are kept in 1/SHOT_FP of a tile (and of a level). A shot starts
+// SHOT_START_LEVELS levels above the weapon's ground cell, flies SHOT_EXTRA_TICKS + (distance in
+// whole tiles) ticks to cover its distance on one arch, goes on falling past that, and is given up
+// after SHOT_TICKS_MAX ticks (it cannot get that far: bedrock stops it first).
+export const SHOT_FP = 256;
+export const SHOT_START_LEVELS = 2;
+export const SHOT_EXTRA_TICKS = 20;
+export const SHOT_TICKS_MAX = 2000;
+
+// Ammunition, by index (Make ammunition's argument). res: the resource it is carried and stocked
+// as. cost: by resource id, for one. crater: added to the weapon's crater radius. Fire pots are
+// fired first.
+export const AMMO_SHOT = 0, AMMO_FIREPOT = 1;
+export const AMMUNITION = [
+  { key: 'shot', name: 'plain shot', res: RES_SHOT, cost: [0, 2, 0, 0, 0, 0, 0, 0], crater: 0 },
+  { key: 'firepot', name: 'fire pots', res: RES_FIREPOT, cost: [1, 2, 0, 0, 1, 0, 0, 0], crater: 2 },
+];
+
+// Reinforce castle's argument (milestone 5b): the pieces (as in milestone 4), or the ground
+// round the keep: tiles within GROUND_REINFORCE_RANGE tiles of the keep's footprint get their top
+// two ground cells packed (PACKED_ROCK) for 1 stone a tile.
+export const REINFORCE_PIECES = 0, REINFORCE_GROUND = 1;
+export const REINFORCE_WHAT = ['castle', 'ground'];
+export const GROUND_REINFORCE_RANGE = 12;
+
+// The sine of 0..359 whole degrees, times 1024, rounded (written out once; the cosine of a is
+// SINE[(a + 90) % 360]). Angles: 0 is north, clockwise, so a direction a goes east by sin a and
+// north by cos a.
+export const SINE = [
+  0, 18, 36, 54, 71, 89, 107, 125, 143, 160, 178, 195, 213, 230, 248,
+  265, 282, 299, 316, 333, 350, 367, 384, 400, 416, 433, 449, 465, 481, 496,
+  512, 527, 543, 558, 573, 587, 602, 616, 630, 644, 658, 672, 685, 698, 711,
+  724, 737, 749, 761, 773, 784, 796, 807, 818, 828, 839, 849, 859, 868, 878,
+  887, 896, 904, 912, 920, 928, 935, 943, 949, 956, 962, 968, 974, 979, 984,
+  989, 994, 998, 1002, 1005, 1008, 1011, 1014, 1016, 1018, 1020, 1022, 1023, 1023, 1024,
+  1024, 1024, 1023, 1023, 1022, 1020, 1018, 1016, 1014, 1011, 1008, 1005, 1002, 998, 994,
+  989, 984, 979, 974, 968, 962, 956, 949, 943, 935, 928, 920, 912, 904, 896,
+  887, 878, 868, 859, 849, 839, 828, 818, 807, 796, 784, 773, 761, 749, 737,
+  724, 711, 698, 685, 672, 658, 644, 630, 616, 602, 587, 573, 558, 543, 527,
+  512, 496, 481, 465, 449, 433, 416, 400, 384, 367, 350, 333, 316, 299, 282,
+  265, 248, 230, 213, 195, 178, 160, 143, 125, 107, 89, 71, 54, 36, 18,
+  0, -18, -36, -54, -71, -89, -107, -125, -143, -160, -178, -195, -213, -230, -248,
+  -265, -282, -299, -316, -333, -350, -367, -384, -400, -416, -433, -449, -465, -481, -496,
+  -512, -527, -543, -558, -573, -587, -602, -616, -630, -644, -658, -672, -685, -698, -711,
+  -724, -737, -749, -761, -773, -784, -796, -807, -818, -828, -839, -849, -859, -868, -878,
+  -887, -896, -904, -912, -920, -928, -935, -943, -949, -956, -962, -968, -974, -979, -984,
+  -989, -994, -998, -1002, -1005, -1008, -1011, -1014, -1016, -1018, -1020, -1022, -1023, -1023, -1024,
+  -1024, -1024, -1023, -1023, -1022, -1020, -1018, -1016, -1014, -1011, -1008, -1005, -1002, -998, -994,
+  -989, -984, -979, -974, -968, -962, -956, -949, -943, -935, -928, -920, -912, -904, -896,
+  -887, -878, -868, -859, -849, -839, -828, -818, -807, -796, -784, -773, -761, -749, -737,
+  -724, -711, -698, -685, -672, -658, -644, -630, -616, -602, -587, -573, -558, -543, -527,
+  -512, -496, -481, -465, -449, -433, -416, -400, -384, -367, -350, -333, -316, -299, -282,
+  -265, -248, -230, -213, -195, -178, -160, -143, -125, -107, -89, -71, -54, -36, -18,
+];
