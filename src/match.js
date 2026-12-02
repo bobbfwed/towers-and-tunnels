@@ -53,6 +53,10 @@ export const ECONOMY = {
 };
 const TOOL_TRY_TICKS = 2 * TICKS_PER_SECOND; // Make tool gives up after this when the stock cannot pay
 const SMELT_REST_TICKS = 10 * TICKS_PER_SECOND;
+const SMELT_START_TICKS = 6 * 60 * TICKS_PER_SECOND; // the smelter crew starts after six minutes
+const HOMEWARD_TICKS = 3 * TICKS_PER_SECOND;     // the woodcutter's first stretch home, before it looks for a store
+const DROP_TICKS = 10 * TICKS_PER_SECOND;        // then on toward a store (the gate is never further)
+const HUT_SHORT = 9;                             // the hut stands this many tiles short of the wood's middle (forests reach 8 out)
 // The hut builder carries this many loads (one hut's wood), then is done and takes the gate's scroll.
 const HUT_ROUNDS = 4;
 // Collect stone (and food) give up after this: once the boulders near the road are used up, a hauler would
@@ -279,7 +283,10 @@ export function starterScrolls(world, castle) {
   } else stoneMoves.push(step(D_MOVE, out, 0));
   return [
     // Every round starts and ends at the gate, so a round that finds no tree cannot drift away.
-    { name: 'Woodcutter', colour: 0, main: [step(D_MOVE, woodDir, 1), step(D_COLLECT, RES_WOOD, 0, 0, LIMIT_TICKS, WOOD_TICKS), HOME, DROP, MAKE(TOOL_AXE), REPEAT] },
+    // Homeward a few seconds (facing the gate), then into the first store it notices: the storage
+    // hut at the forest edge when there is one, else on into the gate. An axe at that store, then
+    // home before the next round, so a round that found no tree cannot drift away from the gate.
+    { name: 'Woodcutter', colour: 0, main: [step(D_MOVE, woodDir, 1), step(D_COLLECT, RES_WOOD, 0, 0, LIMIT_TICKS, WOOD_TICKS), step(D_HOME, 0, 0, 0, LIMIT_TICKS, HOMEWARD_TICKS), step(D_DROP, DROP_AT_STORE, 0, 0, LIMIT_TICKS, DROP_TICKS), MAKE(TOOL_AXE), HOME, REPEAT] },
     { name: 'Food gatherer', colour: 1, main: [step(D_MOVE, foodDir, 0), step(D_COLLECT, RES_FOOD, 0, 0, LIMIT_TICKS, FOOD_TICKS), HOME, DROP, REPEAT] },
     { name: 'Stone hauler', colour: 2, main: [...stoneMoves, step(D_COLLECT, RES_STONE, 0, 0, LIMIT_TICKS, STONE_TICKS), HOME, DROP, REPEAT] },
     // The miner's round is written out twice. A new worker starts on the gate tile; one coming
@@ -292,15 +299,16 @@ export function starterScrolls(world, castle) {
     // The hut goes where the builder stands after its walk: part of the way to the wood, where
     // woodcutters pass with their loads.
     { name: 'Hut builder', colour: 6, main: [step(D_TAKE, RES_WOOD), step(D_MOVE, woodDir, 0, 0, LIMIT_TILES, hutWalk(wood)), step(D_BUILD, BUILD_STORAGE), HOME, step(D_REPEAT, 0, HUT_ROUNDS - 1)] },
-    { name: 'Smelter crew', colour: 5, main: [step(D_SMELT), step(D_WAIT, 0, 0, 0, LIMIT_TICKS, SMELT_REST_TICKS), REPEAT] },
+    // The crew lets the miner's ore pile up first, so the first iron comes after some minutes.
+    { name: 'Smelter crew', colour: 5, main: [step(D_WAIT, 0, 0, 0, LIMIT_TICKS, SMELT_START_TICKS), step(D_SMELT), step(D_WAIT, 0, 0, 0, LIMIT_TICKS, SMELT_REST_TICKS), step(D_REPEAT, 1, 0)] },
   ];
 }
 
-/** How far the hut builder walks toward the wood: about half way, 4 to 10 tiles. */
+/** How far the hut builder walks toward the wood: to the forest edge, a few tiles short of its middle. */
 function hutWalk(wood) {
   if (!wood) return 6;
   const d = Math.max(Math.abs(wood.dx), Math.abs(wood.dy));
-  return Math.max(4, Math.min(10, Math.round(d / 2)));
+  return Math.max(4, Math.min(16, Math.round(d - HUT_SHORT)));
 }
 
 /**

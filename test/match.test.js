@@ -3,7 +3,8 @@
 // recorded commands replay to the same state.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { W_NONE, RES_WOOD, RES_STONE, RES_FOOD, RESOURCES, DIR_DX, DIR_DY, OBJ_SMELTER, OBJ_STORAGE, TOOL_NONE } from '../src/sim/constants.js';
+import { W_NONE, RES_WOOD, RES_STONE, RES_FOOD, RESOURCES, DIR_DX, DIR_DY, OBJ_SMELTER, OBJ_STORAGE, TOOL_NONE, TIER_IRON } from '../src/sim/constants.js';
+import { ACT_DROP } from '../src/sim/workers.js';
 import { listBuildings } from '../src/sim/roster.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand, replayCommands } from '../src/sim/commands.js';
@@ -15,11 +16,16 @@ import { createDemoBot } from '../src/bots/demo.js';
 function run(ticks, options = { seed: 1 }) {
   const { world, scrollIds } = createMatch(options);
   const bots = [0, 1].map((p) => createDemoBot({ world, player: p, issue: (c) => applyCommand(world, c) }));
+  // Deliveries: how often each player's stock of each resource went up.
+  const R = RESOURCES.length, rises = new Int32Array(2 * R);
+  let prev = world.stock.slice();
   for (let t = 0; t < ticks; t++) {
     stepWorld(world);
     for (const b of bots) b.afterTick();
+    for (let k = 0; k < 2 * R; k++) if (world.stock[k] > prev[k]) rises[k]++;
+    prev = world.stock.slice();
   }
-  return { world, scrollIds };
+  return { world, scrollIds, rises };
 }
 
 test('the match starts with six valid starter scrolls per player, the first on the gate, recorded', () => {
@@ -42,14 +48,15 @@ test('the match starts with six valid starter scrolls per player, the first on t
   assert.equal(buildMatchWorld({ seed: 1, workers: 0 }).rules.workerCap, 0);
 });
 
-test('after 2,000 ticks both players have more than 20 workers and wood, food and stone in stock; the log replays', () => {
-  const { world } = run(2000);
+test('after 2,000 ticks both players have more than 20 workers and wood, food and stone coming in; the log replays', () => {
+  const { world, rises } = run(2000);
   const ws = world.workers, alive = [0, 0];
   for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE) alive[ws.owner[i]]++;
   for (const p of [0, 1]) {
     assert.ok(alive[p] > 20, `player ${p} has ${alive[p]} workers`);
     for (const r of [RES_WOOD, RES_FOOD, RES_STONE]) {
-      assert.ok(world.stock[p * RESOURCES.length + r] > 0, `player ${p} has no ${RESOURCES[r].name}`);
+      // Wood is also spent (huts, axes), so what counts is that it keeps coming in.
+      assert.ok(rises[p * RESOURCES.length + r] > 3, `player ${p}: no ${RESOURCES[r].name} coming in`);
     }
   }
   // The bot's gate changes are in the log too, and a replay on a fresh world agrees.
@@ -102,9 +109,19 @@ for (const seed of [1, 2, 3]) {
     const bot = createDemoBot({ world, player: 1, issue: (c) => applyCommand(world, c) });
     const R = RESOURCES.length, rises = [new Int32Array(R), new Int32Array(R)];
     let prev = world.stock.slice();
+    const hutDrops = [0, 0], ironTools = [0, 0];
+    const o = world.objects, wk = world.workers;
     for (let t = 0; t < 6000; t++) {
       stepWorld(world);
       bot.afterTick();
+      // Loads put into a storage hut (the starter woodcutters use the one the hut builder puts up),
+      // and iron tools (the smelter crew starts late, so there is none in the first five minutes).
+      for (let i = 0; i < wk.count; i++) {
+        if (wk.state[i] === W_NONE) continue;
+        if (wk.toolKind[i] !== TOOL_NONE && wk.toolTier[i] === TIER_IRON) ironTools[wk.owner[i]]++;
+        if (wk.action[i] !== ACT_DROP || wk.actTimer[i] !== 1) continue;
+        for (let k = 0; k < o.count; k++) if (o.type[k] === OBJ_STORAGE && o.variant[k] === wk.owner[i] && Math.abs(o.x[k] - wk.x[i]) <= 2 && Math.abs(o.y[k] - wk.y[i]) <= 2) { hutDrops[wk.owner[i]]++; break; }
+      }
       // Deliveries: a resource's stock going up (food goes down again as workers come out).
       for (let k = 0; k < 2 * R; k++) if (world.stock[k] > prev[k] && t > 0) rises[(k / R) | 0][k % R]++;
       prev = world.stock.slice();
@@ -122,6 +139,8 @@ for (const seed of [1, 2, 3]) {
       assert.ok(tools >= 1, `player ${p}: no tool made`);
       const huts = listBuildings(world, p).filter((b) => b.type === OBJ_STORAGE && b.finished);
       assert.ok(huts.length >= 1, `player ${p}: no storage hut finished`);
+      assert.ok(hutDrops[p] >= 10, `player ${p}: the hut is not used (${hutDrops[p]} loads)`);
+      assert.equal(ironTools[p], 0, `player ${p}: an iron tool in the first five minutes`);
     }
     const replay = replayCommands(buildMatchWorld({ seed, economy: true }), JSON.parse(JSON.stringify(world.commandLog)), 6000);
     assert.equal(stateChecksum(replay), stateChecksum(world));

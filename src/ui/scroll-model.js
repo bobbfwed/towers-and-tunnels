@@ -83,7 +83,7 @@ export function argWords(arg, v) {
 
 /** A limit in words: "10 s", "12 tiles", or '' for none. */
 export function limitWords(kind, limit) {
-  if (kind === LIMIT_TICKS) return `${secondsText(limit)} s`;
+  if (kind === LIMIT_TICKS) { const s = secondsText(limit); return s.includes('min') ? s : `${s} s`; }
   if (kind === LIMIT_TILES) return `${limit} ${limit === 1 ? 'tile' : 'tiles'}`;
   return '';
 }

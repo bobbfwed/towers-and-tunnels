@@ -8,7 +8,7 @@
 //            at 0 when VERSION changes.
 // The full rules are in CLAUDE.md, section "Versioning".
 export const VERSION = '0.0';
-export const RELEASE = 4;
+export const RELEASE = 5;
 
 /** The whole thing as text, e.g. "0.0.01". */
 export const versionText = () => `${VERSION}.${String(RELEASE).padStart(2, '0')}`;

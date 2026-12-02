@@ -44,7 +44,15 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
   const blds = [];
   const sum = el.querySelector('.ro-sum'), gateEl = el.querySelector('.ro-gate');
   const counts = createRoster(), perStep = new Int32Array(LISTS * MAX_STEPS);
-  let open = false, last = -1, shown = '';
+  let open = false, last = -1;
+  // What each part shows now: a part is rewritten only when its own words change, so a tap on
+  // one part is not lost to a rewrite caused by another.
+  const shown = new Map();
+  const put = (el, html, text = false) => {
+    if (shown.get(el) === html) return;
+    shown.set(el, html);
+    if (text) el.textContent = html; else el.innerHTML = html;
+  };
 
   function cell(l, k, sc, n) {
     const b = stepBase(l, k), st = sc.steps, row = DIRECTIVES[st[b]];
@@ -92,18 +100,22 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     const bldHtml = order.length
       ? `<h3>Buildings</h3><div class="ro-bld-list">${order.map((b) => `<button type="button" class="ro-bld${b.finished ? '' : ' site'}" data-x="${b.x}" data-y="${b.y}" title="Go there">${pic(BUILDING_ICONS[b.kind] || 'hut', 15)}<b>${esc(buildingName(b.kind))}</b>${b.finished ? '' : `<span>${esc(siteLong(b))}</span>`}</button>`).join('')}</div>`
       : '<h3>Buildings</h3><p class="ro-none">None yet. A Build step puts one where the worker stands.</p>';
-    const key = html + footHtml + gateHtml + sumText + bldHtml;
-    if (key === shown) return;
-    shown = key;
-    table.innerHTML = html;
-    foot.innerHTML = footHtml;
-    gateEl.innerHTML = gateHtml;
-    sum.textContent = sumText;
-    bldEl.innerHTML = bldHtml;
+    put(table, html);
+    put(foot, footHtml);
+    put(gateEl, gateHtml);
+    put(sum, sumText, true);
+    put(bldEl, bldHtml);
   }
 
+  // While a finger or the mouse is held down on the roster nothing is rewritten, so the button
+  // under it is still there when it lifts (a click needs the same element at both ends).
+  let holding = false;
+  el.addEventListener('pointerdown', () => { holding = true; });
+  window.addEventListener('pointerup', () => { holding = false; });
+  window.addEventListener('pointercancel', () => { holding = false; });
+
   function update(now) {
-    if (!open || now - last < REFRESH_MS) return;
+    if (!open || holding || now - last < REFRESH_MS) return;
     last = now;
     build();
   }
@@ -112,7 +124,7 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     open = !!on;
     el.hidden = !open;
     root.classList.toggle('roster-open', open);
-    if (open) { last = -1; shown = ''; build(); last = performance.now(); }
+    if (open) { last = -1; shown.clear(); build(); last = performance.now(); }
     return open;
   }
 

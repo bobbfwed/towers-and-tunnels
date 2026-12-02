@@ -205,6 +205,8 @@ test('a step in short words', () => {
   assert.equal(stepWords([D_DIG, DIR_E, DIG_DOWN, IRON_ORE, LIMIT_TILES, 12]), 'Dig E down, until iron ore, 12 tiles');
   assert.equal(stepWords([D_DIG, DIR_N, DIG_LEVEL, 0, 0, 0]), 'Dig N level');
   assert.equal(stepWords([D_WAIT, 0, 0, 0, LIMIT_TICKS, 100]), 'Wait, 5 s');
+  assert.equal(stepWords([D_WAIT, 0, 0, 0, LIMIT_TICKS, 7200]), 'Wait, 6 min', 'minutes take no "s"');
+  assert.equal(stepWords([D_WAIT, 0, 0, 0, LIMIT_TICKS, 3000]), 'Wait, 2 min 30');
   assert.equal(stepWords([D_HOME, 0, 0, 0, 0, 0]), 'Go home');
   assert.equal(stepWords([D_TAKE, RES_IRON_ORE, 0, 0, 0, 0]), 'Take iron ore');
   assert.equal(stepWords([D_DROP, DROP_HERE, 0, 0, 0, 0]), 'Drop here');
