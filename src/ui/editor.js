@@ -559,7 +559,10 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
   function updateAim(now, cssW, cssH) {
     const step = focusedStep();
     const row = step ? DIRECTIVES[step[0]] : null;
-    if (!open || tab !== 'options' || !row || row.key !== 'orders') { aimView.hide(); return; }
+    const aiming = open && tab === 'options' && !!row && row.key === 'orders';
+    // (On a phone the lists give way while aiming, so the lines on the ground can be seen: style.css.)
+    if (el.classList.contains('aiming') !== aiming) el.classList.toggle('aiming', aiming);
+    if (!aiming) { aimView.hide(); return; }
     if (now - aimCheck > 250 || !aimView.shown) {
       aimCheck = now;
       listEngines(world, player, engineList);

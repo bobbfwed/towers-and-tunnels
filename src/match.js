@@ -288,11 +288,15 @@ export function starterScrolls(world, castle) {
   // never the side the woodcutters walk to, or they would walk into the mouth of the ramp.
   const left = (out + 6) & 7, right = (out + 2) & 7;
   const woodSide = wood ? DIR_DX[left] * wood.dx + DIR_DY[left] * wood.dy : 0;
-  // (The two diagonals away from the keep, and straight away from it along the road to the
-  // enemy, work the same way: Go home walks straight back.)
-  const sides = [woodSide > 0 ? right : left, woodSide > 0 ? left : right, (out + 1) & 7, (out + 7) & 7, out]
-    .filter((d) => d !== woodDir && d !== foodDir);
-  const plan = planMine(world, castle, sides);
+  // (The two diagonals away from the keep work the same way: Go home walks straight back. Never
+  // straight out along the road to the enemy (milestone 5): its ramp is an open trench in the road,
+  // and everyone walking the road toward the enemy, a siege weapon's builders and crew included,
+  // fell in and was stuck there.)
+  // The stone haulers' best straight walk is kept for them (the miners keep off it).
+  const bestStone = boulderRay(world, gx, gy);
+  const sides = [woodSide > 0 ? right : left, woodSide > 0 ? left : right, (out + 1) & 7, (out + 7) & 7]
+    .filter((d) => d !== woodDir && d !== foodDir && d !== bestStone);
+  const plan = planMine(world, castle, sides.length ? sides : [left, right]);
   // The moat goes on the side away from the wood, so no woodcutter walks into it.
   const moatSide = woodSide > 0 ? right : left;
   const front = plan.dir;

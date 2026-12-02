@@ -21,7 +21,7 @@
 // Fighting (milestone 5): a worker with a foe turns to face it; the left arm, which holds the
 // weapon (a spear levelled at the foe, a sword raised and brought down, or a fist), strikes in
 // time with its real blows (the rules' blow timer). A worker struck flashes red for a moment. A
-// worker that dies tips over backward and fades out in under a second: a small fixed pool of
+// worker that dies tips over backward and sinks away in under a second: a small fixed pool of
 // "dying" records drawn after the live ones (nothing is done when nobody dies). The crew of a
 // siege weapon turn to face it.
 //
@@ -46,7 +46,7 @@
 // turns over a few frames; the poses fade in and out.
 
 import { W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIR_DX, DIR_DY, DROWN_TICKS, LEVELS, WATER, TOOL_NONE, RESOURCES, BLOW_TICKS, WEAPON_HANDS } from '../sim/constants.js';
-import { workerPosition, workerFromHandle, FIGHT_NONE, FIGHT_STRIKE, NO_FOE } from '../sim/workers.js';
+import { workerPosition, workerFromHandle, FIGHT_NONE, FIGHT_STRIKE, NO_FOE, ACT_ATTACK, ACT_ATTACK_HUT, ACT_ATTACK_ENGINE } from '../sim/workers.js';
 import { ENGINE_READY } from '../sim/engine-store.js';
 import {
   createVariants, createBuffer, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms, VIEW_GLSL,
@@ -286,10 +286,12 @@ void main() {
   if (part != 2 && part != 3) p = swing(p, ${v3(J.hip)}, -lean);
   p = tip(p, ${v3(J.hip)}, roll);
   p.z += dz;
-  // Dying: the whole figure tips over backward about its heels (and fades: the fragment shader).
+  // Dying: the whole figure tips over backward about its heels, lies a moment, then sinks into
+  // the ground (the ground's depth hides it: no blending, no speckle).
   if (iDie.x > 0.0) {
-    float d = iDie.x;
-    p = swing(p, vec3(0.0, -0.2, 0.0), 1.5 * (1.0 - (1.0 - d) * (1.0 - d) * (1.0 - d)));
+    float d = iDie.x, fallK = min(1.0, d / 0.45);
+    p = swing(p, vec3(0.0, -0.2, 0.0), 1.5 * (1.0 - (1.0 - fallK) * (1.0 - fallK) * (1.0 - fallK)));
+    p.z -= 0.9 * smoothstep(0.6, 1.0, d);
   }
   p *= k; // shrinks away under the pin when far off
 
@@ -322,11 +324,8 @@ ${LIGHT_GLSL}
 void main() {
   CUT_AWAY(vWorld);
   if (uSeeThrough > 0.5) { outColour = vec4(mix(vTeam, vec3(1.0), 0.3), 0.36); return; }
-  // A dying figure fades out: more and more of its pixels are left out (no blending needed).
-  if (vDie > 0.35) {
-    float h = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
-    if (h < (vDie - 0.35) / 0.6) discard;
-  }
+  // A dying figure darkens as it sinks away.
+  float dim = 1.0 - 0.45 * smoothstep(0.45, 1.0, vDie);
   vec3 col = vColour;
   int band = int(vBand + 0.5);
   if (uTool > 0.5) band = 0; // bands 1 to 3 mean the hand weapon there, not boots, hands and face
@@ -341,7 +340,7 @@ void main() {
   col = mix(col, vec3(1.0, 0.36, 0.3), vFlash * 0.8);
   vec3 n = flatNormal(vWorld);
   // A touch brighter than the world, so the small figures read against the ground.
-  vec3 c = lit(col, n) * 1.06 + 0.015 + vFlash * 0.12;
+  vec3 c = (lit(col, n) * 1.06 + 0.015 + vFlash * 0.12) * dim;
 #ifdef GHOST
   // X-ray: a worker underground glows a little, so it stands out over the plan; one on the
   // surface is a faint shape like the rest of the surface.
@@ -684,9 +683,26 @@ export function createFigureLayer(gl, world, look) {
       // A new worker in the slot (it died and another came out between two frames): start afresh.
       if (genSeen[i] !== gen[i]) { if (seen[i]) addGhost(i); seen[i] = 0; genSeen[i] = gen[i]; }
       workerPosition(world, i, alpha, P);
+      // Crew standing within their weapon's frame (on its tile, or in front of or behind it along
+      // its length) are drawn beside it instead: moved out sideways, square to the way it throws.
+      const cw = crewOf[i];
+      if (cw >= 0 && cw < en.count && en.state[cw] === ENGINE_READY && ws.moveTicks[i] === 0) {
+        const a = ((en.dir[cw] * 45 + en.deg[cw]) * Math.PI) / 180;
+        const fx = Math.sin(a), fy = -Math.cos(a), sx = -fy, sy = fx;      // forward, and to its side
+        const ox = P[0] - (en.x[cw] + 0.5), oy = P[1] - (en.y[cw] + 0.5);
+        const along = ox * fx + oy * fy, across = ox * sx + oy * sy;
+        const half = en.kind[cw] === 1 ? 0.95 : 0.9;
+        if (Math.abs(across) < half && along > -2.6 && along < 1.8) {
+          const want = (across > 0.05 ? 1 : across < -0.05 ? -1 : i & 1 ? 1 : -1) * half;
+          P[0] += sx * (want - across); P[1] += sy * (want - across);
+        }
+      }
       let target = TURN_OF_DIR[ws.dir[i]];
       // It faces its foe while it fights, and its weapon while it serves as crew.
-      const fs = fightState[i];
+      // Striking a door, a wall, a hut or a weapon (Attack) is drawn as trading blows too.
+      const act = ws.action[i];
+      const attacking = act === ACT_ATTACK || act === ACT_ATTACK_HUT || act === ACT_ATTACK_ENGINE;
+      const fs = attacking && fightState[i] === FIGHT_NONE ? FIGHT_STRIKE : fightState[i];
       if (fs !== FIGHT_NONE && foe[i] !== NO_FOE) {
         const j = workerFromHandle(world, foe[i]);
         if (j >= 0) {
@@ -804,7 +820,7 @@ export function createFigureLayer(gl, world, look) {
       if (wk !== WEAPON_HANDS && sizeClass[n] !== 2) tools++;
       ru8[ob + 9] = fightK[i] * 255;
       // How far the blow has gone: the blow timer runs down from BLOW_TICKS after each blow.
-      const bt = fs === FIGHT_STRIKE ? ws.blowTimer[i] - alpha : 0;
+      const bt = fs === FIGHT_STRIKE ? (attacking && fightState[i] === FIGHT_NONE ? ws.actTimer[i] : ws.blowTimer[i]) - alpha : 0;
       ru8[ob + 10] = bt > 0 ? Math.min(255, (bt / BLOW_TICKS) * 255) : 0;
       ru8[ob + 11] = flash[i] * 255;
       ru8[ob + 12] = 0; ru8[ob + 13] = 0; ru8[ob + 14] = 0; ru8[ob + 15] = 0;

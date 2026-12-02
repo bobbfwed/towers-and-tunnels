@@ -1040,3 +1040,24 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
   .end-how { margin-bottom: 6px; font-size: 13px; }
   .end-lost { margin-bottom: 8px; }
 }
+/* While the editor or the roster is open the messages wait: on a phone they lay over the editor's
+   first row and took its taps (found by the control check). They show again when it closes. */
+.editing .messages, .roster-open .messages { visibility: hidden; }
+.editing .messages .message, .roster-open .messages .message { pointer-events: none; }
+.engine-line .sel-extra { display: flex; gap: 6px; }
+.engine-line .short { display: none; }
+@media (max-height: 460px) {
+  .engine-line .long, .engine-line .en-k { display: none; }
+  .engine-line .short { display: inline; }
+  .engine-line .en-orders, .engine-line .en-stats, .engine-line .en-last { font-size: 12px; }
+  .engine-line .en-ago { font-size: 10.5px; }
+}
+/* On a phone the editor covers nearly everything; while the aiming chooser is open the lists give
+   way, so the "as ordered" lines on the ground can be seen beside it. */
+@media (max-height: 460px) {
+  .editor.aiming { width: 260px; }
+  .editor.aiming .ed-lists, .editor.aiming .ed-colours, .editor.aiming .ed-followers { display: none; }
+  .editor.aiming .ed-body { grid-template-columns: 1fr; }
+  .editor.aiming .ed-name { width: 6.5em; }
+}
+.match-over .help { opacity: 0; }

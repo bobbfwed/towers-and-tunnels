@@ -164,3 +164,19 @@ test('the end of a match in words', () => {
   assert.equal(endWords(lost, 0).how, 'your keep was destroyed');
   assert.equal(endWords({ over: null, castles: [] }, 0), null);
 });
+
+test('a crew\'s scroll for a weapon in the field: home, the walk to it, fire, fetch shot, back, supply, again; valid', async () => {
+  const { crewSteps } = await import('../src/ui/siege.js');
+  const { D_HOME, D_FIRE, D_SUPPLY, D_REPEAT, D_MAKE_AMMO, D_MOVE } = await import('../src/sim/directive-table.js');
+  const e = { kind: 0, x: 72, y: 77, dir: 2, degrees: 0, strength: 50 };
+  const steps = crewSteps(e, 51, 80);
+  assert.ok(checkScrollDef({ name: 'Crew', colour: 0, custom: false, main: steps, stuck: [], done: [] }));
+  assert.equal(steps[0][0], D_HOME);
+  const fire = steps.findIndex((s) => s[0] === D_FIRE);
+  assert.ok(steps.slice(1, fire).every((s) => s[0] === D_MOVE) && fire > 1, 'the walk comes before Fire');
+  assert.deepEqual(steps.slice(fire + 1, fire + 3).map((s) => s[0]), [D_HOME, D_MAKE_AMMO]);
+  assert.equal(steps.at(-2)[0], D_SUPPLY);
+  assert.deepEqual(steps.at(-1).slice(0, 2), [D_REPEAT, fire], 'the loop goes back to Fire');
+  // The runner's scroll starts at home too.
+  assert.equal(runnerSteps(e, 51, 80)[0][0], D_HOME);
+});

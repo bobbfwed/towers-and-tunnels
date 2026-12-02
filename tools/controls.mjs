@@ -320,10 +320,16 @@ async function main() {
   // --- milestone 5: fighting and siege ---
   const lastRow = '.ed-list.main .row:nth-last-child(1 of .row)';
   /** Adds directive d from the palette and opens the chooser of its option `arg`. */
+  let lastOpen = '', lastUnder = '';
   async function addAndOpen(d, arg = 0) {
     await press('.ed-tabs [data-tab="palette"]');
     await press(`.pal[data-d="${d}"]`);
+    const cc = await centre(`${lastRow} .chip[data-arg="${arg}"]`);
+    const under = cc ? await js(`(() => { const e = document.elementFromPoint(${cc[0]}, ${cc[1]}); return e ? e.tagName + '.' + e.className : ''; })()`) : 'none';
     await press(`${lastRow} .chip[data-arg="${arg}"]`);
+    lastUnder = under + ' at ' + (cc || []).map(Math.round);
+    // What the editor shows now (for the note of a check that fails).
+    lastOpen = await js('JSON.stringify({ open: __tt.editor.isOpen, focus: [...document.querySelectorAll(".ed-tabs button")].map((b) => b.className + ":" + b.textContent).join("|"), opts: !document.querySelector(".ed-options").hidden, last: __tt.editor.model.lists[0].at(-1), title: document.querySelector(".opt-title") ? document.querySelector(".opt-title").textContent : "" })');
   }
   const lastStep = () => js('__tt.editor.model.lists[0].at(-1)');
   await check('the palette has Fight and Siege groups', async () => {
@@ -331,7 +337,7 @@ async function main() {
     const g = await js('[...document.querySelectorAll(".pal-group > b")].map((b) => b.textContent)');
     return { ok: g.includes('Fight') && g.includes('Siege') && !g.includes('More'), note: g.join(', ') };
   });
-  await check('Make weapon\'s chooser picks a sword', async () => { await addAndOpen(15); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="2"]'); const s = await lastStep(); return { ok: s[0] === 15 && s[1] === 2, note: String(s) }; });
+  await check('Make weapon\'s chooser picks a sword', async () => { await addAndOpen(15); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="2"]'); const s = await lastStep(); return { ok: s[0] === 15 && s[1] === 2, note: s[1] === 2 ? String(s) : `${s}; under the chip: ${lastUnder}; ${lastOpen}` }; });
   await check('Attack\'s chooser picks siege weapons', async () => { await addAndOpen(18); const n = await js('document.querySelectorAll(".ed-options .opt[data-arg=\\"0\\"] .choices button").length'); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="5"]'); const s = await lastStep(); return { ok: n === 6 && s[1] === 5, note: `${n} choices, ${s}` }; });
   await check('Assemble\'s chooser picks a trebuchet', async () => { await addAndOpen(19); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="1"]'); return (await lastStep())[1] === 1; });
   await check('Make ammunition\'s chooser picks fire pots', async () => { await addAndOpen(20); await press('.ed-options .opt[data-arg="0"] .choices button[data-v="1"]'); return (await lastStep())[1] === 1; });
@@ -375,6 +381,13 @@ async function main() {
     const m = await js('__tt.editor.isOpen && __tt.editor.model.lists[0].some((s) => s[0] === 22)');
     await press('.ed-cancel');
     return m;
+  });
+  await check('The crew scroll button opens the editor with a walk to the weapon and Fire', async () => {
+    await js('__tt.selectEngine(window.__cat)'); await frames(3);
+    await press('.en-crew-btn');
+    const m = await js('__tt.editor.isOpen && JSON.stringify(__tt.editor.model.lists[0].map((s) => s[0]))');
+    await press('.ed-cancel');
+    return { ok: !!m && m.includes('23') && m.includes('21') && m.startsWith('[1,0'), note: m };
   });
   await check('Escape deselects the weapon', async () => {
     if (touch) { await js('__tt.selectEngine(window.__cat)'); await click(W * 0.5, H * 0.3); return (await js('__tt.siege.selected')) === -1; }

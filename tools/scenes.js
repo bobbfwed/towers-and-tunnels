@@ -120,6 +120,20 @@ export const SCENES = {
     look(x + 0.5, y + 1, 18, 0, 38);
     return `16 fighters at ${x}, ${y}`;
   },
+  /** For measuring: 20 fighters a side on the road, and two weapons of player 0 firing over them. */
+  bigfight() {
+    const { x, y } = mid();
+    const a = [], b = [];
+    for (let k = 0; k < 20; k++) {
+      a.push(man(0, x - 3 - (k % 3), y - 5 + (k / 3 | 0) * 2, 2, k % 3 === 0 ? WEAPON_SWORD : WEAPON_SPEAR));
+      b.push(man(1, x + 3 + (k % 3), y - 5 + (k / 3 | 0) * 2, 6, k % 3 === 1 ? WEAPON_SWORD : WEAPON_SPEAR));
+    }
+    give(0, 'Soldiers', [step(D_FIGHT), step(D_GUARD)], a);
+    give(1, 'Raiders', [step(D_FIGHT), step(D_GUARD)], b);
+    SCENES.battery();
+    look(x + 0.5, y + 1, 40, 0, 45);
+    return `40 fighters at ${x}, ${y}, two weapons`;
+  },
   /** A woodcutter of player 0 at the forest edge, set on by an enemy spearman. */
   woodcutter() {
     const W = T().world, c = castle(0);
@@ -181,6 +195,14 @@ export const SCENES = {
     crew(0, ex, ey, 3, 'Trebuchet crew');
     look(ex + 0.5, ey + 0.5, 13, 30, 28);
     return `trebuchet ${e} at ${ex}, ${ey}`;
+  },
+  /** A catapult of player 0 close to the enemy front wall, ordered short: its shots strike the wall. */
+  wallshot() {
+    const c1 = castle(1);
+    const ex = c1.x - 19, ey = c1.y;
+    const e = weapon(0, ENGINE_CATAPULT, ex, ey, 2, 0, 18, 10, 0);
+    crew(0, ex, ey, 2, 'Wall crew');
+    return `catapult ${e} at ${ex}, ${ey}; enemy front wall at x ${c1.x - 7}`;
   },
   /** Two weapons of player 0 firing at the enemy castle (no scatter off): for the landing rings. */
   battery() {

@@ -32,23 +32,23 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
-Building. The published preview can be played with: the player selects workers, writes
-scrolls and hands them out, runs an economy, has a castle of real pieces, can arm workers,
-post guards, set up siege weapons and aim them by sending runners. A simple stand-in opponent
-posts guards and raids; the real bot does not exist yet.
+Building. The published preview can be played to an end: the player selects workers, writes
+scrolls and hands them out, runs an economy, has a castle of real pieces, arms workers, posts
+guards, sets up siege weapons and aims them by sending runners, and a match ends when a keep
+falls or is taken. A simple stand-in opponent posts guards and raids but cannot win; the real
+bot does not exist yet.
 - Built: milestone 1 (the engine proof), 2 (selection, markers, scrolls, the editor, the path
-  preview), 3 (the economy), 4 (castles of pieces, collapse, walls, doors, repair, moats), and
-  the rules of milestone 5 (fighting, taking a keep, siege weapons, runners with aiming orders,
-  reinforced ground).
-- Stopped part way: the drawing and interface of milestone 5. It works and is published; what
-  is still open (pictures of the new things, a played-through siege, measurements, one phone
-  control that the check could not find) is listed in `.claude/briefs/m5-ui-handover.md`,
-  and its brief is `.claude/briefs/m5-ui.md` (both on the owner's machine).
-- After that: tuning fighting and siege by playing, then milestone 6 (fog of war, minimap),
-  7 (the bot, replays) and the first playable version.
+  preview), 3 (the economy), 4 (castles of pieces, collapse, walls, doors, repair, moats) and
+  5 (fighting, taking a keep, siege weapons, runners with aiming orders, reinforced ground).
+- Waiting for the owner: what playing showed about the balance of fighting and siege
+  (`PLAN.md`, open questions 23 to 27).
+- Next: milestone 6 (fog of war, minimap), 7 (the bot, replays) and the first playable version.
 - `PLAN.md` has the build order and, in its "Status" table, how far it has got. The first
   playable version (0.1.00) is solo against one bot on a small, dense two-castle map; online
   play, with chat, follows as 0.2.
+- Tools for checking by play: `tools/controls.mjs` (every control), and the scripts in
+  `tools/plays/` driven by `tools/drive.mjs` (a siege and whole matches played through the
+  page's own controls).
 
 ## Stack and layout
 - Plain JavaScript ES modules. No build step, no packages, no framework. The world is drawn

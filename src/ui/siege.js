@@ -12,9 +12,9 @@
 // Nothing here changes the world; the runner's scroll is saved by the editor, through commands.
 // What is shown comes from listEngines (roster.js), which never gives a weapon's secret character.
 
-import { ENGINES, AMMUNITION, RESOURCES, TICKS_PER_SECOND } from '../sim/constants.js';
+import { ENGINES, AMMUNITION, RESOURCES, TICKS_PER_SECOND, AMMO_SHOT } from '../sim/constants.js';
 import { listEngines } from '../sim/roster.js';
-import { D_MOVE, D_ORDERS, D_HOME } from '../sim/directive-table.js';
+import { D_MOVE, D_ORDERS, D_HOME, D_FIRE, D_MAKE_AMMO, D_SUPPLY, D_REPEAT } from '../sim/directive-table.js';
 import { LIMIT_NONE, LIMIT_TILES } from '../sim/constants.js';
 import { ENGINE_ICONS, AMMO_ICONS } from '../render/markers.js';
 import { FX_LANDING, FX_ARC } from '../render/effects.js';
@@ -29,6 +29,7 @@ const REFRESH_MS = 250;
 const RING_TICKS = 20 * TICKS_PER_SECOND;   // a landing ring fades over this long
 const PICK_PX = 34, PICK_PX_TOUCH = 46;     // a tap this near a weapon's middle selects it
 const RING_RGB = [255, 214, 92], SEL_RGB = [255, 255, 255];
+const EMPTY_TICKS = 5 * TICKS_PER_SECOND;  // empty this long before "out of ammunition" is said
 
 /** A weapon's name with a capital and its number: "Catapult 2". */
 export function weaponName(kind, number) {
@@ -37,21 +38,41 @@ export function weaponName(kind, number) {
 }
 
 /**
- * The steps of a runner's scroll for weapon `e` (a listEngines record) from gate (gx, gy): two
- * straight legs toward it (it notices a weapon within 6 tiles anyway), Carry orders with its
- * present settings, Go home.
+ * The walk from gate (gx, gy) toward weapon `e` (a listEngines record), worked out from where it
+ * stands: two straight compass legs, the last one with no limit (the next step walks on that way
+ * until the weapon is within the area round the worker, and then straight to it).
+ */
+export function walkToward(e, gx, gy) {
+  const dx = e.x - gx, dy = e.y - gy, steps = [];
+  if (!dx && !dy) return steps;
+  const legs = twoLegs(dx, dy);
+  if (legs.straight > 0) steps.push([D_MOVE, legs.first, 0, 0, LIMIT_TILES, Math.min(legs.straight, 60)]);
+  steps.push([D_MOVE, legs.second, 0, 0, LIMIT_NONE, 0]);
+  return steps;
+}
+
+/**
+ * A runner's scroll for weapon `e`: home first (the walk is measured from the gate), the walk to
+ * it, Carry orders with its present settings (for the player to change), home again.
  */
 export function runnerSteps(e, gx, gy) {
-  const dx = e.x - gx, dy = e.y - gy;
-  const steps = [];
-  if (dx || dy) {
-    const legs = twoLegs(dx, dy);
-    if (legs.straight > 0) steps.push([D_MOVE, legs.first, 0, 0, LIMIT_TILES, Math.min(legs.straight, 60)]);
-    steps.push([D_MOVE, legs.second, 0, 0, LIMIT_NONE, 0]);
-  }
-  steps.push([D_ORDERS, e.dir, e.degrees, e.strength, LIMIT_NONE, 0]);
-  steps.push([D_HOME, 0, 0, 0, LIMIT_NONE, 0]);
-  return steps;
+  return [[D_HOME, 0, 0, 0, LIMIT_NONE, 0], ...walkToward(e, gx, gy), [D_ORDERS, e.dir, e.degrees, e.strength, LIMIT_NONE, 0], [D_HOME, 0, 0, 0, LIMIT_NONE, 0]];
+}
+
+/**
+ * A crew's scroll for weapon `e` (the starter "Siege crew" finds a weapon only within the area
+ * round the worker, so it suits one near the castle; this one is worked out from where the weapon
+ * stands): home, the walk to it, Fire for as long as it has ammunition, home, Make ammunition
+ * (plain shot), the walk back, Supply weapon, Repeat from Fire.
+ */
+export function crewSteps(e, gx, gy) {
+  const walk = walkToward(e, gx, gy);
+  const fire = 1 + walk.length;
+  return [
+    [D_HOME, 0, 0, 0, LIMIT_NONE, 0], ...walk, [D_FIRE, 0, 0, 0, LIMIT_NONE, 0],
+    [D_HOME, 0, 0, 0, LIMIT_NONE, 0], [D_MAKE_AMMO, AMMO_SHOT, 0, 0, LIMIT_NONE, 0], ...walk,
+    [D_SUPPLY, 0, 0, 0, LIMIT_NONE, 0], [D_REPEAT, fire, 0, 0, LIMIT_NONE, 0],
+  ];
 }
 
 /**
@@ -76,13 +97,14 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
       <div class="en-stats"></div>
       <div class="en-last"></div>
     </div>
-    <div class="sel-extra"><button type="button" class="en-runner" title="Write a runner's scroll: walk to this weapon and give it new orders"><span class="long">Edit a runner's orders</span><span class="short">Runner…</span></button></div>`;
+    <div class="sel-extra"><button type="button" class="en-runner" title="Write a runner's scroll: walk to this weapon and give it new orders"><span class="long">Edit a runner's orders</span><span class="short">Runner…</span></button><button type="button" class="en-crew-btn" title="Write a crew's scroll for this weapon: walk to it, fire, fetch shot, bring it, again"><span class="long">Crew's scroll</span><span class="short">Crew…</span></button></div>`;
   root.appendChild(line);
   const q = (s) => line.querySelector(s);
   const parts = { pic: q('.en-pic'), name: q('.en-name'), state: q('.en-state'), orders: q('.en-orders'), stats: q('.en-stats'), last: q('.en-last') };
   const shown = new Map();
   const put = (el, html) => { if (shown.get(el) !== html) { shown.set(el, html); el.innerHTML = html; } };
   q('.en-runner').addEventListener('click', (e) => { runner(); e.currentTarget.blur(); });
+  q('.en-crew-btn').addEventListener('click', (e) => { crew(); e.currentTarget.blur(); });
 
   const aimView = createAimView({ world, renderer, part: 4, root, cam });
   const numbers = [];     // labels with weapon numbers: { label, x, y, z }
@@ -126,6 +148,13 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
     return best;
   }
 
+  function crew() {
+    const e = selected();
+    const c = world.castles.find((k) => k.owner === player);
+    if (!e || !c) return false;
+    return openRunner({ steps: crewSteps(e, c.gateX, c.gateY), name: `Crew for ${weaponName(e.kind, numberOf(e)).toLowerCase()}` });
+  }
+
   function runner() {
     const e = selected();
     const c = world.castles.find((k) => k.owner === player);
@@ -154,21 +183,21 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
       put(parts.orders, `Delivered: ${need.join(', ')}`);
       put(parts.stats, `crew of ${row.crew} once it is ready`);
       put(parts.last, '');
-      q('.en-runner').disabled = true;
+      q('.en-runner').disabled = true; q('.en-crew-btn').disabled = true;
       return;
     }
-    q('.en-runner').disabled = false;
+    q('.en-runner').disabled = false; q('.en-crew-btn').disabled = false;
     put(parts.state, e.fired ? `fired ${e.fired} ${e.fired === 1 ? 'shot' : 'shots'}` : 'ready');
     const ago = agoWords(world.tick - e.settingsTick);
-    put(parts.orders, `<span class="en-k">Orders</span> <b>${esc(settingsWords(e.dir, e.degrees, e.strength))}</b> <small>${e.fired || e.settingsTick > 0 ? `arrived ${ago}` : ''}</small>`);
+    put(parts.orders, `<span class="en-k">Orders</span> <b>${esc(settingsWords(e.dir, e.degrees, e.strength))}</b> <small class="en-ago">${e.fired || e.settingsTick > 0 ? `arrived ${ago}` : ''}</small>`);
     const crewWarn = e.crew < e.crewNeeded ? ' warn' : '';
     const per = row.ammo;
-    const ammo = AMMUNITION.map((a, k) => `${pic(AMMO_ICONS[k], 13)}${k ? e.firePots : e.shot} ${esc(a.name)}`).join(' ');
+    const ammo = AMMUNITION.map((a, k) => `<span class="en-ammo" title="${esc(a.name)}">${pic(AMMO_ICONS[k], 13)}${k ? e.firePots : e.shot}<span class="long"> ${esc(a.name)}</span></span>`).join(' ');
     const empty = e.shot < per && e.firePots < per ? ' <span class="en-warn">no ammunition</span>' : '';
     const pct = e.shotsLeftPct;
-    put(parts.stats, `<span class="en-crew${crewWarn}">crew ${e.crew} of ${e.crewNeeded}</span> · ${ammo}${empty} · wear <span class="tool-bar en-wear${pct < 25 ? ' low' : ''}" title="${e.shotsLeft} of ${e.shotsFull} shots left"><i style="width:${pct}%"></i></span> ${e.shotsLeft} shots left`);
+    put(parts.stats, `<span class="en-crew${crewWarn}">crew ${e.crew}<span class="long"> of </span><span class="short">/</span>${e.crewNeeded}</span> · ${ammo}${empty} · <span class="long">wear </span><span class="tool-bar en-wear${pct < 25 ? ' low' : ''}" title="${e.shotsLeft} of ${e.shotsFull} shots left"><i style="width:${pct}%"></i></span> ${e.shotsLeft}<span class="long"> shots</span> left`);
     put(parts.last, e.lastTick >= 0
-      ? `<span class="en-k">Last shot</span> ${esc(landingWords(e.lastX - e.x, e.lastY - e.y))} <small>${esc(agoWords(world.tick - e.lastTick))}</small>`
+      ? `<span class="en-k">Last shot</span> ${esc(landingWords(e.lastX - e.x, e.lastY - e.y))} <small class="en-ago">${esc(agoWords(world.tick - e.lastTick))}</small>`
       : '<span class="en-k">Last shot</span> none yet');
   }
 
@@ -216,6 +245,9 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
     for (let j = k; j < numbers.length; j++) numbers[j].show(false);
   }
   function placeNumber(k, n, x, y, z, ring, cssW, cssH) {
+    // In the cutaway, nothing on the side taken away is labelled.
+    const v = renderer.view;
+    if (v.mode === 1 && v.plane[0] * x + v.plane[1] * y + v.plane[2] * z > v.plane[3]) return k;
     if (!numbers[k]) numbers.push(createWorldLabel(root, 'en-num'));
     const lab = numbers[k];
     lab.html(`<b>${n}</b>`);
@@ -245,11 +277,16 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
       const was = seen.get(e.slot);
       const gen = en.gen[e.slot];
       const name = ENGINES[e.kind].name;
+      // Out of ammunition: said once it has stayed empty a few seconds (a crew bringing the next
+      // load at once would make it say so after every load), and again only after it was armed.
+      let emptySince = was && was.gen === gen ? was.emptySince : -1, told = was && was.gen === gen ? was.told : false;
+      if (armed || !e.ready || e.fired === 0) { emptySince = -1; told = false; }
+      else if (emptySince < 0) emptySince = world.tick;
       if (was && was.gen === gen) {
         if (!was.ready && e.ready) say(`Your ${name} is ready`, e.x + 0.5, e.y + 0.5);
-        if (e.ready && was.armed && !armed && e.fired > 0) say(`Your ${name} is out of ammunition`, e.x + 0.5, e.y + 0.5);
+        if (emptySince >= 0 && !told && world.tick - emptySince >= EMPTY_TICKS) { say(`Your ${name} is out of ammunition`, e.x + 0.5, e.y + 0.5); told = true; }
       }
-      seen.set(e.slot, { gen, ready: e.ready, armed, shotsLeft: e.shotsLeft, kind: e.kind, x: e.x, y: e.y });
+      seen.set(e.slot, { gen, ready: e.ready, armed, shotsLeft: e.shotsLeft, kind: e.kind, x: e.x, y: e.y, emptySince, told });
     }
     for (const [slot, was] of seen) {
       if (alive.has(slot) && seen.get(slot).gen === en.gen[slot]) continue;
@@ -278,7 +315,7 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
   }
 
   return {
-    update, pick, select, runner, element: line,
+    update, pick, select, runner, crew, element: line,
     get selected() { const e = selected(); return e ? e.slot : -1; },
     /** For the automated checks: the words on the line now. */
     get lineText() { return line.hidden ? '' : line.textContent.replace(/\s+/g, ' ').trim(); },

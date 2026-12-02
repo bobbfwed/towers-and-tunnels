@@ -21,10 +21,27 @@ import { ENGINES } from '../sim/constants.js';
 
 const Q = Math.PI / 4;
 
-/** Three boxes turned a third of a right angle apart: a twelve-sided wheel or drum (axle along x). */
-function wheel(x, y, z, r, w, colour) {
+/** A drum (the winch): three boxes turned a third of a right angle apart (axle along x). */
+function drum(x, y, z, r, w, colour) {
   const d = r * 2 * 0.8;
   return [0, 1, 2].map((k) => ({ at: [x, y, z - d / 2], size: [w, d, d], pitch: (k * Q * 2) / 3, colour }));
+}
+
+/**
+ * A spoked wheel (axle along x) of radius r round (y, z): a rim of eight short boards, each
+ * tangent to the circle, two crossed spokes and a hub. (Square boxes turned against each other
+ * make a star, not a wheel.)
+ */
+function wheel(x, y, z, r, w, colour) {
+  const parts = [], t = r * 0.24, len = 2 * r * Math.tan(Math.PI / 8) + t * 0.5;
+  for (let k = 0; k < 8; k++) {
+    const a = k * Q, my = y - r * Math.sin(a), mz = z + r * Math.cos(a);
+    parts.push({ at: [x, my, mz - t / 2], size: [w, len, t], pitch: a, colour });
+  }
+  parts.push({ at: [x, y, z - r], size: [w * 0.6, t * 0.7, r * 2], pitch: Q, colour: 'plank' });
+  parts.push({ at: [x, y, z - r], size: [w * 0.6, t * 0.7, r * 2], pitch: -Q, colour: 'plank' });
+  parts.push({ at: [x, y, z - r * 0.22], size: [w * 1.4, r * 0.44, r * 0.44], colour: 'iron' });
+  return parts;
 }
 
 function catapult() {
@@ -47,7 +64,7 @@ function catapult() {
     { at: [0, 0.22, 1.08], size: [0.36, 0.2, 0.2], colour: 'team' },                           // the pad
     // The axle the arm turns on, and the winch at the back.
     { at: [0, -0.3, 0.27], size: [0.9, 0.1, 0.1], colour: 'iron' },
-    ...wheel(0, -0.82, 0.42, 0.11, 0.62, 'plankDark'),
+    ...drum(0, -0.82, 0.42, 0.11, 0.62, 'plankDark'),
     // Four wheels.
     ...wheel(-0.56, -0.58, 0.24, 0.24, 0.08, 'wheel'), ...wheel(0.56, -0.58, 0.24, 0.24, 0.08, 'wheel'),
     ...wheel(-0.56, 0.58, 0.24, 0.24, 0.08, 'wheel'), ...wheel(0.56, 0.58, 0.24, 0.24, 0.08, 'wheel'),
@@ -84,7 +101,7 @@ function trebuchet() {
     { at: [-0.58, 0, 2.26], size: [0.2, 0.24, 0.16], colour: 'iron' },
     { at: [0.58, 0, 2.26], size: [0.2, 0.24, 0.16], colour: 'iron' },
     // The winch at the back, and the trough the sling lies in.
-    ...wheel(0, -1.0, 0.48, 0.13, 0.9, 'plankDark'),
+    ...drum(0, -1.0, 0.48, 0.13, 0.9, 'plankDark'),
     { at: [0, -1.28, 0.26], size: [0.32, 0.6, 0.06], colour: 'plankDark' },
     // A pennant on top in the owner's colour.
     { at: [0.58, 0, 2.4], size: [0.05, 0.05, 0.75], colour: 'pole' },

@@ -40,9 +40,10 @@ first thing to read and the first thing to update when something is decided.
 | 2026-12-01 | 0.0.05 | **Milestone 5a, the rules, built:** health and blows; spears and swords that wear out; every worker defends itself; Make weapon, Fight, Guard here and Attack (door, walls, keep, huts, anything); a keep is taken when enemy fighters hold it for 30 seconds with no defending fighter there; a beaten player's workers stand still and its commands are refused; the match ends when one castle is left. A broken door now leaves rubble one high, so attackers can walk in. 297 tests, one page-side test failing until the drawing package adds icons. Noted for tuning: fighting is lethal and favours whoever stands still. |
 | 2026-12-01 | 0.0.05 | **Milestone 5b, the rules, built:** catapults and trebuchets assembled where a worker stands; three settings per weapon and a hidden character per weapon (its own strength and angle error); Make ammunition (plain shot, fire pots), Supply weapon, Carry orders (the runner: the only way settings change), Fire siege weapon (crew, count, ammunition); shots that fly an arch and hit whatever solid is in the way; wear; reinforced ground (packed rock that ordinary shots do not crater) as a choice of Reinforce castle. 324 tests, two page-side tests failing until the drawing package adds icons. Noted for tuning: shots land about a tile long on flat ground; craters on the road strand walkers; in a benchmark with 12 weapons firing for 150 seconds the keeps were down to 440 and 170 of 2000 health. |
 | 2026-12-01 | 0.0.05 | **Milestone 5, drawing and interface, mostly built; stopped and pushed at the owner's request.** On screen and working: icons and editor choosers for every new step, with Fight and Siege groups; the Carry orders chooser (compass, degrees dial, strength slider) with an "as ordered" line that shows only what the orders say; spears and swords in the hand, strikes, health bars, deaths; a countdown ring at a keep being held; catapult and trebuchet models, shots with shadow and trail, hits, rings where each weapon's last shot landed; reinforced ground as fitted stones; a selectable weapon with its own line; a Siege part in the roster; messages; the end-of-match panel; two more starter scrolls (Gate guard, Siege crew); a stand-in opponent that posts three gate guards after four minutes and raids with three spearmen after eight (an untouched player 0 ends ten minutes with 28, 18 and 27 workers on seeds 1 to 3, and loses its door on seed 2). 335 tests pass; controls 77 of 77 on desktop, 55 of 56 at phone size (the sword button of the Make weapon chooser was not found by the check; not yet looked into). **Still open:** most of the pictures of the new things (so they are built but not yet judged by eye), a siege played through by the page's own controls, the measurements on the graphics card; list in `.claude/briefs/m5-ui-handover.md` on the owner's machine. |
+| 2026-12-02 | 0.0.06 | **Milestone 5 complete.** The pictures of fighting and siege were looked at and improved (deaths, strikes at walls, crews beside their weapon, phone layouts). A fault on phones is fixed: a message lying over the editor took the tap meant for a chooser. A siege was played through the page's own controls (guards, a catapult beside the road, ammunition, a crew, three runners: 12 shots, the first already inside the enemy castle), and two whole matches, one won and one lost, with the end panel right both times. A selected weapon now has a "Crew's scroll" button that writes a scroll leading to that weapon and back. The starter Miner no longer digs its ramp along the road to the enemy. 336 tests; controls 78 of 78 on desktop and 57 of 57 at phone size. What playing showed about balance is under "Open questions" (23 to 27). |
 
-Next step: close the open points of milestone 5's drawing and interface (last row above),
-then tune fighting and siege by playing, then milestone 6 (fog of war and the minimap).
+Next step: the owner's answers on balance (open questions 23 to 27), then milestone 6 (fog
+of war and the minimap), 7 (the bot and replays) and the first playable version.
 
 ---
 
@@ -629,6 +630,8 @@ program itself spends per frame, which shows how much room is left.
 | 2026-12-01, 0.0.05 | One tick with castles of pieces, 800 workers on every directive, a blast on a castle every 100 ticks, in Node | 0.06 to 0.07 ms average, 0.5 ms worst; one support check of all standing pieces 0.002 ms |
 | 2026-12-01, 0.0.05 | One tick with fighting: 400 workers a castle, half of them with spears sent at each other, in Node | 0.04 ms average, 0.27 ms worst |
 | 2026-12-01, 0.0.05 | One tick with siege: 800 workers, 12 weapons firing, shots in flight, in Node | 0.065 ms average, 1.2 ms worst |
+| 2026-12-02, 0.0.06 | Benchmark page, 160 map, 200 workers, seven runs (after castles, fighting and siege were added to the drawing) | the page's own work per frame: median 0.32 ms, range 0.23 to 0.60 (the four quiet runs 0.23 to 0.32; before castles 0.19 to 0.25); one tick: median 0.09 ms; 78 draw calls; 60 frames a second in every run |
+| 2026-12-02, 0.0.06 | Game page: a fight of 40 workers with two weapons firing, 600 frames | 47 draw calls in every frame; the page's own work: median 0.20 ms, 0.50 ms at the 95th percentile, 1.3 ms worst; 60 frames a second |
 | 2026-11-29, 0.0.02 | Benchmark page (surface mode) after the underground views were added | unchanged: 60 frames a second, 86,000 triangles, 75 draw calls |
 
 **On a phone** (the owner's, 2026-11-29, release 0.0.02 from the published site; graphics chip
@@ -850,6 +853,30 @@ None of these blocks milestone 1. Each is answered by the milestone it belongs t
 16. **More directives worth having?** Candidates: build ladder, build bridge, fill hole, scout
     (walk until something new is seen, then come home), follow another worker, a "do this only
     if" condition (for example "if stock of wood is below 50").
+
+**What playing milestone 5 showed** (2026-12-02; observations with numbers, nothing retuned yet)
+
+23. **Aiming was too easy in the first played siege.** Orders worked out from the range
+    printed in the chooser put the first shot inside the enemy castle, and two corrections
+    brought the shots onto the keep. The owner wants several tries before a castle is hit.
+    Recommendation: widen each weapon's own character (strength 70% to 130% instead of 80% to
+    120%, angle error up to 10 degrees instead of 6), and take the ranges in tiles out of the
+    chooser's text, so that the first orders are a guess.
+24. **A catapult barely hurts a keep; fists do.** A catapult shot takes about 9 of a keep's
+    2000 health (37 shots: 2000 to 1670), while ten workers with bare hands punch a keep down
+    in about two and a half minutes. Recommendation: bare hands do nothing to stone pieces
+    (keep, towers, stone walls) and little to the door; a shot does several times more to the
+    piece it hits; a keep then falls to bombardment or undermining, as the plan says, and to
+    being held.
+25. **Striking the keep costs the attackers their hold.** Spears wear out after 40 blows, and
+    a worker without a weapon does not count toward holding a keep. Recommendation: with 24 in
+    place nobody needs to strike a keep; keep the rule.
+26. **The stand-in opponent can never win** (its raids break the door and go home), and an
+    undefended castle loses up to 9 workers and its door to the first raid. This is for the
+    real bot (milestone 7) to settle; until then the raids stay small.
+27. **Stone is short early** (only 3 of 6 workers could be given a spear after five minutes),
+    and everyone attacking one target stands on one tile. Recommendation: a little more stone
+    in the start stock; leave the crowding, it is cheap and reads as a mob.
 
 Answered and removed from this list: how the world is seen (3D); whether lists are saved and
 shared by name (yes: scrolls); which phones (higher-end only); how the camera turns (freely);

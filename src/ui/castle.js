@@ -11,7 +11,7 @@
 //   - "Your door has fallen" when the door breaks.
 // Nothing here changes the world. Everything is written to the page only when it changed.
 
-import { PIECES, RESOURCES, PIECE_DOOR, TICKS_PER_SECOND } from '../sim/constants.js';
+import { PIECES, RESOURCES, PIECE_DOOR, PIECE_KEEP, TICKS_PER_SECOND } from '../sim/constants.js';
 import { FX_ARC } from '../render/effects.js';
 import { castleInfo, createCastleInfo, listRuins } from '../sim/roster.js';
 import { P_STANDING } from '../sim/piece-store.js';
@@ -195,7 +195,7 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam, 
     }
     if (!mine) return;
     const at = (ev) => [ev.x + ev.sx / 2, ev.y + ev.sy / 2];
-    if (mine === 1) { const [x, y] = at(first); say(first.kind === PIECE_DOOR ? 'Your door has fallen' : pieceMessage(first), x, y); return; }
+    if (mine === 1) { const [x, y] = at(first); say(first.kind === PIECE_DOOR ? 'Your door has fallen' : first.kind === PIECE_KEEP ? 'Your keep has fallen' : pieceMessage(first), x, y); return; }
     const [x, y] = at(first);
     say(`${mine} pieces of your castle have fallen`, x, y);
   }
