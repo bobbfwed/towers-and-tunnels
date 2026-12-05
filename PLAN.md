@@ -99,6 +99,16 @@ The owner played 0.1.00 and decided:
   press "Resume" afterwards.
 - **Workers do not walk in lockstep.** Each worker has its own, slightly different walking
   pace, and workers on the same tile are drawn apart, so ten workers never look like one.
+- **A keep always makes workers, for nothing,** so a player whose workers are all dead can
+  play on. The wait depends on the crowd: 15 seconds with no workers, 30 seconds with 5, 5
+  minutes with 50, 30 minutes with 99, straight lines between. Food still buys workers
+  besides. **The worker cap is 100** (was 30, raised by stone). Open: what stone brought to
+  the keep should do now (section 9).
+- **A log of recent events,** with the reason whenever a worker gives something up, that the
+  owner can save and send, so a fault can be replayed and found.
+- **A Move that meets a barrier is over, not failed:** the list goes on with the next step
+  (decided for the owner after his guards walked to the enemy door, turned around and went
+  home instead of attacking; the true cause is being looked for).
 - **The quick order "Turn around" is removed:** with rounds it does the same as "Go home".
 - Faults to fix: "Follow the diggers" followed the worker clicked earlier instead of the
   selected scroll's workers; the camera following a digger moves in jerks.
@@ -981,6 +991,10 @@ None of these blocks milestone 1. Each is answered by the milestone it belongs t
 16. **More directives worth having?** Candidates: build ladder, build bridge, fill hole, scout
     (walk until something new is seen, then come home), follow another worker, a "do this only
     if" condition (for example "if stock of wood is below 50").
+
+28. **What should stone brought to the keep do, now that the worker cap is 100 from the
+    start?** (asked 2026-12-05) It used to raise the cap. Recommendation: it strengthens the
+    keep (more health), which fits a game decided by siege.
 
 **What playing milestone 5 showed** (2026-12-02). The owner accepted all five recommendations
 on 2026-12-04; they were built with the rework to jobs and rounds (0.0.07), and the real bot
