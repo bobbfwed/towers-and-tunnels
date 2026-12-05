@@ -3,13 +3,13 @@
 // deletion, custom scrolls, the gate scroll and spawning, the quick orders and the log.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import { TRAIL_MAX,
   LEVELS, DIRT, AIR, DIR_E, DIR_W, DIR_N, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, MAX_STEPS,
   MAX_SCROLLS, NAME_MAX, LIST_MAIN, RES_WOOD, W_NONE, STONE, DIG_DOWN, DIG_UP, MATERIALS, RESOURCES,
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_DROP, D_REPEAT, DIRECTIVES } from '../src/sim/directive-table.js';
 import { createWorld, finishBulk, setCell, getCell, addStore, cloneWorld } from '../src/sim/world.js';
-import { spawnWorker, killWorker, workerHandle, workerFromHandle, SCROLL_NONE } from '../src/sim/workers.js';
+import { spawnWorker, killWorker, workerHandle, workerFromHandle, SCROLL_NONE, trailStep } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand, replayCommands } from '../src/sim/commands.js';
 import { findScroll } from '../src/sim/scrolls.js';
@@ -96,7 +96,9 @@ test('createScroll is refused, with nothing changed, for each kind of invalid in
   refused(w, null, 'not an object');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[99, 0, 0, 0, 0, 0]]) }, 'unknown directive');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[-1, 0, 0, 0, 0, 0]]) }, 'negative directive');
-  refused(w, { t: 'createScroll', p: 0, scroll: scroll([move(8)]) }, 'direction out of range');
+  // Jobs and rounds: Move's direction 8 is "keep going" (DIR_KEEP); 9 is out of range.
+  refused(w, { t: 'createScroll', p: 0, scroll: scroll([move(9)]) }, 'direction out of range');
+  refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_DIG, 8, 2, 0, 0, 0]]) }, 'Dig has no "keep going"');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_MOVE, 0, 2, 0, 0, 0]]) }, 'follow path out of range');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_COLLECT, RESOURCES.length, 0, 0, 0, 0]]) }, 'resource out of range');
   refused(w, { t: 'createScroll', p: 0, scroll: scroll([[D_DIG, 0, 0, 0, 0, 0]]) }, 'slope DIG_NONE');
@@ -385,7 +387,8 @@ test('the command log records accepted commands only, with their tick, and repla
 test('stateChecksum covers stock, stores, scrolls (names too), gate scrolls, rules and the new worker fields', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
-  const i = spawnWorker(w, 0, 10, 8, DIR_N);
+  // At home (jobs and rounds: a worker away from home would walk home first).
+  const i = spawnWorker(w, 0, 6, 8, DIR_N);
   assert.ok(applyCommand(w, { t: 'createScroll', p: 0, scroll: scroll([move(DIR_E), wait(50)]) }));
   assert.ok(applyCommand(w, { t: 'assign', p: 0, id: 1, workers: [workerHandle(w, i)] }));
   run(w, 5);
@@ -411,6 +414,15 @@ test('stateChecksum covers stock, stores, scrolls (names too), gate scrolls, rul
     (c) => { c.workers.repeat[i * 48 + 5] = 2; },
     (c) => { c.workers.action[i] = 1; },
     (c) => { c.workers.followPath[i] = 1; },
+    // Jobs and rounds.
+    (c) => { c.scrolls[0].want = 3; },
+    (c) => { c.workers.homeWhy[i] = 1; },
+    (c) => { c.workers.homeCompass[i] = 1; },
+    (c) => { c.workers.resumeList[i] = 2; },
+    (c) => { c.workers.handBlows[i] = 2; },
+    (c) => { trailStep(c.workers, i, 2); },
+    (c) => { trailStep(c.workers, i, 3); },
+    (c) => { trailStep(c.workers, i, 2); c.workers.trail[i * TRAIL_MAX] = 5; },
   ];
   const sums = new Set([base]);
   for (const change of changes) {

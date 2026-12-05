@@ -7,11 +7,11 @@ import {
   LEVELS, DIRT, STONE, IRON_ORE, AIR, OBJ_PINE, OBJ_LEAF_TREE, OBJ_STUMP, OBJ_PILE, DIR_N, DIR_E,
   DIR_S, DIR_W, DIG_DOWN, DIG_LEVEL, DIG_NONE, W_FALL, RES_WOOD, RES_STONE, RES_IRON_ORE,
   RESOURCES, LOAD_MAX, GATHER_TICKS, HANDOVER_TICKS, LIST_MAIN, LIST_DONE, LIMIT_NONE,
-  LIMIT_TICKS, LIMIT_TILES, WALK_TICKS,
+  LIMIT_TICKS, LIMIT_TILES, WALK_TICKS, ROUND_RETRY_TICKS, STUCK_SHOW,
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
-import { createWorld, finishBulk, setCell, getCell, addObject, objectAt, addStore } from '../src/sim/world.js';
-import { spawnWorker, workerHandle } from '../src/sim/workers.js';
+import { createWorld, finishBulk, setCell, getCell, addObject, objectAt, addStore, removeObject } from '../src/sim/world.js';
+import { spawnWorker, workerHandle, HOME_RETRY, HOME_ROUND, HOME_NONE } from '../src/sim/workers.js';
 import { stepWorld } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 
@@ -347,18 +347,28 @@ test('Drop here makes a pile, a second drop grows it, and a tree on the tile sen
   assert.equal(w.objects.type[objectAt(w, 20, 8)], OBJ_PINE);
 });
 
-test('Drop here with no room anywhere cannot be done: the worker walks on and drops where it can', () => {
+// Jobs and rounds (2026-12-04) changed this: a step that cannot be done, with no "when stuck"
+// list, gives the round up (it used to walk on). Here the player has no castle, so the worker is
+// home where it stands: it waits ROUND_RETRY_TICKS and tries its round again, until there is room.
+test('Drop here with no room anywhere cannot be done: the round is given up and tried again after the wait', () => {
   const w = flatWorld();
   for (let y = 7; y <= 9; y++) for (let x = 9; x <= 11; x++) addObject(w, OBJ_PINE, x, y, 5);
   const i = spawnWorker(w, 0, 10, 8, DIR_E);
-  w.workers.loadRes[i] = RES_WOOD; w.workers.loadAmount[i] = 2;
+  const ws = w.workers;
+  ws.loadRes[i] = RES_WOOD; ws.loadAmount[i] = 2;
   give(w, i, [drop(1), wait(1000)]);
-  stepWorld(w);
-  assert.ok(w.workers.stuckTimer[i] > 0, 'marked stuck');
-  assert.equal(w.workers.moving[i], 1, 'walks on the way it faces');
-  runUntil(w, () => w.workers.step[i] === 1);
-  assert.equal(w.workers.x[i], 11, 'on the next tile, east, a free neighbour turned up');
-  assert.equal(w.objects.type[objectAt(w, 12, 7)], OBJ_PILE);
+  let tries = 0;
+  for (let t = 0; t < 5 * ROUND_RETRY_TICKS + 2; t++) {
+    stepWorld(w);
+    if (ws.stuckTimer[i] === STUCK_SHOW) tries++;
+    assert.equal(ws.moving[i], 0, 'it never walks');
+  }
+  assert.ok(tries >= 5 && tries <= 6, `one try per ROUND_RETRY_TICKS (${tries} tries)`);
+  assert.equal(ws.homeWhy[i], HOME_RETRY, 'waiting at home to try again');
+  removeObject(w, objectAt(w, 11, 8));
+  runUntil(w, () => ws.step[i] === 1, ROUND_RETRY_TICKS + HANDOVER_TICKS + 2);
+  assert.equal(w.objects.type[objectAt(w, 11, 8)], OBJ_PILE, 'the first free tile clockwise from north');
+  assert.equal(ws.x[i], 10);
 });
 
 test('Go home across open ground faces the gate afresh on every tile and reaches it', () => {
@@ -439,34 +449,49 @@ test('steps that all end at once cannot hang the game: at most MAX_STEPS end in 
   assert.equal(w.workers.x[i], 10, 'it never walks, and the game goes on');
 });
 
-test('"when complete" runs once, then the worker goes home and waits there, idle', () => {
+// Jobs and rounds (2026-12-04) changed these two: a finished list ends the round; the worker walks
+// home the way it came and starts the list again (it used to go home and wait, idle).
+test('"when complete" runs once a round; then the worker walks home over its trail and the next round starts', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
   const i = spawnWorker(w, 0, 6, 8, DIR_N);
   give(w, i, [move(DIR_E, 0, LIMIT_TILES, 3)], [], [move(DIR_E, 0, LIMIT_TILES, 4)]);
   const ws = w.workers;
   let maxX = 0;
-  runUntil(w, () => { if (ws.x[i] > maxX) maxX = ws.x[i]; return ws.idle[i] === 1; });
-  assert.equal(maxX, 13, '3 tiles, then 4 in "when complete"');
+  runUntil(w, () => { if (ws.x[i] > maxX) maxX = ws.x[i]; return ws.homeWhy[i] === HOME_ROUND; });
+  assert.equal(maxX, 13, '3 tiles, then 4 in "when complete" (a round starts facing out of the castle)');
   assert.equal(ws.list[i], LIST_DONE);
-  assert.equal(ws.homeward[i], 0);
-  assert.ok(ws.x[i] <= 7, 'waiting at the gate');
-  run(w, 300);
-  assert.ok(ws.x[i] <= 7 && ws.idle[i] === 1, 'and stays there');
-  assert.equal(ws.moveTicks[i], 0);
+  assert.equal(ws.trailLen[i], 7);
+  runUntil(w, () => ws.homeWhy[i] === HOME_NONE);
+  assert.equal(ws.x[i], 7, 'home: within STORE_REACH of the gate');
+  assert.equal(ws.trailLen[i], 0, 'the trail is emptied');
+  assert.equal(ws.list[i], LIST_MAIN);
+  assert.equal(ws.step[i], 0, 'the next round starts from the first step');
+  maxX = 0;
+  runUntil(w, () => { if (ws.x[i] > maxX) maxX = ws.x[i]; return ws.homeWhy[i] === HOME_ROUND; });
+  assert.equal(maxX, 14, 'the same seven tiles again, from where it stood');
+  assert.equal(ws.idle[i], 0);
 });
 
-test('a finished list with an empty "when complete" walks home, then is idle at the gate', () => {
+test('a finished list with an empty "when complete" walks home the way it came and starts again; never idle', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
   const i = spawnWorker(w, 0, 6, 8, DIR_N);
   give(w, i, [move(DIR_E, 0, LIMIT_TILES, 10)]);
   const ws = w.workers;
-  runUntil(w, () => ws.homeward[i] === 1);
+  runUntil(w, () => ws.homeWhy[i] === HOME_ROUND);
   assert.equal(ws.x[i], 16);
-  assert.equal(ws.idle[i], 0, 'on its way, not yet idle');
-  runUntil(w, () => ws.idle[i] === 1);
+  runUntil(w, () => ws.homeWhy[i] === HOME_NONE);
   assert.equal(ws.x[i], 7);
   assert.equal(ws.homeward[i], 0);
   assert.notEqual(ws.scroll[i], -1, 'it still follows its scroll');
+  let idle = 0, rounds = 0, last = ws.homeWhy[i];
+  for (let t = 0; t < 1000; t++) {
+    stepWorld(w);
+    if (ws.idle[i] !== 0) idle++;
+    if (ws.homeWhy[i] === HOME_ROUND && last !== HOME_ROUND) rounds++;
+    last = ws.homeWhy[i];
+  }
+  assert.equal(idle, 0, 'never idle');
+  assert.ok(rounds >= 3, `round after round (${rounds})`);
 });

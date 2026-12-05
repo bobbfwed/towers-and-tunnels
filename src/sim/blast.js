@@ -6,6 +6,8 @@
 // Pieces (milestone 4) are not cut: a blast damages every piece that has a cell inside its radius,
 // once however many of its cells are there, by the radius times a number by material (wood takes
 // twice what stone takes). A piece whose health runs out breaks into rubble where it stands.
+// Balance of 2026-12-04: a siege shot passes `hit`, and the piece whose cell the shot landed in
+// takes that (twice for wood) instead of the blast's damage; the others in the radius as before.
 //
 // Milestone 5b. Packed rock (a material with `packed`: ground reinforced round a keep) goes only
 // strictly within a quarter of the radius (rounded down), with no ragged edge: a crater of radius
@@ -15,7 +17,7 @@
 
 import {
   LEVELS, AIR, MATERIALS, HARDNESS_NEVER, BLAST_SOFT_HARDNESS, BLAST_RAGGEDNESS, BLAST_SALT,
-  W_NONE, ENGINE_BLAST_DAMAGE,
+  W_NONE, ENGINE_BLAST_DAMAGE, RES_WOOD, PIECE_HIT_WOOD_PCT,
 } from './constants.js';
 import { hash3 } from './rng.js';
 import { setCell, objectAt, removeObject, clearPath } from './world.js';
@@ -33,16 +35,20 @@ const SOFT2 = BLAST_SOFT_HARDNESS * BLAST_SOFT_HARDNESS;
 const PACKED = Uint8Array.from({ length: 256 }, (_, m) => (m < MATERIALS.length && MATERIALS[m].packed ? 1 : 0));
 const JITTER_SPAN = BLAST_RAGGEDNESS * 2 + 1;
 // The pieces one blast has hit so far, so each is damaged once (grown if ever too small).
-let hit = new Int32Array(32);
+let hitList = new Int32Array(32);
 
 /**
  * Removes a rough bowl of cells around (x, y, z). Objects standing on tiles whose ground was
  * removed, or whose foot is within the radius, are removed too, and so are workers whose feet or
  * head is within the radius. Returns the number of cells removed.
  */
-export function blast(world, x, y, z, radius) {
+export function blast(world, x, y, z, radius, hit = 0) {
   x |= 0; y |= 0; z |= 0; radius |= 0;
   if (radius <= 0) return 0;
+  // A siege shot (hit > 0): the piece whose cell it landed in takes `hit` (wood: more) instead of
+  // the blast's damage.
+  const direct = hit > 0 && z > 0 && z < LEVELS && x >= 0 && y >= 0 && x < world.width && y < world.height
+    ? pieceAtCell(world, x, y, z) : -1;
   const width = world.width, height = world.height;
   const cells = world.cells, top = world.top;
   const r2 = radius * radius;
@@ -104,19 +110,24 @@ export function blast(world, x, y, z, radius) {
     }
   }
   for (let k = 0; k < hits; k++) {
-    const s = hit[k];
-    damagePiece(world, s, blastDamage(world, s, radius));
+    const s = hitList[k];
+    damagePiece(world, s, s === direct ? directDamage(world, s, hit) : blastDamage(world, s, radius));
   }
   killWorkersInBowl(world, x, y, z, r2);
   return removed;
 }
 
+/** What a siege shot's `hit` does to piece s, the one it landed in (wood takes PIECE_HIT_WOOD_PCT). */
+function directDamage(world, s, hit) {
+  return world.pieces.material[s] === RES_WOOD ? ((hit * PIECE_HIT_WOOD_PCT) / 100) | 0 : hit;
+}
+
 /** Adds piece s to the blast's list unless it is there already. Returns the new count. */
 function notePiece(s, n) {
   if (s < 0) return n;
-  for (let k = 0; k < n; k++) if (hit[k] === s) return n;
-  if (n === hit.length) { const more = new Int32Array(n * 2); more.set(hit); hit = more; }
-  hit[n] = s;
+  for (let k = 0; k < n; k++) if (hitList[k] === s) return n;
+  if (n === hitList.length) { const more = new Int32Array(n * 2); more.set(hitList); hitList = more; }
+  hitList[n] = s;
   return n + 1;
 }
 

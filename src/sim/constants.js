@@ -285,6 +285,10 @@ export const DIR_N = 0, DIR_NE = 1, DIR_E = 2, DIR_SE = 3, DIR_S = 4, DIR_SW = 5
 export const DIR_DX = [0, 1, 1, 1, 0, -1, -1, -1];
 export const DIR_DY = [-1, -1, 0, 1, 1, 1, 0, -1];
 export const DIR_OPPOSITE = [4, 5, 6, 7, 0, 1, 2, 3];
+// Jobs and rounds (2026-12-04): Move's direction has a ninth value, "keep going": the worker does
+// not turn, it keeps the way it faces (with "follow path" set: the owner's "then follow the path
+// for 8 seconds"). Only Move takes it (argument kind 'heading', directive-table.js).
+export const DIR_KEEP = 8;
 
 // Worker states, stored per worker. A dead worker's slot simply becomes free (W_NONE).
 export const W_NONE = 0;   // free slot
@@ -330,6 +334,20 @@ export const LIMIT_TILES_MAX = 1000;  // the longest tile limit
 export const REPEAT_TIMES_MAX = 999;  // Repeat's "times" (0 = for ever)
 export const ASSIGN_MAX = 4096;       // most worker handles in one command
 export const BLAST_RADIUS_MAX = 8;    // the development blast, as a command
+
+// Jobs and rounds (the owner's vision of 2026-12-04, PLAN section 2). A scroll is a job done in
+// rounds: a round starts at home (the tile outside the castle door), runs the list, and ends with
+// the worker walking home by retracing the steps it took, unloading, and starting again.
+// TRAIL_MAX: the steps a worker remembers since it last stood at home (one byte each, the compass
+// direction); when full, the oldest are forgotten and the last stretch home is walked by compass.
+export const TRAIL_MAX = 1024;
+// A worker that gave its round up (a step failed, no "when stuck" list) waits this long at home,
+// after unloading, before it starts the round again: a Take at an empty store does not spin.
+export const ROUND_RETRY_TICKS = 40;
+// Demand: each named scroll's wanted number of workers (scroll.want). WANT_UNMANAGED (-1, the
+// default) leaves the job alone; 0..WANT_MAX steers workers arriving home between jobs.
+export const WANT_UNMANAGED = -1;
+export const WANT_MAX = 999;
 
 // The three lists of a scroll.
 export const LIST_MAIN = 0, LIST_STUCK = 1, LIST_DONE = 2;
@@ -438,7 +456,9 @@ export const PIECES = [
   { key: 'keep', name: 'keep', size: [5, 5, 7], material: RES_STONE, cell: WALL_STONE, health: 2000, cost: 150, group: REPAIR_KEEP, attack: ATTACK_KEEP, rubble: 4 },
   { key: 'tower', name: 'tower', size: [2, 2, 6], material: RES_STONE, cell: WALL_STONE, health: 600, cost: 50, group: REPAIR_TOWERS, attack: ATTACK_WALLS, rubble: 3 },
   { key: 'wall', name: 'stone wall section', size: [4, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 400, cost: 30, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
-  { key: 'door', name: 'door', size: [2, 1, 3], material: RES_WOOD, cell: DOOR, health: 500, cost: 20, group: REPAIR_DOOR, attack: ATTACK_DOOR, rubble: 1 },
+  // Health 1000 (was 500; balance of 2026-12-04): ten spearmen need about a minute, ten workers
+  // with bare hands about three (see HAND_WEAPONS' pieceDamage).
+  { key: 'door', name: 'door', size: [2, 1, 3], material: RES_WOOD, cell: DOOR, health: 1000, cost: 20, group: REPAIR_DOOR, attack: ATTACK_DOOR, rubble: 1 },
   // Built by workers (Build defence), one tile at a time.
   { key: 'palisade', name: 'palisade segment', size: [1, 1, 3], material: RES_WOOD, cell: WALL_WOOD, health: 60, cost: 5, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
   { key: 'segment', name: 'stone wall segment', size: [1, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 200, cost: 5, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
@@ -482,14 +502,24 @@ export const BLOW_TICKS = 10;
 
 // Hand weapons. A worker holds at most one, beside its tool (workers.weapon, workers.weaponBlows).
 // The id is the index (Make weapon's argument; bare hands cannot be made). cost: by resource id.
-// damage: health taken off by one blow (from a worker, a piece or a hut). blows: how many blows a
+// damage: health taken off by one blow (from a worker, a hut or a siege weapon). blows: how many blows a
 // new one lasts; each blow uses one, and at zero it is gone (back to bare hands). Bare hands
 // (blows 0) never wear out. A worker holding a spear or a sword is a FIGHTER (taking a keep).
+// Against pieces (balance of 2026-12-04): hands and hand weapons do nothing to stone pieces (the
+// Attack step does not even choose them); against wooden pieces (door, palisade) a blow takes
+// pieceDamage, but only every pieceEvery-th blow lands (bare hands: 1 every fourth blow). Huts,
+// building sites and siege weapons still take `damage`. The brief's starting points were a spear 1
+// and a sword 2 a blow; with the weapon wearing out at every blow (a spear lasts 40) ten spearmen
+// would need well over two minutes for a door (1000), so a spear does 2 and a sword 4: ten
+// spearmen about a minute, ten workers with bare hands about three.
 export const WEAPON_HANDS = 0, WEAPON_SPEAR = 1, WEAPON_SWORD = 2;
+// The piece materials (resource ids, PIECES' `material`) that hands and hand weapons can damage
+// at all. Pieces of any other material are never chosen by the Attack step.
+export const PIECE_HAND_MATERIALS = [RES_WOOD];
 export const HAND_WEAPONS = [
-  { key: 'hands', name: 'bare hands', cost: [0, 0, 0, 0, 0, 0], damage: 1, blows: 0 },
-  { key: 'spear', name: 'spear', cost: [1, 1, 0, 0, 0, 0], damage: 3, blows: 40 },
-  { key: 'sword', name: 'sword', cost: [1, 0, 0, 0, 0, 1], damage: 5, blows: 120 },
+  { key: 'hands', name: 'bare hands', cost: [0, 0, 0, 0, 0, 0], damage: 1, blows: 0, pieceDamage: 1, pieceEvery: 4 },
+  { key: 'spear', name: 'spear', cost: [1, 1, 0, 0, 0, 0], damage: 3, blows: 40, pieceDamage: 2, pieceEvery: 1 },
+  { key: 'sword', name: 'sword', cost: [1, 0, 0, 0, 0, 1], damage: 5, blows: 120, pieceDamage: 4, pieceEvery: 1 },
 ];
 
 // Taking a keep: while at least one enemy fighter is within KEEP_REACH tiles of a standing keep's
@@ -512,24 +542,31 @@ export const BEATEN_NONE = 0, BEATEN_FALLEN = 1, BEATEN_TAKEN = 2;
 // this many whole degrees either way per shot; scatterPermille: up to this many thousandths of the
 // distance either way. reload: ticks between shots. shots: shots before it is worn out (and
 // breaks). health: what Attack and blasts must take off it. archDiv: the arch's height is the
-// distance divided by this (4: a quarter, a catapult; 2: half, a trebuchet).
+// distance divided by this (4: a quarter, a catapult; 2: half, a trebuchet). pieceHit (balance of
+// 2026-12-04): what a shot does to the castle piece it hits directly (the piece whose cell it
+// landed in), instead of the blast's own damage: this much to stone, PIECE_HIT_WOOD_PCT percent
+// of it to wood, and the ammunition's pieceHitPct on top (a fire pot: half again). A keep (2000)
+// falls to about 45 catapult or 25 trebuchet hits, a stone wall section (400) to about 9 catapult
+// hits. Other pieces inside the blast take the blast's damage as before (PIECE_BLAST_*).
 // ---------------------------------------------------------------------------------------------
 
 export const ENGINE_CATAPULT = 0, ENGINE_TREBUCHET = 1;
 export const ENGINES = [
   { key: 'catapult', name: 'catapult', cost: [30, 0, 0, 0, 0, 0, 0, 0], crew: 2, ammo: 1,
     rangeMin: 10, rangeMax: 40, crater: 2, scatterDeg: 4, scatterPermille: 60, reload: 100,
-    shots: 60, health: 150, archDiv: 4 },
+    shots: 60, health: 150, archDiv: 4, pieceHit: 45 },
   { key: 'trebuchet', name: 'trebuchet', cost: [50, 0, 0, 0, 0, 6, 0, 0], crew: 3, ammo: 2,
     rangeMin: 25, rangeMax: 80, crater: 3, scatterDeg: 2, scatterPermille: 30, reload: 160,
-    shots: 120, health: 300, archDiv: 2 },
+    shots: 120, health: 300, archDiv: 2, pieceHit: 80 },
 ];
+export const PIECE_HIT_WOOD_PCT = 200;    // wood takes twice what stone takes, as blasts do
 export const ENGINE_AMMO_MAX = 20;        // plain shot, and fire pots, a weapon holds (each)
 export const AIM_DEGREES_MAX = 22;        // the degrees setting runs -22..22
 export const STRENGTH_MIN = 1, STRENGTH_MAX = 100, STRENGTH_START = 50;
 // A weapon's own character, drawn evenly from the world's generator when it is finished: its
-// strength factor in percent, and its angle error in whole degrees (either way).
-export const ENGINE_FACTOR_MIN = 80, ENGINE_FACTOR_MAX = 120, ENGINE_ERROR_MAX = 6;
+// strength factor in percent, and its angle error in whole degrees (either way). Widened on
+// 2026-12-04 (was 80 to 120 and 6) so that every weapon needs its own settings.
+export const ENGINE_FACTOR_MIN = 70, ENGINE_FACTOR_MAX = 130, ENGINE_ERROR_MAX = 10;
 // A blast takes this much health per unit of radius from a weapon whose foot is inside it (and
 // removes it outright if the ground under it went).
 export const ENGINE_BLAST_DAMAGE = 40;
@@ -545,11 +582,11 @@ export const SHOT_TICKS_MAX = 2000;
 
 // Ammunition, by index (Make ammunition's argument). res: the resource it is carried and stocked
 // as. cost: by resource id, for one. crater: added to the weapon's crater radius. Fire pots are
-// fired first.
+// fired first. pieceHitPct: percent of the weapon's pieceHit done to the piece it hits directly.
 export const AMMO_SHOT = 0, AMMO_FIREPOT = 1;
 export const AMMUNITION = [
-  { key: 'shot', name: 'plain shot', res: RES_SHOT, cost: [0, 2, 0, 0, 0, 0, 0, 0], crater: 0 },
-  { key: 'firepot', name: 'fire pots', res: RES_FIREPOT, cost: [1, 2, 0, 0, 1, 0, 0, 0], crater: 2 },
+  { key: 'shot', name: 'plain shot', res: RES_SHOT, cost: [0, 2, 0, 0, 0, 0, 0, 0], crater: 0, pieceHitPct: 100 },
+  { key: 'firepot', name: 'fire pots', res: RES_FIREPOT, cost: [1, 2, 0, 0, 1, 0, 0, 0], crater: 2, pieceHitPct: 150 },
 ];
 
 // Reinforce castle's argument (milestone 5b): the pieces (as in milestone 4), or the ground

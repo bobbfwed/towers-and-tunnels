@@ -4,11 +4,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LEVELS, DIRT, AIR, FLAG_PATH, OBJ_PINE, OBJ_LEAF_TREE, DIR_E, DIR_W, DIR_N, RES_WOOD, RES_STONE, RES_FOOD,
-  RESOURCES, LOAD_MAX, STUCK_SHOW, LIST_MAIN, LIST_STUCK, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
+  RESOURCES, LOAD_MAX, STUCK_SHOW, LIST_MAIN, LIST_STUCK, LIST_DONE, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
+  ROUND_RETRY_TICKS,
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
 import { createWorld, finishBulk, setCell, addObject, addStore } from '../src/sim/world.js';
-import { spawnWorker, workerHandle } from '../src/sim/workers.js';
+import { spawnWorker, workerHandle, HOME_GAVE_UP, HOME_RETRY, HOME_NONE } from '../src/sim/workers.js';
 import { stepWorld } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 import { generateMap } from '../src/sim/mapgen.js';
@@ -104,70 +105,81 @@ test('blocked with a "when stuck" list: the list runs, then the step is tried ag
   assert.equal(ws.pacing[i], 0, 'a worker with a "when stuck" list does not pace');
 });
 
-test('blocked without one: it paces the whole way between two far walls, turning only at them', () => {
+// Jobs and rounds (2026-12-04) changed the next three: trouble with no "when stuck" list no longer
+// makes the worker pace; it gives its round up, walks home, waits ROUND_RETRY_TICKS after
+// unloading, and starts the round again. Only trouble on the way home makes it pace.
+test('blocked without one: it gives the round up, walks home, waits, and starts the round again', () => {
   const w = flatWorld();
-  wall(w, 3);
-  wall(w, 40);
-  const i = spawnWorker(w, 0, 20, 8, DIR_N);
-  give(w, i, [move(DIR_E), collect(RES_WOOD)]);   // there is no wood: it walks east for ever
-  stepWorld(w);                                  // (the Move turns it east)
-  const { turns, minX, maxX } = watchTurns(w, i, 2500);
-  assert.equal(minX, 4);
-  assert.equal(maxX, 39);
-  assert.ok(turns.length >= 5, `turned ${turns.length} times`);
-  for (const x of turns) assert.ok(x === 4 || x === 39, `turned only at a wall (at ${x})`);
-  assert.notEqual(w.workers.pacing[i], 0, 'pacing');
-  assert.equal(w.workers.step[i], 1, 'still on its step (Collect)');
-  // The stuck mark is set at every wall and fades STUCK_SHOW ticks later.
+  castle(w, 0, 5, 8);
+  wall(w, 15);
+  const i = spawnWorker(w, 0, 5, 8, DIR_N);
+  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20)]);
   const ws = w.workers;
-  runUntil(w, () => ws.stuckTimer[i] === STUCK_SHOW - 1);
-  assert.ok(ws.x[i] === 4 || ws.x[i] === 39);
+  runUntil(w, () => ws.homeWhy[i] === HOME_GAVE_UP);
+  assert.equal(ws.x[i], 14, 'blocked by the wall');
+  assert.equal(ws.stuckTimer[i], STUCK_SHOW, 'marked stuck');
+  assert.equal(ws.trailLen[i], 9, 'nine steps from home');
+  runUntil(w, () => ws.homeWhy[i] === HOME_RETRY);
+  assert.equal(ws.x[i], 7, 'home, by the way it came');
+  assert.equal(ws.trailLen[i], 0);
+  const waited = runUntil(w, () => ws.homeWhy[i] === HOME_NONE);
+  assert.ok(waited >= ROUND_RETRY_TICKS - 1 && waited <= ROUND_RETRY_TICKS + 1, `it waited ${waited} ticks`);
+  assert.equal(ws.step[i], 0, 'the round starts again from its first step');
+  let minX = 99, maxX = 0, gaveUp = 0, last = 0;
+  for (let t = 0; t < 2000; t++) {
+    stepWorld(w);
+    minX = Math.min(minX, ws.x[i]); maxX = Math.max(maxX, ws.x[i]);
+    assert.equal(ws.pacing[i], 0, 'it never paces');
+    if (ws.homeWhy[i] === HOME_GAVE_UP && last !== HOME_GAVE_UP) gaveUp++;
+    last = ws.homeWhy[i];
+  }
+  assert.equal(minX, 7);
+  assert.equal(maxX, 14);
+  assert.ok(gaveUp >= 10, `round after round (${gaveUp})`);
 });
 
-test('a pacing worker takes the work up as soon as it can: the wall goes, it reaches the wood', () => {
+test('a worker that gave up tries again every round, and does the work once its way is open', () => {
   const w = flatWorld();
-  wall(w, 3);
-  wall(w, 40);
-  addObject(w, OBJ_PINE, 44, 8, 30);
-  const i = spawnWorker(w, 0, 20, 8, DIR_N);
-  give(w, i, [move(DIR_E), collect(RES_WOOD), wait(5000)]);
+  castle(w, 0, 5, 8);
+  wall(w, 15);
+  addObject(w, OBJ_PINE, 20, 8, 30);
+  const i = spawnWorker(w, 0, 5, 8, DIR_N);
+  give(w, i, [move(DIR_E), collect(RES_WOOD)]);
   const ws = w.workers;
   run(w, 1500);
-  assert.equal(ws.loadAmount[i], 0);
-  assert.notEqual(ws.pacing[i], 0);
-  setHeights(w, 40, 0, 40, 31, GROUND);
-  runUntil(w, () => ws.loadAmount[i] === LOAD_MAX);
-  assert.equal(ws.x[i], 43, 'it collected at the tree');
-  assert.equal(ws.pacing[i], 0, 'and is no longer pacing');
-  runUntil(w, () => ws.step[i] === 2);
-  assert.equal(ws.stuckTimer[i], 0, 'finishing a step clears the stuck mark');
+  assert.equal(w.stock[RES_WOOD], 0);
+  setHeights(w, 15, 0, 15, 31, GROUND);
+  runUntil(w, () => w.stock[RES_WOOD] === LOAD_MAX);
+  assert.equal(ws.pacing[i], 0);
+  assert.ok(Math.abs(ws.x[i] - 5) <= 2, 'unloaded at home');
 });
 
-test('Take at a store with empty stock paces away and back, and takes a load once stock arrives', () => {
+test('Take at home with an empty stock does not spin: one try per ROUND_RETRY_TICKS, and a load once stock arrives', () => {
   const w = flatWorld();
-  wall(w, 3);
-  wall(w, 30);
   castle(w, 0, 10, 8);
   const i = spawnWorker(w, 0, 10, 8, DIR_E);
   give(w, i, [take(RES_WOOD), wait(5000)]);
   const ws = w.workers;
-  const { turns, minX, maxX } = watchTurns(w, i, 1200);
-  assert.equal(ws.loadAmount[i], 0);
-  assert.equal(minX, 4);
-  assert.equal(maxX, 29, 'it does not stand at the store: it paces between the walls');
-  for (const x of turns) assert.ok(x === 4 || x === 29);
+  let tries = 0;
+  for (let t = 0; t < 10 * ROUND_RETRY_TICKS; t++) {
+    stepWorld(w);
+    if (ws.stuckTimer[i] === STUCK_SHOW) tries++;
+    assert.equal(ws.x[i], 10, 'it stands at the store');
+  }
+  assert.ok(tries >= 9 && tries <= 11, `one try per ROUND_RETRY_TICKS (${tries} in ${10 * ROUND_RETRY_TICKS} ticks)`);
   w.stock[RES_WOOD] = 7;
-  runUntil(w, () => ws.loadAmount[i] === LOAD_MAX);
-  assert.ok(Math.abs(ws.x[i] - 10) <= 2, 'taken at the store');
+  runUntil(w, () => ws.loadAmount[i] === LOAD_MAX, ROUND_RETRY_TICKS + 20);
   assert.equal(w.stock[RES_WOOD], 2);
   run(w, 2);
   assert.equal(ws.step[i], 1);
 });
 
 test('Take and Collect with the wrong load put it down as a pile first, then go on with the step', () => {
-  // Milestone 3 changed this rule: a wrong load no longer strands the worker.
+  // Milestone 3 changed this rule: a wrong load no longer strands the worker. (Jobs and rounds: a
+  // worker given a scroll at its castle unloads into the stock first, so this world has a store
+  // but no castle, and nothing is unloaded.)
   const w = flatWorld();
-  castle(w, 0, 10, 8);
+  addStore(w, 0, 10, 8);
   w.stock[RES_WOOD] = 50;
   addObject(w, OBJ_LEAF_TREE, 20, 9, 30);
   const a = spawnWorker(w, 0, 10, 8, DIR_E);
@@ -201,18 +213,30 @@ test('a wrong load with no room for a pile: the step cannot be done', () => {
   assert.equal(w.workers.loadAmount[i], 2);
 });
 
-test('trouble inside "when stuck" or "when complete" makes it pace, not start "when stuck" again', () => {
+// Jobs and rounds (2026-12-04): "when stuck" now also serves the "when complete" list; trouble
+// inside "when stuck" itself gives the round up (it used to pace).
+test('trouble inside "when stuck" gives the round up; trouble in "when complete" runs "when stuck" and comes back', () => {
   const w = flatWorld();
-  wall(w, 3);
+  castle(w, 0, 5, 8);
   wall(w, 15);
-  const i = spawnWorker(w, 0, 10, 8, DIR_N);
+  const i = spawnWorker(w, 0, 5, 8, DIR_N);
   give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20)], [move(DIR_E, 0, LIMIT_TILES, 30)]);
   const ws = w.workers;
-  const seen = watchTurns(w, i, 600);
-  assert.equal(ws.list[i], LIST_STUCK);
-  assert.notEqual(ws.pacing[i], 0);
-  assert.equal(seen.minX, 4);
-  assert.equal(seen.maxX, 14);
+  runUntil(w, () => ws.homeWhy[i] === HOME_GAVE_UP);
+  assert.equal(ws.list[i], LIST_STUCK, 'it gave up in "when stuck"');
+  assert.equal(ws.pacing[i], 0);
+  const v = flatWorld();
+  castle(v, 0, 5, 8);
+  wall(v, 15);
+  const j = spawnWorker(v, 0, 5, 8, DIR_N);
+  give(v, j, [wait(1)], [wait(30)], [move(DIR_E, 0, LIMIT_TILES, 20)]);
+  const vs = v.workers;
+  runUntil(v, () => vs.list[j] === LIST_STUCK);
+  assert.equal(vs.x[j], 14);
+  assert.equal(vs.resumeList[j], LIST_DONE, 'it will go back to "when complete"');
+  runUntil(v, () => vs.list[j] === LIST_DONE);
+  assert.equal(vs.step[j], 0, 'the step is tried again');
+  assert.equal(vs.homeWhy[j], HOME_NONE);
 });
 
 test('a worker without a scroll keeps the old behaviour: turns at a wall, no stuck mark', () => {
@@ -324,18 +348,18 @@ test('the classic round: Move (follow path), Collect, Go home, Drop, Repeat; a l
 });
 
 test('the stuck mark is set by trouble and fades after STUCK_SHOW ticks', () => {
-  // Take at a store with an empty stock cannot be done: stuck, and it walks on the way it faces.
+  // Blocked by a wall with a long "when stuck" list: marked at the wall; the mark fades while the
+  // list runs (finishing a step of "when stuck" does not clear it).
   const w = flatWorld();
-  castle(w, 0, 10, 8);
+  wall(w, 15);
   const i = spawnWorker(w, 0, 10, 8, DIR_E);
-  give(w, i, [take(RES_WOOD), wait(1000)]);
-  stepWorld(w);
-  assert.equal(w.workers.stuckTimer[i], STUCK_SHOW);
-  // It meets the same trouble on the two more tiles it walks within the store's reach; after
-  // that, on open ground, the mark fades.
-  run(w, 2 * 10 + STUCK_SHOW + 5);
-  assert.equal(w.workers.stuckTimer[i], 0);
-  assert.equal(DIR_N, 0);
+  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20)], [wait(STUCK_SHOW * 3)]);
+  const ws = w.workers;
+  runUntil(w, () => ws.list[i] === LIST_STUCK);
+  assert.equal(ws.stuckTimer[i], STUCK_SHOW);
+  run(w, STUCK_SHOW);
+  assert.equal(ws.stuckTimer[i], 0);
+  assert.equal(ws.list[i], LIST_STUCK, 'still in its "when stuck" list');
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -390,22 +414,30 @@ test('a tie between two road tiles goes to the one where the road goes on, then 
   assert.equal(w.workers.y[i], 13, 'north, where the road goes on');
 });
 
-test('on the generated map a worker following the road to the other castle never leaves it', () => {
-  for (const seed of [1, 2, 5]) {
-    const w = generateMap({ seed, width: 160, height: 160 });
-    const [c0, c1] = w.castles;
-    const d = compassDir(c0.gateX, c0.gateY, c1.gateX, c1.gateY, DIR_E);
-    const i = spawnWorker(w, 0, c0.gateX, c0.gateY, d);
-    give(w, i, [move(d, 1)]);
-    const ws = w.workers;
-    let px = c0.gateX, py = c0.gateY, steps = 0, arrived = false;
-    for (let t = 0; t < 3000 && !arrived; t++) {
-      stepWorld(w);
-      if (ws.x[i] === px && ws.y[i] === py) continue;
-      px = ws.x[i]; py = ws.y[i]; steps++;
-      if (Math.abs(px - c1.gateX) <= 3 && Math.abs(py - c1.gateY) <= 3) { arrived = true; break; }
-      assert.ok((w.flags[py * w.width + px] & FLAG_PATH) !== 0, `seed ${seed}: off the road at ${px},${py} after ${steps} steps`);
+// Jobs and rounds (2026-12-04): the roads end at the castle doors. From its own home tile (outside
+// its door) a worker told "Move toward the other castle (east or west, the nearest of the eight
+// directions), follow path" arrives within one tile of the enemy door without ever leaving the
+// road. (The exact compass direction between the two home tiles is north-east, one row apart under
+// the half turn, which is not "toward" by angle.)
+test('roads: on seeds 1 to 30, from either door, following the road toward the other castle reaches the enemy door', () => {
+  for (let seed = 1; seed <= 30; seed++) {
+    for (const p of [0, 1]) {
+      const w = generateMap({ seed, width: 160, height: 160 });
+      const me = w.castles[p], foe = w.castles[1 - p], pc = w.pieces, door = foe.door;
+      const d = p === 0 ? DIR_E : DIR_W;
+      const i = spawnWorker(w, p, me.gateX, me.gateY, d);
+      give(w, i, [move(d, 1)], [], [], p);
+      const ws = w.workers;
+      let arrived = false;
+      for (let t = 0; t < 3000 && !arrived; t++) {
+        stepWorld(w);
+        const x = ws.x[i], y = ws.y[i];
+        assert.ok((w.flags[y * w.width + x] & FLAG_PATH) !== 0, `seed ${seed}, castle ${p}: off the road at ${x},${y}`);
+        const dx = Math.max(pc.x[door] - x, 0, x - (pc.x[door] + pc.sx[door] - 1));
+        const dy = Math.max(pc.y[door] - y, 0, y - (pc.y[door] + pc.sy[door] - 1));
+        arrived = Math.max(dx, dy) <= 1;
+      }
+      assert.ok(arrived, `seed ${seed}, castle ${p}: it reached the enemy door`);
     }
-    assert.ok(arrived, `seed ${seed}: it reached the other castle's gate`);
   }
 });

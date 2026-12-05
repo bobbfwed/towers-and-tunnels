@@ -19,6 +19,7 @@ import { spawnWorker, workerHandle } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 import { listBuildings, createWorkerInfo, workerInfo } from '../src/sim/roster.js';
+import { atStore } from '../src/sim/directives.js';
 
 const GROUND = 10;
 const FEET = GROUND + 1;
@@ -152,26 +153,28 @@ test('a second worker arriving beside a site adds to it; one carrying the wrong 
   assert.ok(w.workers.stuckTimer[e] > 0, 'stuck');
 });
 
+// Jobs and rounds (2026-12-04): a worker given a scroll away from home walks home and unloads
+// first, so the worker here starts at home and fetches its stone from the castle on the way out.
 test('a finished storage hut is a store for Drop and Take, with the one shared stock; a blast ends it', () => {
   const w = flatWorld();
   castle(w, 0, 5, 16);
   w.stock[RES_WOOD] = 10;
+  w.stock[RES_STONE] = 4;
   const hut = finished(w, 0, 30, 16, BUILD_STORAGE);
-  const a = spawnWorker(w, 0, 34, 16, DIR_W);
-  w.workers.loadRes[a] = RES_STONE; w.workers.loadAmount[a] = 4;
-  give(w, a, [[D_DROP, 0, 0, 0, 0, 0], [D_TAKE, RES_WOOD, 0, 0, 0, 0], wait(5000)]);
+  const a = spawnWorker(w, 0, 5, 16, DIR_E);
+  give(w, a, [[D_TAKE, RES_STONE, 0, 0, 0, 0], [D_MOVE, DIR_E, 0, 0, LIMIT_TILES, 12],
+    [D_DROP, 0, 0, 0, 0, 0], [D_TAKE, RES_WOOD, 0, 0, 0, 0], wait(5000)]);
   runUntil(w, () => w.workers.step[a] === 2);
+  assert.equal(STOCK(w, 0, RES_STONE), 0, 'took the stone at the castle');
+  runUntil(w, () => w.workers.step[a] === 4);
   assert.ok(w.workers.x[a] >= 28, `at the hut, far from the gate (x ${w.workers.x[a]})`);
   assert.equal(STOCK(w, 0, RES_STONE), 4, 'dropped into the shared stock');
   assert.equal(STOCK(w, 0, RES_WOOD), 5, 'and taken from it');
+  assert.ok(atStore(w, a), 'at a store');
   assert.ok(applyCommand(w, { t: 'blast', x: 30, y: 16, z: GROUND, radius: 2 }));
   assert.equal(w.objects.type[hut], 0, 'the blast took the hut');
   assert.equal(w.stores.length, 1, 'no longer a store');
-  const b = spawnWorker(w, 0, 36, 20, DIR_E);
-  w.workers.loadRes[b] = RES_STONE; w.workers.loadAmount[b] = 2;
-  give(w, b, [[D_DROP, 0, 0, 0, 0, 0], wait(5000)]);
-  run(w, 100);
-  assert.equal(w.workers.loadAmount[b], 2, 'it walks on, nowhere to drop');
+  assert.equal(atStore(w, a), false, 'standing where it was is no longer at a store');
   assert.equal(listBuildings(w, 0).length, 0);
 });
 

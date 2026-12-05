@@ -1,15 +1,15 @@
 // New workers come out of the castle gates (PLAN 4.2), when world.rules switch it on: every
 // rules.spawnTicks ticks, each castle whose owner has fewer than rules.workerCap live workers
 // (milestone 4: below its own cap, the rules' cap raised by the stone its keep was given; see
-// workerCapOf in pieces.js) lets one out at its gate tile, facing away from the keep. It follows the gate scroll
-// (world.gateScroll[owner]) if there is one, otherwise it goes home and waits (it is let out
-// at home, so it waits at once). With rules.workerFood above 0, a worker costs that much food
-// from its owner's stock: with too little food, none comes out. Called by stepWorld after the
-// workers have been stepped.
+// workerCapOf in pieces.js) lets one out at its home tile (outside its door), facing away from the
+// keep. Jobs and rounds (2026-12-04): it comes out with no scroll, at home, so on its first think
+// it takes a job as every worker with no scroll at home does: the managed job shortest of workers
+// by share of its wanted number, else the gate's scroll, else it waits there (directives.js). With
+// rules.workerFood above 0, a worker costs that much food from its owner's stock: with too little
+// food, none comes out. Called by stepWorld after the workers have been stepped.
 
 import { W_NONE, DIR_E, RES_FOOD, RESOURCES } from './constants.js';
 import { spawnWorker } from './workers.js';
-import { findScroll } from './scrolls.js';
 import { assignScroll, compassDir } from './directives.js';
 import { workerCapOf } from './pieces.js';
 import { castleBeaten } from './conquest.js';
@@ -31,7 +31,6 @@ export function spawnFromGates(world) {
     const i = spawnWorker(world, c.owner, c.gateX, c.gateY, compassDir(c.x, c.y, c.gateX, c.gateY, DIR_E));
     if (i < 0) continue;
     if (food > 0) world.stock[store] -= food;
-    const id = world.gateScroll[c.owner];
-    assignScroll(world, i, id >= 0 ? findScroll(world, c.owner, id) : -1);
+    assignScroll(world, i, -1);
   }
 }

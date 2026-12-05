@@ -4,13 +4,17 @@
 // Prints plain lines with the best time of a few runs (for workers: the average and the worst
 // tick) and the final checksum of each run, so two machines can compare both speed and results
 // (the checksums must be equal everywhere).
+// Jobs and rounds (2026-12-04): every scroll is a job done in rounds from the castle door, so the
+// scrolls here lose their Go home, Drop and final Repeat (a Go home stays where a list fetches a
+// second load); the gate only gives jobs to new workers. The trail (the steps a worker walks home
+// by) is measured on its own at the end.
 //
 // Usage: node tools/perf/sim-bench.mjs
 
 import { generateMap } from '../../src/sim/mapgen.js';
 import { setCell, cloneWorld } from '../../src/sim/world.js';
 import { blast } from '../../src/sim/blast.js';
-import { spawnWorker, setWorkerDig, workerHandle } from '../../src/sim/workers.js';
+import { spawnWorker, setWorkerDig, workerHandle, createWorkers, trailStep, HOME_NONE } from '../../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../../src/sim/step.js';
 import { markKnown } from '../../src/sim/known.js';
 import { createRng, rngInt } from '../../src/sim/rng.js';
@@ -148,8 +152,8 @@ for (const [map, count, every] of [[gen160.result, 200, 0], [gen160.result, 800,
 
 // Workers with brains: the 160 map with the gates letting workers out (cap 400 per castle), and
 // two scrolls per player handed out by commands: a wood round (Move toward the forest following
-// the road, Collect wood, Go home, Drop, Repeat) and a mining list (Dig down 12 tiles, Dig level
-// until iron ore, Collect iron ore, Go home, Drop, Repeat). The gate scroll alternates between
+// the road, Collect wood) and a mining round (Dig down 12 tiles, Dig level until iron ore, Collect
+// iron ore); each round ends with the walk home over the trail and the unloading. The gate scroll alternates between
 // the two at every spawn, so about half the workers do each. Only stepWorld is timed. Run once
 // with the default spawning rate (every 40 ticks: about 75 workers per castle after 3,000
 // ticks) and once letting one out every 4 ticks (the cap of 400 per castle is reached).
@@ -176,31 +180,47 @@ function brainRun(map, spawnTicks) {
   for (const c of world.castles) {
     const away = compassDir(c.x, c.y, c.gateX, c.gateY, 2);
     applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name: 'Wood round', colour: 1, main: [
-      [D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0],
-      [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } });
+      [D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0]] } });
     const wood = world.lastScrollId;
     applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name: 'Iron mine', colour: 3, main: [
       [D_DIG, away, DIG_DOWN, 0, LIMIT_TILES, 12], [D_DIG, away, DIG_LEVEL, IRON_ORE, LIMIT_TILES, 30],
-      [D_COLLECT, RES_IRON_ORE, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0],
-      [D_REPEAT, 0, 0, 0, 0, 0]] } });
+      [D_COLLECT, RES_IRON_ORE, 0, 0, 0, 0]] } });
     ids.push([c.owner, wood, world.lastScrollId]);
   }
-  let total = 0, worst = 0;
+  let total = 0, worst = 0, steps = 0, homeward = 0, alive = 0;
+  const px = new Uint16Array(65536), py = new Uint16Array(65536);
   for (let t = 1; t <= BRAIN_TICKS; t++) {
     if (t % spawnTicks === 0) {
       for (const [p, wood, iron] of ids) applyCommand(world, { t: 'gate', p, id: (t / spawnTicks) % 2 ? wood : iron });
     }
+    let ws = world.workers;
+    for (let i = 0; i < ws.count; i++) { px[i] = ws.x[i]; py[i] = ws.y[i]; }
     const t0 = performance.now();
     stepWorld(world);
     const dt = performance.now() - t0;
     total += dt;
     if (dt > worst) worst = dt;
+    // Outside the timing: steps from tile to tile this tick (each one is a trail record), over the
+    // last 1,000 ticks (the castles full).
+    ws = world.workers;
+    if (t > BRAIN_TICKS - 1000) {
+      for (let i = 0; i < ws.count; i++) {
+        if (ws.state[i] === 0) continue;
+        alive++;
+        if (ws.x[i] !== px[i] || ws.y[i] !== py[i]) steps++;
+        if (ws.homeWhy[i] !== HOME_NONE) homeward++;
+      }
+    }
   }
+  brainSteps = steps / 1000;
   const stock = (p) => RESOURCES.map((r, k) => `${r.name} ${world.stock[p * RESOURCES.length + k]}`).join(', ');
   console.log(`${`stepWorld, brains, spawn every ${spawnTicks}`.padEnd(34)} ${ms3(total / BRAIN_TICKS)} ms average, worst ${worst.toFixed(3)} ms, ` +
     `${world.workers.alive} workers at the end, state checksum ${stateChecksum(world)}`);
   console.log(`  final stock: player 0: ${stock(0)}; player 1: ${stock(1)}`);
+  console.log(`  over the last 1,000 ticks: ${(alive / 1000).toFixed(0)} workers, ${(steps / 1000).toFixed(1)} steps from tile to tile a tick, ` +
+    `${(homeward / 1000).toFixed(0)} walking home on average`);
 }
+let brainSteps = 0;
 brainRun(gen160.result, 40);
 brainRun(gen160.result, 4);
 
@@ -221,16 +241,15 @@ function economyRun(map) {
     };
     ids.push([c.owner, [
       make('Wood round', [[D_MAKE_TOOL, TOOL_AXE, 0, 0, 0, 0], [D_MOVE, forestDir(world, c), 1, 0, 0, 0],
-        [D_COLLECT, RES_WOOD, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+        [D_COLLECT, RES_WOOD, 0, 0, 0, 0]]),
       make('Hut builder', [[D_TAKE, RES_WOOD, 0, 0, 0, 0], [D_MOVE, side, 0, 0, LIMIT_TILES, 12],
-        [D_BUILD, BUILD_STORAGE, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+        [D_BUILD, BUILD_STORAGE, 0, 0, 0, 0]]),
       make('Miner', [[D_MAKE_TOOL, TOOL_SHOVEL, 0, 0, 0, 0], [D_DIG, away, DIG_DOWN, 0, LIMIT_TILES, 12],
-        [D_DIG, away, DIG_LEVEL, IRON_ORE, LIMIT_TILES, 30], [D_COLLECT, RES_IRON_ORE, 0, 0, 0, 0],
-        [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+        [D_DIG, away, DIG_LEVEL, IRON_ORE, LIMIT_TILES, 30], [D_COLLECT, RES_IRON_ORE, 0, 0, 0, 0]]),
       make('Smelter crew', [[D_TAKE, RES_STONE, 0, 0, 0, 0], [D_MOVE, (side + 4) & 7, 0, 0, LIMIT_TILES, 8],
-        [D_BUILD, BUILD_SMELTER, 0, 0, 0, 0], [D_TAKE, RES_WOOD, 0, 0, 0, 0], [D_MOVE, (side + 4) & 7, 0, 0, LIMIT_TILES, 8],
-        [D_BUILD, BUILD_SMELTER, 0, 0, 0, 0], [D_SMELT, 0, 0, 0, LIMIT_TICKS, 600], [D_HOME, 0, 0, 0, 0, 0],
-        [D_REPEAT, 0, 0, 0, 0, 0]]),
+        [D_BUILD, BUILD_SMELTER, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_TAKE, RES_WOOD, 0, 0, 0, 0],
+        [D_MOVE, (side + 4) & 7, 0, 0, LIMIT_TILES, 8], [D_BUILD, BUILD_SMELTER, 0, 0, 0, 0],
+        [D_SMELT, 0, 0, 0, LIMIT_TICKS, 600]]),
     ]]);
   }
   let total = 0, worst = 0;
@@ -260,8 +279,9 @@ economyRun(gen160.result);
 // Milestone 4, the castles: the 160 map with its castles, 400 workers per castle (one let out
 // every 4 ticks) on scrolls that use the new directives, and a blast of radius 2 to 4 on a random
 // standing castle piece every 100 ticks (seeded). The gate scroll cycles through: a mason (Take
-// stone, in through the door, Reinforce castle, Take stone, Rebuild damage walls), a fencer (Take wood, walk out, Build defence and Dig
-// moat along a line, repeat) and a wood round to keep wood coming in. Prints the time per tick,
+// stone, in through the door, Reinforce castle, Go home, Take stone, Rebuild damage walls), a
+// fencer (Take wood, walk out, Build defence and Dig moat along a line) and a wood round to keep
+// wood coming in. Prints the time per tick,
 // the pieces standing and broken at the end and the final checksum, then the time of one full
 // support check of every piece.
 function castleRun(map) {
@@ -272,20 +292,25 @@ function castleRun(map) {
   for (const c of world.castles) {
     const away = compassDir(c.x, c.y, c.gateX, c.gateY, 2);
     const back = (away + 4) & 7, side = (away + 2) & 7, other = (away + 6) & 7;
-    const make = (name, main) => {
-      applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name, colour: 0, main } });
+    const make = (name, main, stuck = []) => {
+      applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name, colour: 0, main, stuck } });
       return world.lastScrollId;
     };
     ids.push([c.owner, [
-      make('Mason', [[D_TAKE, RES_STONE, 0, 0, 0, 0], [D_MOVE, back, 0, 0, LIMIT_TILES, 6],
-        [D_REINFORCE, 0, 0, 0, LIMIT_TICKS, 400], [D_TAKE, RES_STONE, 0, 0, 0, 0],
-        [D_REBUILD, REPAIR_WALLS, 0, 0, LIMIT_TICKS, 400], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+      // (Jobs and rounds: home is now outside the door, so 3 tiles in, not 6, and the fence line
+      // runs 3 tiles off the road, where the stream of workers walking out and home does not stand
+      // in the way of every segment.)
+      make('Mason', [[D_TAKE, RES_STONE, 0, 0, 0, 0], [D_MOVE, back, 0, 0, LIMIT_TILES, 3],
+        [D_REINFORCE, 0, 0, 0, LIMIT_TICKS, 400], [D_HOME, 0, 0, 0, 0, 0], [D_TAKE, RES_STONE, 0, 0, 0, 0],
+        [D_REBUILD, REPAIR_WALLS, 0, 0, LIMIT_TICKS, 400]]),
       make('Fencer', [[D_TAKE, RES_WOOD, 0, 0, 0, 0], [D_MOVE, away, 0, 0, LIMIT_TILES, 4],
-        [D_MOVE, side, 0, 0, LIMIT_TILES, 1], [D_DEFEND, DEFENCE_PALISADE, 0, 0, LIMIT_TICKS, 200],
-        [D_MOVE, other, 0, 0, LIMIT_TILES, 1], [D_MOAT, 0, 0, 0, LIMIT_TICKS, 200], [D_HOME, 0, 0, 0, 0, 0],
-        [D_REPEAT, 0, 0, 0, 0, 0]]),
-      make('Wood round', [[D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0],
-        [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+        [D_MOVE, side, 0, 0, LIMIT_TILES, 3], [D_DEFEND, DEFENCE_PALISADE, 0, 0, LIMIT_TICKS, 200],
+        [D_MOVE, other, 0, 0, LIMIT_TILES, 1], [D_MOAT, 0, 0, 0, LIMIT_TICKS, 200]],
+        // When the spot is taken (a segment there already, a worker in the way): one tile on, and
+        // try again (the list of segments grows southward). Without it the fencer would give its
+        // round up and walk home.
+        [[D_MOVE, side, 0, 0, LIMIT_TILES, 1]]),
+      make('Wood round', [[D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0]]),
     ]]);
   }
   let total = 0, worst = 0, blasts = 0;
@@ -343,7 +368,10 @@ function fightRun(map) {
   const ids = [];
   for (const c of world.castles) {
     const other = world.castles.find((o) => o !== c);
-    const toward = compassDir(c.gateX, c.gateY, other.gateX, other.gateY, 2);
+    // East or west, the nearest of the eight directions to the other castle by angle (the compass
+    // direction between the two home tiles is diagonal: they lie one row apart under the half turn,
+    // and with the home tile at the door that diagonal takes the branch road into the wood).
+    const toward = other.x > c.x ? 2 : 6;
     const make = (name, main) => {
       applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name, colour: 0, main } });
       return world.lastScrollId;
@@ -351,8 +379,7 @@ function fightRun(map) {
     ids.push([c.owner, [
       make('Soldier', [[D_MAKE_WEAPON, WEAPON_SPEAR, 0, 0, LIMIT_TICKS, 60], [D_MOVE, toward, 1, 0, LIMIT_TILES, 4],
         [D_FIGHT, 0, 0, 0, 0, 0], [D_REPEAT, 1, 0, 0, 0, 0]]),
-      make('Wood round', [[D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0],
-        [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]),
+      make('Wood round', [[D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0]]),
     ]]);
   }
   let total = 0, worst = 0, fightingMost = 0;
@@ -399,8 +426,7 @@ function siegeRun(map) {
       applyCommand(world, { t: 'createScroll', p: c.owner, scroll: { name, colour: 0, main } });
       return world.lastScrollId;
     };
-    const wood = make('Wood round', [[D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0],
-      [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]);
+    const wood = make('Wood round', [[D_MOVE, forestDir(world, c), 1, 0, 0, 0], [D_COLLECT, RES_WOOD, 0, 0, 0, 0]]);
     applyCommand(world, { t: 'gate', p: c.owner, id: wood });
     const fire = make('Gunner', [[D_FIRE, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]]);
     const toward = Math.sign(kx - c.x);
@@ -436,7 +462,12 @@ function siegeRun(map) {
       for (let i = 0; i < world.workers.count; i++) if (world.workers.state[i] !== 0 && world.workers.crewOf[i] === g.e) n++;
       for (; n < g.crew; n++) {
         const i = spawnWorker(world, g.p, g.x - 1, g.y + n - 1, 2);
-        if (i >= 0) applyCommand(world, { t: 'assign', p: g.p, id: g.fire, workers: [workerHandle(world, i)] });
+        if (i < 0) continue;
+        applyCommand(world, { t: 'assign', p: g.p, id: g.fire, workers: [workerHandle(world, i)] });
+        // A benchmark short cut: the crew is put there as if its round had brought it (handed a
+        // scroll away from home, a worker would first walk home).
+        const ws = world.workers;
+        ws.homeWhy[i] = HOME_NONE; ws.homing[i] = 0; ws.homeward[i] = 0;
       }
     }
   };
@@ -483,6 +514,24 @@ for (let run = 0; run < 4; run++) {
   t0 = performance.now();
   for (let k = 0; k < MARKS; k++) markKnown(markWorld, kp[k], kx[k], ky[k], kz[k]);
   if (run > 0) oldMs = Math.min(oldMs, performance.now() - t0);
+}
+// The trail (jobs and rounds): 1,000,000 steps recorded by 800 workers into their trails (each
+// worker's ring of TRAIL_MAX directions), timed alone; with the steps a tick counted in the brains
+// run above (800 workers, spawn every 4), what the trail costs a tick. Walking home by retracing
+// costs nothing more than walking: one look at the last remembered step instead of a compass.
+{
+  const tw = createWorkers(800);
+  const N = 1_000_000;
+  let bestMs = Infinity;
+  for (let run = 0; run < 4; run++) {
+    for (let i = 0; i < 800; i++) { tw.trailLen[i] = 0; tw.trailHead[i] = 0; }
+    const t0 = performance.now();
+    for (let k = 0; k < N; k++) trailStep(tw, k % 800, (k * 7 + (k >> 10)) & 7);
+    if (run > 0) bestMs = Math.min(bestMs, performance.now() - t0);
+  }
+  const perStep = (bestMs * 1e6) / N; // nanoseconds
+  line('1,000,000 trail steps, 800 workers', bestMs, `   ${perStep.toFixed(1)} ns a step; ${brainSteps.toFixed(1)} steps a tick with 800 workers ` +
+    `(brains run): ${((brainSteps * perStep) / 1000).toFixed(2)} us a tick`);
 }
 line('100,000 markKnown, new bits', newMs, `   ${(newMs * 1000 / MARKS).toFixed(3)} us a call, knownSum ${markWorld.knownSum}`);
 line('100,000 markKnown, already known', oldMs, `   ${(oldMs * 1000 / MARKS).toFixed(3)} us a call`);

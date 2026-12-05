@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { W_NONE, MAX_STEPS, LISTS, LIMIT_TILES, LIMIT_TICKS, DIR_E } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
 import { generateMap } from '../src/sim/mapgen.js';
-import { spawnWorker, workerHandle, SCROLL_RAW } from '../src/sim/workers.js';
+import { spawnWorker, workerHandle, SCROLL_RAW, HOME_NONE, HOME_GO_STEP, HOME_RETRY, HOME_GAVE_UP } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 import {
@@ -94,7 +94,9 @@ test('scrollStepCounts counts the followers on each step of each list', () => {
     scrollStepCounts(w, s, out);
     const slow = new Array(LISTS * MAX_STEPS).fill(0);
     for (let i = 0; i < ws.count; i++) {
+      // Jobs and rounds: walking home (for any reason but a Go home step) is on no step.
       if (ws.state[i] === W_NONE || ws.scroll[i] !== s || ws.idle[i] || ws.homeward[i]) continue;
+      if (ws.homeWhy[i] !== HOME_NONE && ws.homeWhy[i] !== HOME_GO_STEP) continue;
       slow[ws.list[i] * MAX_STEPS + ws.step[i]]++;
     }
     assert.deepEqual([...out], slow, `slot ${s}`);
@@ -121,6 +123,9 @@ test('workerInfo tells what one worker is doing', () => {
     assert.equal(info.halted, ws.halted[i] === 1);
     assert.equal(info.pacing, ws.pacing[i] !== 0);
     assert.equal(info.raw, ws.scroll[i] === SCROLL_RAW);
+    assert.equal(info.homeWhy, ws.homeWhy[i]);
+    assert.equal(info.walkingHome, ws.homeWhy[i] !== HOME_NONE && ws.homeWhy[i] !== HOME_RETRY);
+    assert.equal(info.trailLength, ws.trailLen[i]);
     seen++;
   }
   assert.ok(seen > 40);
@@ -144,9 +149,11 @@ test('cloneForPreview: no workers, no spawning, no recording, and nothing done t
   assert.ok(applyCommand(copy, { t: 'createScroll', p: 0, scroll: { name: '', colour: 0, custom: true, main: [[D_DIG, DIR_E, 1, 0, LIMIT_TILES, 4], [D_MOVE, DIR_E, 0, 0, 0, 0]] } }));
   assert.ok(applyCommand(copy, { t: 'assign', p: 0, id: copy.lastScrollId, workers: [workerHandle(copy, ghost)] }));
   const path = [];
-  for (let t = 0; t < 400; t++) { stepWorld(copy); path.push(copy.workers.x[ghost]); }
+  let gaveUp = false;
+  for (let t = 0; t < 400; t++) { stepWorld(copy); path.push(copy.workers.x[ghost]); if (copy.workers.homeWhy[ghost] === HOME_GAVE_UP) gaveUp = true; }
   assert.ok(Math.max(...path) >= c.gateX + 3, 'the ghost dug its way east');
-  assert.notEqual(copy.workers.pacing[ghost], 0, 'then, blocked at the end of its ramp, it paces');
+  // Jobs and rounds: blocked at the end of its ramp, it gives the round up and walks home (it used to pace).
+  assert.ok(gaveUp, 'then, blocked at the end of its ramp, it gives the round up');
   assert.equal(copy.workers.alive, 1, 'and nothing spawned');
   assert.equal(stateChecksum(w), before, 'the real world is untouched');
 });

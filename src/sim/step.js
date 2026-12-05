@@ -25,6 +25,9 @@
 //   - where a brainless worker would turn around (wall, cliff, map edge, bedrock in a digger's
 //     way), a brained one raises `blocked` and stands, and its brain decides what to do.
 // A worker without a brain walks in its direction and turns around when blocked, as before.
+// Jobs and rounds (2026-12-04): every step from tile to tile a worker with a brain completes goes
+// into its trail (workers.js, trailStep), which it later retraces to walk home; only the compass
+// stretch of a walk home, once the trail ran out, is not recorded.
 //
 // Fighting (milestone 5a, fight.js). Every worker that has a foe (it was struck, or its Fight or
 // Guard step chose an enemy) asks the fight before its brain whenever it decides: it stands and
@@ -48,12 +51,12 @@ import {
 } from './constants.js';
 import { setCell, wearTile } from './world.js';
 import {
-  killWorker, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_RAW, NO_FOE, FIGHT_NONE, FIGHT_STRIKE,
-  FIGHT_CHASE, ACT_NONE, SEEK_NONE,
+  killWorker, NO_STEP, REPEAT_SLOTS, SCROLL_RAW, NO_FOE, FIGHT_NONE, FIGHT_STRIKE,
+  FIGHT_CHASE, ACT_NONE, SEEK_NONE, HOME_NONE, trailStep, trailAt,
 } from './workers.js';
 import { markKnownByWorker } from './known.js';
 import { hash32 } from './rng.js';
-import { think, stepTimeUp, digSpeed, wearShovel, onFightStep } from './directives.js';
+import { think, stepTimeUp, digSpeed, wearShovel, onFightStep, stepClockRuns } from './directives.js';
 import { spawnFromGates } from './spawn.js';
 import { scrollsChecksum } from './scrolls.js';
 import { stepPieces } from './pieces.js';
@@ -82,6 +85,9 @@ const STEP_TICKS = Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7],
   (d) => ((d & 1) === 0 ? WALK_TICKS : WALK_TICKS_DIAGONAL));
 const STEP_TICKS_MAX = 0xffffffff;
 const RES_COUNT = RESOURCES.length;
+// Compass direction by the signs of (dx, dy) of a step: index (sy + 1) * 3 + (sx + 1).
+const COMPASS = Uint8Array.of(7, 0, 1, 6, 0, 2, 5, 4, 3);
+const sign = (v) => (v > 0 ? 1 : v < 0 ? -1 : 0);
 
 /** Advances the whole simulation by one tick. */
 export function stepWorld(world) {
@@ -99,9 +105,8 @@ export function stepWorld(world) {
     // Fight or Guard step).
     if (ws.stuckTimer[i] !== 0) ws.stuckTimer[i]--;
     if (ws.blowTimer[i] !== 0) ws.blowTimer[i]--;
-    if (ws.scroll[i] >= 0 && ws.halted[i] === 0 && ws.idle[i] === 0 && ws.homeward[i] === 0 &&
-      ws.homing[i] !== HOME_ORDER && ws.stepTicks[i] !== STEP_TICKS_MAX && beaten[ws.owner[i]] === 0 &&
-      (ws.fight[i] === FIGHT_NONE || onFightStep(world, i))) ws.stepTicks[i]++;
+    if (ws.scroll[i] >= 0 && ws.stepTicks[i] !== STEP_TICKS_MAX && beaten[ws.owner[i]] === 0 &&
+      stepClockRuns(world, i) && (ws.fight[i] === FIGHT_NONE || onFightStep(world, i))) ws.stepTicks[i]++;
     if (s === W_WALK) stepWalker(world, ws, i);
     else if (s === W_FALL) stepFaller(world, ws, i);
     else if (s === W_DROWN) stepDrowner(world, ws, i);
@@ -452,11 +457,18 @@ function stepWalker(world, ws, i) {
   if (++ws.moveDone[i] < total) return;
   // The step is complete: the worker now belongs to the new tile, looks at it at once and
   // decides its next step in the same tick, so it walks on without a pause.
+  const ox = ws.x[i], oy = ws.y[i];
   ws.x[i] = ws.tx[i]; ws.y[i] = ws.ty[i]; ws.z[i] = ws.tz[i];
   stopMove(ws, i);
+  // Jobs and rounds: a worker with a brain remembers the step (its trail), whatever caused it,
+  // except on the stretch of a walk home it makes by compass once its trail ran out.
+  if (ws.scroll[i] !== SCROLL_RAW && (ws.homeWhy[i] === HOME_NONE || ws.homeCompass[i] === 0)) {
+    trailStep(ws, i, COMPASS[(sign(ws.y[i] - oy) + 1) * 3 + sign(ws.x[i] - ox) + 1]);
+  }
   // The brain counts the tiles walked in its step (for tile limits); pacing does not count, nor
-  // walking toward a foe.
-  if (ws.pacing[i] === 0 && ws.fight[i] === FIGHT_NONE && ws.scroll[i] >= 0 && ws.stepTiles[i] < 65535) ws.stepTiles[i]++;
+  // walking toward a foe, nor walking home.
+  if (ws.pacing[i] === 0 && ws.fight[i] === FIGHT_NONE && ws.scroll[i] >= 0 && ws.homeWhy[i] === HOME_NONE &&
+    ws.stepTiles[i] < 65535) ws.stepTiles[i]++;
   // Feet on the open surface (not in a tunnel under it): the tile wears toward a path.
   if (ws.z[i] === world.top[ws.y[i] * world.width + ws.x[i]] + 1) wearTile(world, ws.x[i], ws.y[i]);
   markKnownByWorker(world, i);
@@ -594,6 +606,12 @@ function mixWorker(ws, i) {
   h = hash32((h + ws.post[i]) | 0);
   h = hash32((h + ws.crewOf[i]) | 0);
   h = hash32((h + ws.crewShots[i]) | 0);
+  // Jobs and rounds: why it walks home, the compass stretch, the list to resume, the bare-hand
+  // blow count, and the trail (its ring position and every remembered step, oldest first).
+  h = hash32(h ^ (ws.homeWhy[i] | (ws.homeCompass[i] << 8) | (ws.resumeList[i] << 16) | (ws.handBlows[i] << 24)));
+  const len = ws.trailLen[i];
+  h = hash32(h ^ (ws.trailHead[i] | (len << 16)));
+  for (let k = 0; k < len; k++) h = hash32((h + trailAt(ws, i, k) + 1) | 0);
   const base = i * REPEAT_SLOTS;
   for (let r = 0; r < REPEAT_SLOTS; r++) {
     const v = ws.repeat[base + r];
@@ -671,6 +689,8 @@ export function stateChecksum(world) {
   // Milestone 5a: beaten players and the end of the match.
   const beaten = world.beaten;
   for (let p = 0; p < MAX_PLAYERS; p++) h = hash32((h + beaten[p]) | 0);
+  // (Jobs and rounds: each scroll's wanted number is in scrollsChecksum, the trails and the walk
+  // home in each worker's share.)
   // Milestone 5b: siege weapons, shots in flight, the world's generator, the scatter switch.
   h = hash32(h ^ enginesChecksum(world));
   h = hash32((h + world.rng[0]) | 0);

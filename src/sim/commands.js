@@ -9,8 +9,10 @@
 //   { t: 'createScroll', p, scroll }      new id left in world.lastScrollId
 //   { t: 'editScroll', p, id, scroll }
 //   { t: 'deleteScroll', p, id }
-//   { t: 'assign', p, workers, id }        id -1: no scroll (the workers go home and wait)
-//   { t: 'gate', p, id }                   the scroll new workers get (-1: none)
+//   { t: 'assign', p, workers, id }        they walk home, then start its rounds (id -1: no
+//                                          scroll: home, then a job by demand or the gate, or wait)
+//   { t: 'gate', p, id }                   the scroll workers with no job take (-1: none)
+//   { t: 'want', p, id, n }                the wanted number on a named scroll, 0..999 (-1: not managed)
 //   { t: 'quick', p, workers, order }      order 'halt' | 'resume' | 'turn' | 'home'
 //   { t: 'blast', x, y, z, radius }        the development tool
 // scroll = { name, colour, custom, main, stuck, done }, each list an array of steps
@@ -22,6 +24,7 @@
 
 import {
   MAX_PLAYERS, MAX_SCROLLS, MAX_CUSTOM_SCROLLS, ASSIGN_MAX, BLAST_RADIUS_MAX, LEVELS, W_NONE,
+  WANT_UNMANAGED, WANT_MAX,
 } from './constants.js';
 import {
   checkScrollDef, findScroll, countScrolls, addScroll, writeScroll, removeScroll,
@@ -126,6 +129,17 @@ const HANDLERS = {
     if (!validPlayer(c.p) || !isInt(c.id)) return false;
     if (c.id !== -1 && findScroll(world, c.p, c.id) < 0) return false;
     world.gateScroll[c.p] = c.id;
+    return true;
+  },
+
+  // Jobs and rounds: the wanted number of workers on a named scroll (-1: not managed). Workers
+  // waiting at home look for a job on every tick, so they are placed on the next tick.
+  want(world, c) {
+    if (!validPlayer(c.p) || !isInt(c.id) || !isInt(c.n)) return false;
+    if (c.n < WANT_UNMANAGED || c.n > WANT_MAX) return false;
+    const slot = findScroll(world, c.p, c.id);
+    if (slot < 0 || world.scrolls[slot].custom) return false;
+    world.scrolls[slot].want = c.n;
     return true;
   },
 

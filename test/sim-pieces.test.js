@@ -61,7 +61,8 @@ function boxCells(w, x, y, z, sx, sy, sz) {
 test('the piece table: sizes, materials and health as decided; piece materials cannot be dug or blasted', () => {
   const rows = [
     [PIECE_KEEP, [5, 5, 7], RES_STONE, 2000], [PIECE_TOWER, [2, 2, 6], RES_STONE, 600],
-    [PIECE_WALL, [4, 1, 4], RES_STONE, 400], [PIECE_DOOR, [2, 1, 3], RES_WOOD, 500],
+    // The door's 1000 (was 500): the balance of 2026-12-04.
+    [PIECE_WALL, [4, 1, 4], RES_STONE, 400], [PIECE_DOOR, [2, 1, 3], RES_WOOD, 1000],
     [PIECE_PALISADE, [1, 1, 3], RES_WOOD, 60], [PIECE_SEGMENT, [1, 1, 4], RES_STONE, 200],
   ];
   for (const [k, size, material, health] of rows) {
@@ -162,9 +163,10 @@ test('the generated castle: keep, 4 towers, walls and one door each, the same fo
     assert.equal(pc.kind[c.door], PIECE_DOOR);
     assert.equal(c.fallen, -1);
     assert.equal(c.keepStone, 0);
-    // The door is in the side facing the map centre, on the gate's road; the gate is outside it.
+    // The door is in the side facing the map centre, on the road. Jobs and rounds (2026-12-04):
+    // the home tile (gateX, gateY) is directly outside it (was three tiles further out).
     const dx = c.gateX - pc.x[c.door];
-    assert.ok(c.owner === 0 ? dx > 1 : dx < -1, 'the gate lies outside the door');
+    assert.equal(dx, c.owner === 0 ? 1 : -1, 'the home tile lies directly outside the door');
     assert.ok(c.gateY >= pc.y[c.door] && c.gateY < pc.y[c.door] + pc.sy[c.door], 'the door faces the gate');
     assert.equal(pieceAtCell(w, c.gateX, c.gateY, w.top[c.gateY * W + c.gateX]), -1, 'no piece on the gate');
     assert.ok(w.flags[c.gateY * W + c.gateX] & FLAG_PATH, 'the gate is on the road');
@@ -363,7 +365,7 @@ test('a blast damages a piece once however many of its cells are in the bowl, wo
   assert.equal(w.pieces.health[stone], 400 - 3 * PIECE_BLAST_STONE);
   assert.ok(boxCells(w, 10, 10, FEET, 4, 1, 4).every((m) => m === WALL_STONE), 'no wall cell removed');
   blast(w, 30, 9, FEET + 1, 3);
-  assert.equal(w.pieces.health[wood], 500 - 3 * PIECE_BLAST_WOOD);
+  assert.equal(w.pieces.health[wood], 1000 - 3 * PIECE_BLAST_WOOD); // the door's 1000 (2026-12-04)
   assert.equal(PIECE_BLAST_WOOD, 2 * PIECE_BLAST_STONE);
   assert.ok(boxCells(w, 30, 10, FEET, 2, 1, 3).every((m) => m === DOOR));
   // Out of reach of the bowl: no damage.
@@ -399,11 +401,14 @@ test('pieces are in the checksum and in copies', () => {
   assert.equal(NO_CASTLE, 255);
 });
 
-test('seeds 1 to 30: from every tree, crop, bush and boulder near a gate, the straight walk home never touches or brushes a castle piece', () => {
+// Jobs and rounds (2026-12-04): the home tile is beside the door, so the walk home is measured to
+// it and ends within STORE_REACH (2) of it; it may run along the outside of a wall (it used to have
+// to keep a tile away from every piece, which no walk to a tile beside the door can).
+test('seeds 1 to 30: from every tree, crop, bush and boulder near a home tile, the straight walk home never crosses a castle piece', () => {
   for (let seed = 1; seed <= 30; seed++) {
     const w = generateMap({ seed });
     const W = w.width, o = w.objects, head = w.pieces.head;
-    const near = (x, y) => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (head[(y + dy) * W + x + dx] !== -1) return true; return false; };
+    const near = (x, y) => head[y * W + x] !== -1;
     let checked = 0;
     for (let k = 0; k < o.count; k++) {
       if (o.type[k] === 0 || o.type[k] === OBJ_SMELTER) continue;
@@ -414,7 +419,7 @@ test('seeds 1 to 30: from every tree, crop, bush and boulder near a gate, the st
         let x = o.x[k], y = o.y[k];
         for (;;) {
           assert.ok(!near(x, y), `seed ${seed}: the walk home from (${o.x[k]}, ${o.y[k]}) passes (${x}, ${y}), by a piece`);
-          if (x === c.gateX && y === c.gateY) break;
+          if (Math.abs(x - c.gateX) <= 2 && Math.abs(y - c.gateY) <= 2) break;
           x += Math.sign(c.gateX - x);
           y += Math.sign(c.gateY - y);
         }

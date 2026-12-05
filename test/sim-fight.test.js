@@ -15,6 +15,7 @@ import { createWorld, finishBulk, setCell, addObject, addStore, cloneWorld } fro
 import {
   spawnWorker, workerHandle, setWorkerDig, ACT_GATHER, ACT_NONE, ACT_MAKE_WEAPON, FIGHT_NONE,
   FIGHT_STRIKE, FIGHT_CHASE, NO_FOE, SCROLL_RAW,
+  HOME_GAVE_UP, HOME_RETRY,
 } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
@@ -362,7 +363,8 @@ test('Fight walks to the nearest enemy in its area, then looks again; it ends wh
   give(u, f, [FIGHT], 0);
   run(u, 30);
   assert.ok(u.workers.stuckTimer[f] > 0, 'blocked: marked stuck');
-  assert.ok(u.workers.pacing[f] !== 0, 'and pacing');
+  // Jobs and rounds: trouble with no "when stuck" list gives the round up (it used to pace).
+  assert.ok(u.workers.homeWhy[f] === HOME_GAVE_UP || u.workers.homeWhy[f] === HOME_RETRY, 'and gives its round up');
   assert.equal(u.workers.health[g], WORKER_HEALTH);
 });
 

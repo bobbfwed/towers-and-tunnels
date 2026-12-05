@@ -22,9 +22,9 @@
 // homeward, pacing and the stuck timer.
 //
 // workers.scroll is the slot of the scroll it follows, or one of two special values:
-//   SCROLL_NONE (-1): no scroll. Such a worker goes home and waits at its gate (homeward, then
-//     idle), as one whose list has finished does. Assigning "no scroll" and the gate rule give
-//     this.
+//   SCROLL_NONE (-1): no scroll. Such a worker walks home (homeward, homeWhy HOME_JOBLESS) and
+//     there takes a job (the managed scroll shortest of workers, else the gate's scroll) or waits
+//     (idle). Assigning "no scroll", deleting its scroll and a new worker at the gate give this.
 //   SCROLL_RAW (-2): no brain at all, what spawnWorker gives: it walks in `dir` and turns around
 //     when blocked, as workers always did (the page's crowds, and the milestone 1 tests). Only
 //     the quick orders (halt, home) take hold of it.
@@ -37,7 +37,8 @@
 
 import {
   LEVELS, MATERIALS, W_NONE, W_WALK, W_FALL, W_DIG, DIG_NONE, DIG_UP, FALL_TICKS_PER_LEVEL,
-  MAX_STEPS, LISTS, TOOL_NONE, DOOR, PUSH_UP_LEVELS, WORKER_HEALTH, WEAPON_HANDS,
+  MAX_STEPS, LISTS, TOOL_NONE, DOOR, PUSH_UP_LEVELS, WORKER_HEALTH, WEAPON_HANDS, TRAIL_MAX,
+  DIR_OPPOSITE,
 } from './constants.js';
 import { markKnownByWorker, KNOWN_NOWHERE } from './known.js';
 import { releaseScroll } from './scrolls.js';
@@ -88,6 +89,9 @@ export const ACT_SUPPLY = 23;      // handing ammunition to a weapon; actTarget 
 export const ACT_ORDERS = 24;      // giving a weapon new settings (Carry orders); actTarget = engine slot
 export const ACT_ATTACK_ENGINE = 25; // striking an enemy siege weapon (Attack); actTarget = engine slot
 export const ACT_PACK = 26;        // packing ground with stone (Reinforce castle, ground); actTarget = tile index
+// Jobs and rounds (2026-12-04): what a worker that has walked home stands busy with.
+export const ACT_UNLOAD_HOME = 27; // putting what it carries into the stock on arriving home
+export const ACT_ROUND_WAIT = 28;  // waiting ROUND_RETRY_TICKS at home before trying its round again
 
 // Fighting (milestone 5a, fight.js): workers.fight says what a worker with an enemy (workers.foe,
 // a worker HANDLE, NO_FOE for none) is doing about it. Stored as a flag beside the state, so a
@@ -105,8 +109,25 @@ export const CREW_GONE = -2;
 export const SEEK_NONE = 0, SEEK_OBJECT = 1, SEEK_CELL = 2, SEEK_STORE = 3, SEEK_PIECE = 4,
   SEEK_RUIN = 5, SEEK_ENGINE = 6, SEEK_GROUND = 7; // milestone 5b: a siege weapon's tile; a tile to pack
 
-// workers.homing: 1 while a Go home step drives it, 2 while the quick order "home" does.
+// workers.homing, for the body: 1 while it walks home for any reason but the quick order, 2 while
+// the quick order "home" drives it (it then follows roads in its compass stretch, never digs).
 export const HOME_STEP = 1, HOME_ORDER = 2;
+
+// Jobs and rounds (2026-12-04). workers.homeWhy: why the worker is walking home (0: it is not),
+// read by the brain (directives.js) and shown by the interface. On arrival it unloads into the
+// stock, its trail is emptied, and then, by the reason:
+export const HOME_NONE = 0;
+export const HOME_ROUND = 1;    // its round ended: the next round starts (it may change job first)
+export const HOME_GAVE_UP = 2;  // a step failed with no "when stuck" list: it waits, then starts again
+export const HOME_ORDERED = 3;  // the quick order: it is halted at home
+export const HOME_NEW_JOB = 4;  // it was given a scroll away from home: its first round starts
+export const HOME_GO_STEP = 5;  // the Go home directive: the list goes on with the next step
+export const HOME_JOBLESS = 6;  // it has no scroll: at home it takes a job (demand, gate) or waits
+export const HOME_RETRY = 7;    // at home after giving up, waiting ROUND_RETRY_TICKS (not walking)
+
+// The trail (workers.trail): TRAIL_MAX directions per worker, a ring: trailLen steps remembered,
+// the oldest at trailHead. Kept for every worker with a brain (not SCROLL_RAW) except while it walks
+// home by compass (homeCompass: its trail ran out on this walk).
 
 /** An empty worker store with room for `capacity` workers. */
 export function createWorkers(capacity = WORKERS_START) {
@@ -193,18 +214,63 @@ export function createWorkers(capacity = WORKERS_START) {
     // --- milestone 5b: siege weapons ---
     crewOf: new Int32Array(capacity).fill(-1), // the weapon (engine slot) it serves as crew, -1
     crewShots: new Uint16Array(capacity), // shots that weapon fired while it served (Fire step)
+
+    // --- jobs and rounds (2026-12-04) ---
+    homeWhy: new Uint8Array(capacity),   // HOME_*: why it walks home (0: it does not)
+    homeCompass: new Uint8Array(capacity), // 1: on this walk home its trail ran out (compass, roads)
+    resumeList: new Uint8Array(capacity), // the list ("main" or "when complete") to go back to
+                                         //   after "when stuck" (with resumeStep)
+    trail: new Uint8Array(capacity * TRAIL_MAX), // the steps since it last stood at home (a ring)
+    trailHead: new Uint16Array(capacity), // where the oldest remembered step is in its ring
+    trailLen: new Uint16Array(capacity),  // how many steps it remembers (0..TRAIL_MAX)
+    handBlows: new Uint8Array(capacity),  // blows with bare hands at wooden pieces since the last
+                                          //   one that landed (one in HAND_WEAPONS[0].pieceEvery)
   };
 }
 
+const OPP = Uint8Array.from(DIR_OPPOSITE);
+const TRAIL_MASK = TRAIL_MAX - 1; // TRAIL_MAX is a power of two
+
+/**
+ * Worker i took a step from tile to tile in direction d: its trail remembers it. A step that is
+ * the exact opposite of the last remembered one takes that one off instead (pacing to and fro
+ * does not grow the trail, and walking home by retracing empties it). Full: the oldest goes.
+ */
+export function trailStep(ws, i, d) {
+  const len = ws.trailLen[i], head = ws.trailHead[i], base = i * TRAIL_MAX;
+  if (len > 0 && ws.trail[base + ((head + len - 1) & TRAIL_MASK)] === OPP[d]) { ws.trailLen[i] = len - 1; return; }
+  if (len < TRAIL_MAX) { ws.trail[base + ((head + len) & TRAIL_MASK)] = d; ws.trailLen[i] = len + 1; return; }
+  ws.trail[base + head] = d;
+  ws.trailHead[i] = (head + 1) & TRAIL_MASK;
+}
+
+/** The last step worker i remembers (its trail must not be empty). */
+export function trailLast(ws, i) {
+  return ws.trail[i * TRAIL_MAX + ((ws.trailHead[i] + ws.trailLen[i] - 1) & TRAIL_MASK)];
+}
+
+/** Step k of worker i's trail, 0 being the oldest remembered. */
+export function trailAt(ws, i, k) {
+  return ws.trail[i * TRAIL_MAX + ((ws.trailHead[i] + k) & TRAIL_MASK)];
+}
+
+/** Worker i forgets its trail (it is home). */
+export function clearTrail(ws, i) {
+  ws.trailLen[i] = 0;
+  ws.trailHead[i] = 0;
+}
+
 // The per-worker arrays, by name, so growing and copying cannot forget one. `repeat` holds
-// REPEAT_SLOTS entries per worker and is copied the same way (set copies the whole array).
+// REPEAT_SLOTS entries per worker and `trail` TRAIL_MAX; they are copied the same way (set copies
+// the whole array).
 const FIELDS = ['state', 'owner', 'dir', 'x', 'y', 'z', 'tx', 'ty', 'tz', 'moveTicks',
   'moveDone', 'fallen', 'timer', 'dig', 'digDir', 'digZ', 'digTotal', 'knownAt', 'free',
   'gen', 'moving', 'followPath', 'homing', 'blocked', 'lastStep', 'action', 'actTimer',
   'actTarget', 'scroll', 'list', 'step', 'stepBegun', 'stepTicks', 'stepTiles', 'resumeStep',
   'loadRes', 'loadAmount', 'halted', 'idle', 'homeward', 'stuckTimer', 'pacing', 'repeat',
   'toolKind', 'toolTier', 'toolUses', 'seekKind', 'seekAt', 'seekMiss', 'aimDir',
-  'health', 'weapon', 'weaponBlows', 'foe', 'fight', 'blowTimer', 'post', 'crewOf', 'crewShots'];
+  'health', 'weapon', 'weaponBlows', 'foe', 'fight', 'blowTimer', 'post', 'crewOf', 'crewShots',
+  'homeWhy', 'homeCompass', 'resumeList', 'trail', 'trailHead', 'trailLen', 'handBlows'];
 
 
 /** A full independent copy of a worker store (for cloneWorld). */
@@ -246,6 +312,8 @@ function resetMind(ws, i) {
   ws.weapon[i] = WEAPON_HANDS; ws.weaponBlows[i] = 0;
   ws.foe[i] = NO_FOE; ws.fight[i] = FIGHT_NONE; ws.blowTimer[i] = 0; ws.post[i] = -1;
   ws.crewOf[i] = -1; ws.crewShots[i] = 0;
+  ws.homeWhy[i] = HOME_NONE; ws.homeCompass[i] = 0; ws.resumeList[i] = 0; ws.handBlows[i] = 0;
+  clearTrail(ws, i);
 }
 
 /**

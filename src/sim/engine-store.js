@@ -25,7 +25,7 @@ const ENGINE_HEALTH = Uint16Array.from(ENGINES, (e) => e.health);
 const ENGINE_FIELDS = ['state', 'kind', 'owner', 'x', 'y', 'got', 'damage', 'dir', 'deg', 'strength',
   'setTick', 'factor', 'error', 'shot', 'pots', 'shotsLeft', 'reload', 'crew', 'fired', 'lastX',
   'lastY', 'lastZ', 'lastTick', 'gen', 'free'];
-const SHOT_FIELDS = ['state', 'owner', 'engine', 'engineGen', 'ammo', 'radius', 'x0', 'y0', 'z0',
+const SHOT_FIELDS = ['state', 'owner', 'engine', 'engineGen', 'ammo', 'radius', 'hit', 'x0', 'y0', 'z0',
   'sin', 'cos', 'dist', 'span', 'arch', 't', 'x', 'y', 'z', 'px', 'py', 'pz', 'free'];
 
 function engineArrays(capacity) {
@@ -73,6 +73,10 @@ function shotArrays(capacity) {
     engineGen: new Uint16Array(capacity),
     ammo: new Uint8Array(capacity),     // index in AMMUNITION
     radius: new Uint8Array(capacity),   // the blast it makes where it hits
+    // What it does to the castle piece it hits directly, if stone (wood: PIECE_HIT_WOOD_PCT percent
+    // of it), instead of the blast's damage (balance of 2026-12-04: its weapon's pieceHit times its
+    // ammunition's pieceHitPct / 100).
+    hit: new Uint16Array(capacity),
     // The line: start (in 1/SHOT_FP of a tile and of a level), its direction (SINE values of the
     // angle and of the angle + 90), its distance (1/SHOT_FP tile), the ticks it takes (span), the
     // arch's height (1/SHOT_FP level) and the ticks flown.
@@ -237,6 +241,7 @@ export function enginesChecksum(world) {
     h = hash32(h ^ (s | (sh.owner[s] << 16) | (sh.ammo[s] << 20) | (sh.radius[s] << 24)));
     h = hash32((h + sh.engine[s]) | 0);
     h = hash32((h + sh.engineGen[s]) | 0);
+    h = hash32((h + sh.hit[s]) | 0);
     h = hash32((h + sh.x0[s]) | 0); h = hash32((h + sh.y0[s]) | 0); h = hash32((h + sh.z0[s]) | 0);
     h = hash32(h ^ ((sh.sin[s] & 0xffff) | ((sh.cos[s] & 0xffff) << 16)));
     h = hash32((h + sh.dist[s]) | 0);

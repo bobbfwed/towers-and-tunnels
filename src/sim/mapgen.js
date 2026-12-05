@@ -34,7 +34,7 @@ import {
   GROVE_TREES_MIN, GROVE_TREES_MAX, GROVE_RADIUS,
   POCKET_KINDS, POCKET_CASTLE_RANGE, RAVINE_WALL_POCKETS, POCKET_RAGGEDNESS,
   CAVERNS_PER_SIDE, CAVERN_RADIUS_MIN, CAVERN_RADIUS_MAX, CAVERN_HEIGHT_MIN, CAVERN_HEIGHT_MAX,
-  CAVERN_ROOF,
+  CAVERN_ROOF, STORE_REACH,
 } from './constants.js';
 import { createRng, rngInt, rngRange, hash2, hash3, hash32 } from './rng.js';
 import { valueNoise1, valueNoise2, isqrt } from './noise.js';
@@ -168,11 +168,18 @@ function mirroredNoise(g, seed, x, y, size) {
 // Castles, forests, fields
 // ---------------------------------------------------------------------------------------------
 
-/** Castle 0 a quarter of the width in from the west edge, halfway down; castle 1 its mirror. */
+/**
+ * Castle 0 a quarter of the width in from the west edge, halfway down; castle 1 its mirror.
+ * Jobs and rounds (2026-12-04): the castle's home tile (gateX, gateY: where workers appear, its
+ * store, where rounds start and end) is the tile directly outside its door, and the road runs to
+ * it. The roads still meet on the edge of the rise (g.junction, where the gate used to be, three
+ * tiles further out); the wood, the field and the boulders are placed from there as before.
+ */
 function placeCastles(g) {
   const { W, H, N } = g;
   const x = W >> 2, y = H >> 1;
-  const gateX = x + CASTLE_RADIUS, gateY = y;   // gate on the side facing the map centre
+  const gateX = x + RING_EAST + 1, gateY = y;   // outside the door, on the side facing the map centre
+  g.junction = { x: x + CASTLE_RADIUS, y };
   g.world.castles = [
     { x, y, gateX, gateY, owner: 0 },
     { x: W - 1 - x, y: H - 1 - y, gateX: W - 1 - gateX, gateY: H - 1 - gateY, owner: 1 },
@@ -206,7 +213,7 @@ function placeCastles(g) {
  */
 function chooseForestsAndFields(g) {
   const { W, H, rng } = g;
-  const c = g.world.castles[0];
+  const c = { gateX: g.junction.x, gateY: g.junction.y }; // measured from where the roads meet
   const dir = rngInt(rng, 2) === 0 ? -1 : 1; // -1: forest to the north
   // In front of the wall with the door (east of it), so the wood never lies beside or behind
   // the castle, where its walls would stand between the trees and the gate.
@@ -241,7 +248,12 @@ function chooseForestsAndFields(g) {
  */
 function layRoads(g) {
   const { W, H, rng } = g;
-  const c = g.world.castles[0];
+  const home = g.world.castles[0];
+  // The roads meet where the gate used to be (g.junction); from there a short straight piece
+  // runs on to the home tile outside the door (its corner point one tile beyond the home tile,
+  // so the home tile's two rows are road and the door's column is not).
+  const c = { x: home.x, y: home.y, gateX: g.junction.x, gateY: g.junction.y };
+  laySegmentPair(g, home.gateX + 1, home.gateY, c.gateX, c.gateY);
   const cx = W >> 1, cy = H >> 1;            // map centre: the road crosses the ravine here
   const points = [[c.gateX, c.gateY]];
   const approachX = cx - ROAD_APPROACH;
@@ -821,7 +833,7 @@ function placeObjects(g) {
     return planted;
   };
 
-  const c = world.castles[0];
+  const c = { gateX: g.junction.x, gateY: g.junction.y }; // boulders lie around where the roads meet
   const f = g.forests[0];
   plantWood(f.x, f.y, f.r, rngRange(rng, FOREST_TREES_MIN, FOREST_TREES_MAX));
 
@@ -863,28 +875,27 @@ function placeObjects(g) {
 }
 
 /**
- * Milestone 4: workers walk in straight compass lines, to a tree they noticed and home to the
- * gate. For an object within CASTLE_OBJECT_RANGE tiles (the larger of the two differences) of a
- * gate, the walk Go home would take from its tile to that gate (step by step the compass
+ * Milestone 4: workers walk in straight compass lines, to a tree they noticed and (when their
+ * trail runs out) home. For an object within CASTLE_OBJECT_RANGE tiles (the larger of the two
+ * differences) of a home tile, the walk home by compass from its tile (step by step the compass
  * direction that brings it closest, as compassDir does: diagonal while both differences are not
- * zero, then straight) must not pass through a castle piece or the tiles around one. Objects
- * further from every gate are not checked. The castles must already stand.
+ * zero, then straight) must not pass through a castle piece before it is home (within
+ * STORE_REACH of the home tile). Objects further from every home tile are not checked. The
+ * castles must already stand.
+ * Jobs and rounds (2026-12-04): the home tile is now beside the door, so a walk home may run
+ * along the outside of the walls; until then the tiles beside the walk had to be free of pieces
+ * too, which every walk to a tile beside the door would fail.
  */
 function clearWalkHome(g, x, y) {
-  const { W, H, world } = g;
+  const { W, world } = g;
   const head = world.pieces.head;
   for (const c of world.castles) {
     const gx = c.gateX, gy = c.gateY;
     if (Math.abs(x - gx) > CASTLE_OBJECT_RANGE || Math.abs(y - gy) > CASTLE_OBJECT_RANGE) continue;
     let px = x, py = y;
     for (;;) {
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const tx = px + dx, ty = py + dy;
-          if (tx >= 0 && ty >= 0 && tx < W && ty < H && head[ty * W + tx] !== -1) return false;
-        }
-      }
-      if (px === gx && py === gy) break;
+      if (head[py * W + px] !== -1) return false;
+      if (Math.abs(gx - px) <= STORE_REACH && Math.abs(gy - py) <= STORE_REACH) break;
       px += Math.sign(gx - px);
       py += Math.sign(gy - py);
     }
@@ -898,8 +909,8 @@ function clearWalkHome(g, x, y) {
 
 // The ring of walls of castle 0, from its centre (x, y): a square 14 tiles across, from x - 6 to
 // x + 7 and from y - 7 to y + 6, so that the door in the middle of the east side covers the rows
-// y - 1 and y, the two rows of the road that leaves the gate. The gate tile (x + CASTLE_RADIUS)
-// stays outside, three tiles beyond the door. Every corner lies inside the flat rise.
+// y - 1 and y, the two rows of the road. The home tile (gateX = x + RING_EAST + 1) is directly
+// outside the door; the roads meet three tiles further out. Every corner lies inside the flat rise.
 const RING_WEST = -6, RING_EAST = 7, RING_NORTH = -7, RING_SOUTH = 6;
 
 /**
@@ -966,7 +977,8 @@ function buildCastles(g) {
 
 /**
  * The owner's decision: a castle starts whole, with a finished smelter beside the gate. It goes
- * on the first free tile in the rings 2 to 5 tiles from castle 0's gate (nearest ring first, each
+ * on the first free tile in the rings 2 to 5 tiles from castle 0's home tile (outside the door
+ * since 2026-12-04; nearest ring first, each
  * from north clockwise) that is not road, holds no object or piece, has ground within one level
  * of the gate's and lies outside the ring of walls, and whose half-turn twin near castle 1's gate
  * is free the same way.

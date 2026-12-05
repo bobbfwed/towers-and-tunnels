@@ -8,7 +8,8 @@
 // LIMIT_TILES), and `limitRequired` says it must carry one.
 //
 // Argument kinds, so the interface knows which chips to show:
-//   'direction' 0..7 (DIR_N clockwise), 'flag' 0 or 1, 'resource' an index in RESOURCES,
+//   'direction' 0..7 (DIR_N clockwise), 'heading' 0..8 (the 8 directions, or DIR_KEEP: keep the
+//   way it faces; Move only), 'flag' 0 or 1, 'resource' an index in RESOURCES,
 //   'slope' DIG_DOWN, DIG_LEVEL or DIG_UP, 'material' a material id (0: none),
 //   'step' an earlier step of the same list (0 to the step's own index - 1), 'count' a number,
 //   'place' DROP_AT_STORE (0) or DROP_HERE (1, a pile on the ground),
@@ -25,7 +26,7 @@
 import {
   MATERIALS, RESOURCES, BUILDINGS, TOOLS, DIG_DOWN, DIG_UP, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX,
   LIMIT_TILES_MAX, REPEAT_TIMES_MAX, DEFENCES, REPAIR_GROUPS, HAND_WEAPONS, ATTACK_TARGETS,
-  ENGINES, AMMUNITION, AIM_DEGREES_MAX, STRENGTH_MIN, STRENGTH_MAX, REINFORCE_WHAT,
+  ENGINES, AMMUNITION, AIM_DEGREES_MAX, STRENGTH_MIN, STRENGTH_MAX, REINFORCE_WHAT, DIR_KEEP,
 } from './constants.js';
 
 export const D_MOVE = 0, D_HOME = 1, D_WAIT = 2, D_COLLECT = 3, D_DIG = 4, D_TAKE = 5, D_DROP = 6,
@@ -39,8 +40,10 @@ const ARG_RESOURCE = { name: 'resource', kind: 'resource', min: 0, max: RESOURCE
 
 export const DIRECTIVES = [
   {
+    // Jobs and rounds: the direction may also be DIR_KEEP (8), "keep going" (argument kind
+    // 'heading': the 8 compass directions and keep going).
     id: D_MOVE, key: 'move', name: 'Move', category: 'move',
-    args: [ARG_DIRECTION, { name: 'follow path', kind: 'flag', min: 0, max: 1 }],
+    args: [{ name: 'direction', kind: 'heading', min: 0, max: DIR_KEEP }, { name: 'follow path', kind: 'flag', min: 0, max: 1 }],
     limits: [LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES], limitRequired: false,
   },
   {

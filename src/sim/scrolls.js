@@ -11,12 +11,14 @@
 //     len: Uint8Array(LISTS),                          steps in main, when stuck, when complete
 //     steps: Int32Array(LISTS * MAX_STEPS * STEP_SIZE) step k of list l at (l * MAX_STEPS + k) * 6 }
 // `followers` counts the live workers on it. A custom scroll (a one-off list, not on the shelf)
-// is removed as soon as its follower count drops to zero.
+// is removed as soon as its follower count drops to zero. `want` (jobs and rounds, 2026-12-04):
+// how many workers its player wants on this job, WANT_UNMANAGED (-1, the default) for "not
+// managed"; custom scrolls are never managed (the 'want' command, demand in directives.js).
 //
 // Nothing here touches workers except through the follower count; the brain is directives.js.
 
 import {
-  LISTS, MAX_STEPS, STEP_SIZE, NAME_MAX, SCROLL_COLOURS, MAX_PLAYERS,
+  LISTS, MAX_STEPS, STEP_SIZE, NAME_MAX, SCROLL_COLOURS, MAX_PLAYERS, WANT_UNMANAGED,
 } from './constants.js';
 import { validStep } from './directive-table.js';
 import { hash32 } from './rng.js';
@@ -57,7 +59,7 @@ export function checkScrollDef(def) {
 /** A new, empty scroll record. */
 function createRecord(owner, id) {
   return {
-    id, owner, name: '', colour: 0, custom: false, followers: 0,
+    id, owner, name: '', colour: 0, custom: false, followers: 0, want: WANT_UNMANAGED,
     len: new Uint8Array(LISTS),
     steps: new Int32Array(LISTS * MAX_STEPS * STEP_SIZE),
   };
@@ -68,6 +70,7 @@ export function writeScroll(rec, clean) {
   rec.name = clean.name;
   rec.colour = clean.colour;
   rec.custom = clean.custom;
+  if (clean.custom) rec.want = WANT_UNMANAGED; // one-off lists are never managed
   rec.steps.fill(0);
   for (let l = 0; l < LISTS; l++) {
     const list = clean.lists[l];
@@ -151,6 +154,7 @@ export function scrollsChecksum(world) {
     h = hash32(h ^ (s | (rec.owner << 16) | (rec.colour << 20) | (rec.custom ? 1 << 24 : 0)));
     h = hash32((h + rec.id) | 0);
     h = hash32((h + rec.followers) | 0);
+    h = hash32((h + rec.want + 0x3e7) | 0); // jobs and rounds: the wanted number (-1: not managed)
     h = hash32(h ^ rec.name.length);
     for (let c = 0; c < rec.name.length; c++) h = hash32((h + rec.name.charCodeAt(c)) | 0);
     for (let l = 0; l < LISTS; l++) {

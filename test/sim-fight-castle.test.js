@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {
   LEVELS, DIRT, RUBBLE, DIR_N, DIR_E, DIR_S, DIR_W, RES_WOOD, LIMIT_TICKS, LIMIT_TILES, W_NONE,
   WORKER_HEALTH, BLOW_TICKS, HAND_WEAPONS, WEAPON_SPEAR, WEAPON_SWORD, PIECES, PIECE_KEEP,
-  PIECE_DOOR, PIECE_SEGMENT, PIECE_TOWER, PIECE_WALL, OBJ_STORAGE, OBJ_SITE, BUILD_STORAGE, BUILDINGS,
+  PIECE_DOOR, PIECE_SEGMENT, PIECE_TOWER, PIECE_WALL, PIECE_PALISADE, OBJ_STORAGE, OBJ_SITE, BUILD_STORAGE, BUILDINGS,
   ATTACK_DOOR, ATTACK_WALLS, ATTACK_KEEP, ATTACK_HUTS, ATTACK_ANY, ATTACK_TARGETS, REPAIR_DOOR,
   KEEP_REACH, KEEP_HOLD_TICKS, BEATEN_NONE, BEATEN_FALLEN, BEATEN_TAKEN, MATERIALS, RESOURCES,
 } from '../src/sim/constants.js';
@@ -79,28 +79,32 @@ test('Attack is a row of the table with five kinds of target; huts have a health
 
 /**
  * A line of stone wall segments along row 20 for player 1 with a door at (30, 20)-(31, 20), and
- * player 0's attacker south of it at (30, 23) on [Attack door, Move north 8 tiles, Wait].
+ * player 0's attacker south of it at (30, 23) on [Attack door, Move north 8 tiles, Wait]. The door
+ * starts with `health` (the balance of 2026-12-04 made a door take 500 sword blows; these tests are
+ * about what happens, not how long it takes: see test/sim-balance.test.js).
  */
-function doorWorld() {
+function doorWorld(health = 20) {
   const w = flatWorld();
   for (let x = 20; x < 42; x++) if (x !== 30 && x !== 31) addPiece(w, PIECE_SEGMENT, 1, x, 20, FEET);
   const door = addPiece(w, PIECE_DOOR, 1, 30, 20, FEET);
+  damagePiece(w, door, PIECES[PIECE_DOOR].health - health);
   const a = spawnWorker(w, 0, 30, 23, DIR_N);
   arm(w, a, WEAPON_SWORD);
   give(w, a, [attack(ATTACK_DOOR), [D_MOVE, DIR_N, 0, 0, LIMIT_TILES, 8], STAY], 0);
   return { w, door, a };
 }
 
-test('Attack door breaks a door after health / damage blows; then the attackers walk in over its rubble', () => {
+test('Attack door breaks a door after health / pieceDamage blows; then the attackers walk in over its rubble', () => {
   const { w, door, a } = doorWorld();
   run(w, 3);
   assert.equal(w.workers.seekKind[a], SEEK_PIECE, 'it noticed the door and walks to it');
   runUntil(w, () => w.workers.action[a] === ACT_ATTACK, 100);
   assert.equal(w.workers.y[a], 21, 'beside the door');
-  const blows = Math.ceil(PIECES[PIECE_DOOR].health / HAND_WEAPONS[WEAPON_SWORD].damage);
+  const per = HAND_WEAPONS[WEAPON_SWORD].pieceDamage;
+  const blows = Math.ceil(20 / per);
   runUntil(w, () => w.workers.weaponBlows[a] === 120 - (blows - 1), 2000);
   assert.equal(w.pieces.state[door], P_STANDING, `still standing after ${blows - 1} blows`);
-  assert.equal(w.pieces.health[door], 5);
+  assert.equal(w.pieces.health[door], per);
   runUntil(w, () => w.pieces.state[door] !== P_STANDING, BLOW_TICKS + 2);
   assert.equal(w.workers.weaponBlows[a], 120 - blows, `broken by blow ${blows}`);
   assert.equal(getCell(w, 30, 20, FEET), RUBBLE);
@@ -112,9 +116,9 @@ test('Attack door breaks a door after health / damage blows; then the attackers 
 
 test('a defender on "Rebuild damage, door first" with wood in hand slows the door\'s fall', () => {
   // How long the door holds with nobody mending it.
-  const alone = doorWorld();
+  const alone = doorWorld(200);
   const tAlone = runUntil(alone.w, () => alone.w.pieces.state[alone.door] !== P_STANDING, 3000);
-  const { w, door } = doorWorld();
+  const { w, door } = doorWorld(200);
   w.castles.push({ x: 30, y: 10, gateX: 30, gateY: 14, owner: 1 });
   addStore(w, 1, 30, 14);
   w.stock[1 * RESOURCES.length + RES_WOOD] = 1000;
@@ -126,16 +130,23 @@ test('a defender on "Rebuild damage, door first" with wood in hand slows the doo
   assert.ok(alive(w, d), 'the mender is not in blow range of the attacker');
 });
 
-test('Attack walls and towers leaves the door alone; Attack anything goes for the nearest of all', () => {
+// The balance of 2026-12-04: hands and hand weapons do nothing to stone, so stone pieces (keep,
+// towers, stone walls) are never chosen; wooden ones (door, palisade) take 1 every fourth bare-hand
+// blow. (This test used a tower as the wall to attack; it is now a palisade, the tower is ignored.)
+test('Attack walls and towers leaves the door and stone alone; Attack anything goes for the nearest wooden piece', () => {
   const w = flatWorld();
   const door = addPiece(w, PIECE_DOOR, 1, 20, 20, FEET);      // nearest
-  const tower = addPiece(w, PIECE_TOWER, 1, 24, 19, FEET);    // further
+  const tower = addPiece(w, PIECE_TOWER, 1, 16, 19, FEET);    // nearer than the palisade, but stone
+  const fence = addPiece(w, PIECE_PALISADE, 1, 24, 20, FEET); // further
   const a = spawnWorker(w, 0, 20, 22, DIR_N);
   give(w, a, [attack(ATTACK_WALLS), STAY], 0);
   runUntil(w, () => w.workers.action[a] === ACT_ATTACK, 100);
-  assert.equal(w.workers.actTarget[a], tower);
+  assert.equal(w.workers.actTarget[a], fence, 'the palisade, not the stone tower');
+  run(w, 3 * BLOW_TICKS);
+  assert.equal(w.pieces.health[fence], PIECES[PIECE_PALISADE].health, 'three bare-hand blows: nothing yet');
   run(w, BLOW_TICKS);
-  assert.equal(w.pieces.health[tower], PIECES[PIECE_TOWER].health - 1, 'bare hands: 1 a blow');
+  assert.equal(w.pieces.health[fence], PIECES[PIECE_PALISADE].health - 1, 'the fourth lands: 1');
+  assert.equal(w.pieces.health[tower], PIECES[PIECE_TOWER].health);
   assert.equal(w.pieces.health[door], PIECES[PIECE_DOOR].health);
   const b = spawnWorker(w, 0, 20, 22, DIR_N);
   give(w, b, [attack(ATTACK_ANY), STAY], 0);
@@ -150,6 +161,16 @@ test('Attack walls and towers leaves the door alone; Attack anything goes for th
   give(w, e, [attack(ATTACK_KEEP), STAY], 0);
   run(w, 2);
   assert.equal(w.workers.step[e], 1);
+  // Only stone in its area: nothing is found, and the step ends at once.
+  const v = flatWorld();
+  addPiece(v, PIECE_TOWER, 1, 22, 19, FEET);
+  addPiece(v, PIECE_KEEP, 1, 26, 17, FEET);
+  const g = spawnWorker(v, 0, 22, 22, DIR_N);
+  arm(v, g, WEAPON_SWORD);
+  give(v, g, [attack(ATTACK_WALLS), attack(ATTACK_KEEP), attack(ATTACK_ANY), STAY], 0);
+  run(v, 2);
+  assert.equal(v.workers.step[g], 3, 'walls, keep and anything: all three ended, nothing chosen');
+  assert.equal(v.workers.seekKind[g], 0);
 });
 
 test('Attack huts: a storage hut is removed after health / damage blows and stops being a store', () => {
@@ -180,7 +201,8 @@ test('Attack huts: a storage hut is removed after health / damage blows and stop
 
 test('a worker struck while attacking a wall defends itself first, then goes back to the wall', () => {
   const w = flatWorld();
-  const wall = addPiece(w, PIECE_WALL, 1, 20, 20, FEET);
+  // A palisade: stone walls are no longer attacked by hand (balance of 2026-12-04).
+  const wall = addPiece(w, PIECE_PALISADE, 1, 21, 20, FEET);
   const a = spawnWorker(w, 0, 21, 22, DIR_N);
   arm(w, a, WEAPON_SWORD);
   give(w, a, [attack(ATTACK_WALLS), STAY], 0);
@@ -195,7 +217,7 @@ test('a worker struck while attacking a wall defends itself first, then goes bac
   assert.equal(w.pieces.health[wall], health, 'no blow at the wall while it fought');
   runUntil(w, () => w.workers.action[a] === ACT_ATTACK, 5);
   run(w, BLOW_TICKS + 1);
-  assert.equal(w.pieces.health[wall], health - 5, 'back at the wall');
+  assert.equal(w.pieces.health[wall], health - HAND_WEAPONS[WEAPON_SWORD].pieceDamage, 'back at the wall');
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -214,7 +236,7 @@ test('a keep is taken after KEEP_HOLD_TICKS of an enemy fighter beside it with n
   const { w, k1 } = twoCastles();
   const a = spawnWorker(w, 0, 40 - KEEP_REACH, 22, DIR_E); // 3 tiles west of the keep's footprint
   arm(w, a, WEAPON_SPEAR);
-  give(w, a, [STAY], 0);
+  halt(w, 0, a); // (jobs and rounds: given a scroll here it would first walk home)
   run(w, 1);
   assert.equal(w.castles[k1].hold, 1);
   const info = castleInfo(w, k1, createCastleInfo());
@@ -239,23 +261,24 @@ test('a keep is taken after KEEP_HOLD_TICKS of an enemy fighter beside it with n
 
 test('a defending fighter at the keep resets the counter; an enemy without a weapon, or out of reach, does not count', () => {
   const { w, k1 } = twoCastles();
+  // Halted where they stand (jobs and rounds: given a scroll here they would first walk home).
   const bare = spawnWorker(w, 0, 39, 22, DIR_E);
-  give(w, bare, [STAY], 0);
+  halt(w, 0, bare);
   const outside = spawnWorker(w, 0, 40 - KEEP_REACH - 1, 25, DIR_E);
   arm(w, outside, WEAPON_SWORD);
-  give(w, outside, [STAY], 0);
+  halt(w, 0, outside);
   run(w, 50);
   assert.equal(w.castles[k1].hold, 0, 'bare hands and 4 tiles away do not count');
   // A fighter at its keep (on the east side), and the defender arriving on the west side, far
   // from each other (more than the area: they do not fight).
   const a = spawnWorker(w, 0, 44 + KEEP_REACH, 22, DIR_W);
   arm(w, a, WEAPON_SPEAR);
-  give(w, a, [STAY], 0);
+  halt(w, 0, a);
   run(w, 300);
   assert.equal(w.castles[k1].hold, 300);
   const d = spawnWorker(w, 1, 39, 20, DIR_E);
   arm(w, d, WEAPON_SPEAR);
-  give(w, d, [STAY], 1);
+  halt(w, 1, d);
   stepWorld(w);
   assert.equal(w.castles[k1].hold, 0, 'a defending fighter: back to zero');
   run(w, 100);
@@ -326,10 +349,11 @@ test('a beaten player: its workers stand but defend themselves, its commands are
   assert.equal(w.nextScrollId[1], scrollsBefore);
   assert.ok(applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'x', colour: 0, main: [STAY] } }));
   assert.ok(applyCommand(w, { t: 'blast', x: 60, y: 45, z: GROUND, radius: 1 }));
-  // Mopping up: an enemy that attacks the swordsman is fought.
-  const e = spawnWorker(w, 0, 31, 25, DIR_W);
-  give(w, e, [[D_FIGHT, 0, 0, 0, 0, 0], STAY], 0);
-  runUntil(w, () => !alive(w, e), 60);
+  // Mopping up: an enemy that attacks the swordsman is fought. (Player 2's worker starts at its
+  // own home tile, so its round starts at once; the swordsman is in its area.)
+  const e = spawnWorker(w, 2, 26, 30, DIR_W);
+  give(w, e, [[D_FIGHT, 0, 0, 0, 0, 0], STAY], 2);
+  runUntil(w, () => !alive(w, e), 150);
   assert.deepEqual(at(guard), pos[2], 'and stands again');
   // The last other castle falls: the match is over, player 0 wins; every command is refused
   // except the blast.
@@ -348,7 +372,7 @@ test('the fighters of a beaten player do not hold another keep', () => {
   const k2 = castle(w, 2, 20, 35, 26, 30);
   const a = spawnWorker(w, 0, 18, 37, DIR_E); // beside player 2's keep
   arm(w, a, WEAPON_SPEAR);
-  give(w, a, [STAY], 0);
+  halt(w, 0, a);
   run(w, 10);
   assert.equal(w.castles[k2].hold, 10);
   damagePiece(w, w.castles[0].keep, 100000); // player 0 is beaten

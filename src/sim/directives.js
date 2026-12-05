@@ -26,23 +26,42 @@
 // change: with the work done or the thing gone, it walks on the way it faced. It finds no way
 // round anything.
 //
-// Stuck. Trouble is the body reporting `blocked`, or a step answering R_CANNOT. In the main list,
-// a scroll with a "when stuck" list runs that list, then goes back to the step and tries it
-// again. Otherwise the worker paces, back and forth in a straight line between barriers, for
-// ever (the owner's rule): blocked, it turns around and carries on with the same step the other
-// way, turning again at the next barrier; a step that cannot be done makes it walk on the way it
-// faces. It looks at its step afresh on every tile and takes the work up as soon as it can
-// (starting a standing action, or the step ending, ends the pacing). While pacing it neither
-// follows roads nor digs, and on the leg that leads away from the trouble (pacing 1) it does not
-// look over the area, so it really walks away and comes back (pacing 2) rather than standing at
-// the barrier facing the thing it cannot reach. Every trouble sets the stuck timer to
-// STUCK_SHOW; finishing a step of the main or "when complete" list clears it.
+// Jobs and rounds (the owner's vision of 2026-12-04, PLAN section 2). A scroll is a job done in
+// rounds. A round starts at home (within STORE_REACH of the castle's home tile, outside its
+// door), facing out of the castle; the main list runs from its first step, then "when complete"
+// if the scroll has one; then the worker walks home, arrives, and the next round starts. For
+// ever, for every scroll. Every worker with a brain remembers the steps it took since it last
+// stood at home (its trail, workers.js); walking home means retracing them, last first, each as
+// the opposite compass step (the body's normal rules; no roads, no digging). When the trail is
+// used up short of home (steps were forgotten, or it started far from home) it walks the rest by
+// compass toward the home tile, following roads, as Go home always did. Arriving home it puts
+// what it carries into the stock (HANDOVER_TICKS, only if it carries something), forgets its
+// trail, and goes on by the reason it walked home (workers.homeWhy): the next round (and, if
+// its job is managed, perhaps another job: demand, below), halted (the quick order), the list
+// goes on (the Go home directive), a wait of ROUND_RETRY_TICKS and the round again (it gave up),
+// the first round (it was given a scroll away from home), a job or a wait (it had no scroll).
+// A player with no castle has no home: its workers count as home wherever they are and unload
+// nothing (hand-built test worlds).
 //
-// When the lists end. "When complete" runs once; an empty one is Go home. Then the worker starts
-// the scroll on its player's gate, from the top (the owner's rule: the gate's scroll is every
-// worker's default). A worker with no scroll (SCROLL_NONE) does the same. Only with no gate
-// scroll does it go home and wait there (idle) until it is given one. A Move without a limit
-// that is the last step to run never ends, so that worker walks for ever instead.
+// Trouble is the body reporting `blocked`, or a step answering R_CANNOT. In the main or "when
+// complete" list, a scroll with a "when stuck" list runs that list, then goes back to the step and
+// tries it again. Otherwise the worker gives its round up and walks home (HOME_GAVE_UP). Only
+// trouble on the way home (its way back is closed, it fell where it cannot climb out) makes it
+// pace, back and forth in a straight line between barriers (the owner's rule): blocked, it turns
+// around and walks on (pacing 1, away from the trouble, not looking for home), and at the next
+// barrier turns again (pacing 2) and tries its way home afresh. While pacing it neither follows
+// roads nor digs. Every trouble sets the stuck timer to STUCK_SHOW; finishing a step of the main
+// or "when complete" list clears it.
+//
+// Demand. A named scroll has a wanted number (scroll.want, -1: not managed). A worker on a
+// managed job that arrives home at the end of a round (or after giving up) changes to the managed
+// job with the smallest share followers / want (want > 0; ties to the lower id) when that does not
+// overshoot: (f_J + 1) * want_S <= (f_S - 1) * want_J, or at once when its own job's want is 0.
+// A worker with no scroll at home takes the managed job with the smallest share (if any has a
+// want above 0), else the gate's scroll, else waits there (idle), looking again on every tick.
+//
+// A Move without a limit that is the last step to run never ends, so that worker walks for ever
+// instead of ending its round (as an endless Repeat never ends it).
 //
 // Fighting (milestone 5a). Make weapon is like Make tool. Fight and Guard here choose an enemy
 // worker in the area as the worker's foe (workers.foe) and stand; fight.js then does the fighting
@@ -64,7 +83,8 @@ import {
   DIR_DX, DIR_DY, FLAG_PATH, DIG_NEVER, PIECES, PIECE_KEEP, DEFENCES, BUILD_TICKS,
   REINFORCE_HEALTH, REPAIR_HEALTH, W_NONE, HAND_WEAPONS, WEAPON_HANDS, BLOW_TICKS, ATTACK_ANY,
   ATTACK_HUTS, ATTACK_ENGINES, AMMUNITION, REINFORCE_GROUND, GROUND_REINFORCE_RANGE, TOPSOIL, DIRT,
-  RUBBLE, PACKED_ROCK, RES_SHOT, RES_FIREPOT,
+  RUBBLE, PACKED_ROCK, RES_SHOT, RES_FIREPOT, DIR_KEEP, ROUND_RETRY_TICKS,
+  PIECE_HAND_MATERIALS,
 } from './constants.js';
 import { DIRECTIVES, DROP_HERE } from './directive-table.js';
 import { stepBase, holdScroll, releaseScroll, findScroll } from './scrolls.js';
@@ -80,7 +100,9 @@ import {
   SEEK_STORE, ACT_DEFEND, ACT_REINFORCE, ACT_REPAIR, ACT_RUIN, ACT_MOAT, SEEK_PIECE, SEEK_RUIN, HOME_STEP, HOME_ORDER, NO_STEP, REPEAT_SLOTS, SCROLL_NONE, SCROLL_RAW,
   ACT_MAKE_WEAPON, ACT_ATTACK, ACT_ATTACK_HUT, workerHandle, ACT_ASSEMBLE, ACT_FOUND_ENGINE,
   ACT_MAKE_AMMO, ACT_SUPPLY, ACT_ORDERS, ACT_ATTACK_ENGINE, ACT_PACK, SEEK_ENGINE, SEEK_GROUND, CREW_GONE,
-  abandonWorkerDig, dropUnsupported,
+  abandonWorkerDig, dropUnsupported, ACT_UNLOAD_HOME, ACT_ROUND_WAIT, HOME_NONE, HOME_ROUND,
+  HOME_GAVE_UP, HOME_ORDERED, HOME_NEW_JOB, HOME_GO_STEP, HOME_JOBLESS, HOME_RETRY, trailLast,
+  clearTrail,
 } from './workers.js';
 import { ringPlace, seekEnemy, wearWeapon, WEAPON_DAMAGE, WEAPON_BLOWS } from './fight.js';
 import { ENGINE_NONE, ENGINE_SITE, ENGINE_READY, damageEngine } from './engine-store.js';
@@ -487,6 +509,12 @@ const DEFENCE_KIND = Uint8Array.from(DEFENCES);
 // Milestone 5a: what Attack group each piece kind is in; hand weapon costs by kind and resource;
 // which directives are fighting steps (Fight, Guard here: their clock runs while they fight).
 const KIND_ATTACK = Uint8Array.from(PIECES, (p) => p.attack);
+// Balance of 2026-12-04: hand damage to pieces only for these materials (wood), and how much a
+// blow of each hand weapon does to them (one blow in WEAPON_PIECE_EVERY lands).
+const HAND_MATERIAL = new Uint8Array(256);
+for (const m of PIECE_HAND_MATERIALS) HAND_MATERIAL[m] = 1;
+const WEAPON_PIECE_DAMAGE = Uint8Array.from(HAND_WEAPONS, (w) => w.pieceDamage);
+const WEAPON_PIECE_EVERY = Uint8Array.from(HAND_WEAPONS, (w) => (w.pieceEvery > 0 ? w.pieceEvery : 1));
 const WEAPON_COST = new Uint16Array(HAND_WEAPONS.length * RES_COUNT);
 HAND_WEAPONS.forEach((w, k) => { for (let r = 0; r < RES_COUNT; r++) WEAPON_COST[k * RES_COUNT + r] = w.cost[r] || 0; });
 const FIGHTING = Uint8Array.from(DIRECTIVES, (row) => (row.key === 'fight' || row.key === 'guard' ? 1 : 0));
@@ -596,6 +624,8 @@ function seekAttack(world, ws, i, what) {
   if (what !== ATTACK_HUTS && what !== ATTACK_ENGINES) {
     for (let s = 0; s < pc.count; s++) {
       if (pc.state[s] !== P_STANDING || pc.owner[s] === p) continue;
+      // Hands and hand weapons do nothing to stone: such pieces are not even chosen.
+      if (HAND_MATERIAL[pc.material[s]] === 0) continue;
       if (what !== ATTACK_ANY && KIND_ATTACK[pc.kind[s]] !== what) continue;
       if (!levelsFit(zw, pc.z[s], pc.sz[s])) continue;
       const key = boxNear(ws, i, pc.x[s], pc.y[s], pc.sx[s], pc.sy[s]);
@@ -908,10 +938,19 @@ function timeUp(sc, ws, i) {
   return sc.steps[base + 4] === LIMIT_TICKS && ws.stepTicks[i] >= sc.steps[base + 5];
 }
 
-/** Is worker i busy with a step of its scroll (not halted, homeward, idle or sent home)? */
+/**
+ * Is worker i busy with a step of its scroll (not halted, idle, or walking home for any reason
+ * but its own Go home step, whose clock runs)? The body's step clock runs exactly then (step.js).
+ */
 function onStep(ws, i) {
+  const why = ws.homeWhy[i];
   return ws.scroll[i] >= 0 && ws.halted[i] === 0 && ws.homing[i] !== HOME_ORDER &&
-    ws.idle[i] === 0 && ws.homeward[i] === 0;
+    ws.idle[i] === 0 && (why === HOME_NONE || why === HOME_GO_STEP);
+}
+
+/** For the body: does worker i's step clock run now (see onStep)? */
+export function stepClockRuns(world, i) {
+  return onStep(world.workers, i);
 }
 
 /**
@@ -970,9 +1009,12 @@ function noBegin() {}
 
 // A step that sets a new facing starts road following afresh: otherwise a worker told to go
 // back the way it came would leave out the road tile straight ahead, as the one it came from.
+// "Keep going" (DIR_KEEP) does not turn the worker, so the road it came along stays behind it.
 function beginMove(world, ws, i, steps, base) {
-  ws.dir[i] = steps[base + 1];
   ws.followPath[i] = steps[base + 2];
+  const d = steps[base + 1];
+  if (d === DIR_KEEP) return;
+  ws.dir[i] = d;
   ws.lastStep[i] = NO_STEP;
 }
 
@@ -985,25 +1027,14 @@ function runMove(world, ws, i, steps, base, sc) {
   return lastToRun(ws, i, sc) ? R_WALK : R_END;
 }
 
-function beginHome(world, ws, i) {
-  ws.homing[i] = HOME_STEP;
-}
-
 /**
- * Go home, for the step, the quick order and a worker with nothing to do: done at its gate;
- * otherwise face the gate (afresh on every tile, except while pacing away from a barrier) and
- * walk on. It finds no way round anything.
+ * Go home in a list (jobs and rounds): the worker walks home as at the end of a round, unloads,
+ * and the list goes on with the next step (HOME_GO_STEP; see walkHome). Its clock runs on the
+ * way, so a time limit can cut the walk short.
  */
-function goHome(world, ws, i) {
-  const c = castleOf(world, ws.owner[i]);
-  if (c === null) return R_CANNOT;
-  if (nearPlace(world, ws, i, c.gateX, c.gateY)) return R_END;
-  if (ws.pacing[i] !== 1) ws.dir[i] = compassDir(ws.x[i], ws.y[i], c.gateX, c.gateY, ws.dir[i]);
-  return R_WALK;
-}
-
 function runHome(world, ws, i) {
-  return goHome(world, ws, i);
+  startWalkHome(ws, i, HOME_GO_STEP);
+  return R_GOTO;
 }
 
 function runWait() {
@@ -1378,7 +1409,7 @@ function runFire(world, ws, i, steps, base) {
 
 const FUNCTIONS = {
   move: [beginMove, runMove],
-  home: [beginHome, runHome],
+  home: [noBegin, runHome],
   wait: [noBegin, runWait],
   collect: [noBegin, runCollect],
   dig: [beginDig, runDig],
@@ -1619,9 +1650,16 @@ function finishAction(world, ws, i, sc) {
       if (target >= pc.count || pc.state[target] !== P_STANDING || pc.owner[target] === p) return false;
       boxNear(ws, i, pc.x[target], pc.y[target], pc.sx[target], pc.sy[target]);
       if (nearD > 1 || !levelsFit(ws.z[i], pc.z[target], pc.sz[target])) return false;
-      const damage = WEAPON_DAMAGE[ws.weapon[i]];
+      if (HAND_MATERIAL[pc.material[target]] === 0) return false;
+      // Against a wooden piece a blow takes the weapon's pieceDamage, but only one blow in
+      // pieceEvery lands (bare hands: every fourth).
+      const w = ws.weapon[i], every = WEAPON_PIECE_EVERY[w];
       wearWeapon(ws, i);
-      damagePiece(world, target, damage);
+      if (every > 1) {
+        if (ws.handBlows[i] + 1 < every) { ws.handBlows[i]++; return false; }
+        ws.handBlows[i] = 0;
+      }
+      damagePiece(world, target, WEAPON_PIECE_DAMAGE[w]);
       return false; // the step looks again: the next blow, or the next thing
     }
     case ACT_ATTACK_HUT: {
@@ -1714,72 +1752,254 @@ function finishAction(world, ws, i, sc) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Walking home, arriving, demand (jobs and rounds, 2026-12-04)
+// ---------------------------------------------------------------------------------------------
+
+/** Worker i sets off home, for reason `why` (HOME_*). Its step is put aside (not cleared). */
+function startWalkHome(ws, i, why) {
+  ws.homeWhy[i] = why;
+  ws.homing[i] = why === HOME_ORDERED ? HOME_ORDER : HOME_STEP;
+  ws.homeCompass[i] = 0;
+  ws.pacing[i] = 0;
+  ws.idle[i] = 0;
+  ws.homeward[i] = why === HOME_JOBLESS ? 1 : 0;
+}
+
+/** Is worker i at home (a player with no castle has no home: anywhere counts)? */
+function homeHere(world, ws, i) {
+  const c = castleOf(world, ws.owner[i]);
+  return c === null || nearPlace(world, ws, i, c.gateX, c.gateY);
+}
+
+/**
+ * A round starts at home: the main list from its first step, every Repeat counter cleared, no
+ * road following, facing out of the castle (from the keep toward the home tile), so that every
+ * round begins the same way whatever the walk home left it facing.
+ */
+function startRound(world, ws, i) {
+  enterStep(ws, i, LIST_MAIN, 0);
+  ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
+  ws.resumeStep[i] = 0;
+  ws.resumeList[i] = LIST_MAIN;
+  ws.followPath[i] = 0;
+  ws.lastStep[i] = NO_STEP;
+  const c = castleOf(world, ws.owner[i]);
+  if (c !== null) ws.dir[i] = compassDir(c.x, c.y, c.gateX, c.gateY, ws.dir[i]);
+}
+
+/** Worker i moves from its scroll to the scroll in `slot` (follower counts kept right). */
+function switchScroll(world, i, slot) {
+  const ws = world.workers;
+  const old = ws.scroll[i];
+  holdScroll(world, slot);
+  if (old >= 0) releaseScroll(world, old);
+  ws.scroll[i] = slot;
+}
+
+/** Worker i, at home with nothing to do, takes the job in `slot` and starts its first round. */
+function takeJob(world, i, slot) {
+  const ws = world.workers;
+  switchScroll(world, i, slot);
+  ws.idle[i] = 0;
+  ws.homeward[i] = 0;
+  ws.homeWhy[i] = HOME_NONE;
+  ws.stuckTimer[i] = 0;
+  startRound(world, ws, i);
+}
+
+/**
+ * Player p's managed job (a named scroll with want > 0, not `except`) with the smallest share of
+ * its wanted number (followers / want, compared by cross-multiplying; ties to the lower id), or -1.
+ */
+function shortestJob(world, p, except) {
+  const scrolls = world.scrolls;
+  let best = -1, bf = 0, bw = 1, bid = 0;
+  for (let s = 0; s < scrolls.length; s++) {
+    const rec = scrolls[s];
+    if (rec === null || rec.owner !== p || rec.custom || rec.want <= 0 || s === except) continue;
+    const f = rec.followers, w = rec.want;
+    const a = f * bw, b = bf * w;
+    if (best < 0 || a < b || (a === b && rec.id < bid)) { best = s; bf = f; bw = w; bid = rec.id; }
+  }
+  return best;
+}
+
+/**
+ * The job a worker of player p with no scroll takes at home: the managed job shortest of workers
+ * by share (even if all are full), else the gate's scroll, else none (-1).
+ */
+function jobFor(world, p) {
+  const s = shortestJob(world, p, -1);
+  return s >= 0 ? s : gateSlot(world, p);
+}
+
+/**
+ * Demand, when worker i arrives home at the end of a round: on a managed job S it changes to the
+ * managed job J with the smallest share, if that does not overshoot
+ * ((f_J + 1) * want_S <= (f_S - 1) * want_J), or whenever such a J exists when want_S is 0. The
+ * caller starts the round (of whichever job it now has).
+ */
+function changeJob(world, i) {
+  const ws = world.workers;
+  const s = ws.scroll[i];
+  if (s < 0) return;
+  const rec = world.scrolls[s];
+  if (rec.custom || rec.want < 0) return;
+  const j = shortestJob(world, rec.owner, s);
+  if (j < 0) return;
+  const to = world.scrolls[j];
+  if (rec.want === 0 || (to.followers + 1) * rec.want <= (rec.followers - 1) * to.want) switchScroll(world, i, j);
+}
+
+/**
+ * Worker i walking home: one step of the way (R_WALK: retracing its trail, last step first; with
+ * the trail used up, by compass toward the home tile, following roads; on the pacing leg away from
+ * a barrier, straight on), or, at home, the arrival (see arrive).
+ */
+function walkHome(world, ws, i) {
+  const c = castleOf(world, ws.owner[i]);
+  if (c === null || nearPlace(world, ws, i, c.gateX, c.gateY)) return arrive(world, ws, i, c);
+  if (ws.pacing[i] !== 1) {
+    if (ws.homeCompass[i] === 0 && ws.trailLen[i] > 0) {
+      const d = OPPOSITE[trailLast(ws, i)];
+      ws.dir[i] = d;
+      ws.aimDir[i] = d;      // exactly that step: no roads
+    } else {
+      ws.homeCompass[i] = 1; // from here on by compass, and nothing more is remembered
+      ws.dir[i] = compassDir(ws.x[i], ws.y[i], c.gateX, c.gateY, ws.dir[i]);
+    }
+  }
+  ws.moving[i] = 1;
+  return R_WALK;
+}
+
+/**
+ * Worker i is home. What it carries goes into the stock first (a standing action; none without a
+ * castle). Then its trail is forgotten and it goes on by the reason it walked home. Returns
+ * R_STAND (it stands: unloading, waiting, halted, idle) or R_END (it goes on with its list).
+ */
+function arrive(world, ws, i, c) {
+  if (c !== null && ws.loadAmount[i] > 0) { startAction(ws, i, ACT_UNLOAD_HOME, HANDOVER_TICKS, -1); return R_STAND; }
+  clearTrail(ws, i);
+  ws.pacing[i] = 0;
+  ws.homeCompass[i] = 0;
+  ws.homing[i] = 0;
+  ws.homeward[i] = 0;
+  const why = ws.homeWhy[i];
+  ws.homeWhy[i] = HOME_NONE;
+  switch (why) {
+    case HOME_ORDERED:
+      // Halted at home; on Resume its round starts afresh (a round starts at home).
+      ws.halted[i] = 1;
+      if (ws.scroll[i] >= 0) startRound(world, ws, i);
+      return R_STAND;
+    case HOME_GO_STEP:
+      finishStep(ws, i);
+      return R_END;
+    case HOME_GAVE_UP:
+      changeJob(world, i);
+      // falls through: it waits before it tries again
+    case HOME_RETRY:
+      ws.homeWhy[i] = HOME_RETRY;
+      startAction(ws, i, ACT_ROUND_WAIT, ROUND_RETRY_TICKS, -1);
+      return R_STAND;
+    case HOME_ROUND: {
+      changeJob(world, i);
+      startRound(world, ws, i);
+      // A job with nothing in it ends its round at once: one round a tick, not MAX_STEPS.
+      const sc = world.scrolls[ws.scroll[i]];
+      return sc.len[LIST_MAIN] === 0 && sc.len[LIST_DONE] === 0 ? R_STAND : R_END;
+    }
+    case HOME_JOBLESS: {
+      const slot = jobFor(world, ws.owner[i]);
+      if (slot < 0) { ws.idle[i] = 1; return R_STAND; }
+      takeJob(world, i, slot);
+      return R_END;
+    }
+    default: // HOME_NEW_JOB
+      startRound(world, ws, i);
+      return R_END;
+  }
+}
+
+/** A standing action of the walk home has run its time. */
+function finishHomeAction(world, ws, i) {
+  const action = ws.action[i];
+  ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
+  if (action === ACT_UNLOAD_HOME) {
+    const amount = ws.loadAmount[i];
+    if (amount > 0) world.stock[ws.owner[i] * RES_COUNT + ws.loadRes[i]] += amount;
+    ws.loadAmount[i] = 0;
+    ws.loadRes[i] = 0;
+    return; // the arrival goes on (walkHome finds it home)
+  }
+  // ACT_ROUND_WAIT: the wait after giving up is over; the round starts again.
+  ws.homeWhy[i] = HOME_NONE;
+  startRound(world, ws, i);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Thinking
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Trouble in the current step (blocked, or the step cannot be done). Returns true if the worker
- * went into its "when stuck" list, so the caller goes on with that list's first step. Otherwise
- * it paces: blocked, it turns around; a step that cannot be done, it walks on as it faces.
+ * Trouble (blocked, or the step cannot be done). Walking home: it paces (blocked, it turns around).
+ * In the main or "when complete" list with a "when stuck" list: that list runs, and the step is
+ * tried again afterwards. Otherwise it gives its round up and walks home.
  */
-function trouble(ws, i, sc, blocked) {
+function trouble(world, ws, i, sc, blocked) {
   ws.stuckTimer[i] = STUCK_SHOW;
-  if (ws.pacing[i] === 0 && sc !== null && ws.list[i] === LIST_MAIN && sc.len[LIST_STUCK] > 0) {
+  if (ws.homeWhy[i] !== HOME_NONE || sc === null) {
+    if (blocked) {
+      turnAround(ws, i);
+      ws.pacing[i] = ws.pacing[i] === 1 ? 2 : 1;
+    } else {
+      ws.pacing[i] = 1;
+    }
+    return;
+  }
+  const list = ws.list[i];
+  if (list !== LIST_STUCK && sc.len[LIST_STUCK] > 0) {
+    ws.resumeList[i] = list;
     ws.resumeStep[i] = ws.step[i];
     enterList(ws, i, LIST_STUCK);
-    return true;
+    return;
   }
-  if (blocked) {
-    turnAround(ws, i);
-    ws.pacing[i] = ws.pacing[i] === 1 ? 2 : 1;
-  } else {
-    ws.pacing[i] = 1;
-  }
-  return false;
+  leaveStep(ws, i);
+  startWalkHome(ws, i, HOME_GAVE_UP);
 }
 
 /**
- * Runs steps until one says walk or stand, at most MAX_STEPS step-ends in all (`ends` already
- * used); after that the worker stands until the next tick. sc null: going home (the quick order,
- * or with nothing to do).
+ * Runs steps (and the walk home) until the worker walks or stands, at most MAX_STEPS step-ends in
+ * all (`ends` already used); after that it stands until the next tick.
  */
-function evaluate(world, ws, i, sc, ends) {
+function evaluate(world, ws, i, ends) {
   for (;;) {
     if (ends >= MAX_STEPS) return;
-    if (sc === null) {
-      const r = goHome(world, ws, i);
-      if (r === R_WALK) {
-        if (ws.homing[i] !== HOME_ORDER) ws.homing[i] = HOME_STEP; // roads, no digging
-        ws.moving[i] = 1;
-        return;
-      }
-      if (r === R_CANNOT) { // no castle to go to: wander between barriers
-        trouble(ws, i, null, false);
-        ws.moving[i] = 1;
-        return;
-      }
-      // Home.
-      ws.pacing[i] = 0;
-      if (ws.homing[i] === HOME_ORDER) { ws.homing[i] = 0; ws.halted[i] = 1; return; }
-      ws.homing[i] = 0;
-      ws.homeward[i] = 0;
-      const g = gateSlot(world, ws.owner[i]);
-      if (g < 0) { ws.idle[i] = 1; return; }
-      assignScroll(world, i, g);
-      sc = world.scrolls[g];
+    if (ws.homeWhy[i] !== HOME_NONE) {
+      if (walkHome(world, ws, i) !== R_END) return;
       ends++;
       continue;
     }
+    const s = ws.scroll[i];
+    if (s === SCROLL_RAW) return;
+    if (s < 0) {
+      // No scroll: home first; at home a job (demand, the gate's scroll), else wait there.
+      if (ws.idle[i] === 0 || !homeHere(world, ws, i)) { startWalkHome(ws, i, HOME_JOBLESS); continue; }
+      const slot = jobFor(world, ws.owner[i]);
+      if (slot < 0) return;
+      takeJob(world, i, slot);
+      ends++;
+      continue;
+    }
+    const sc = world.scrolls[s];
     const list = ws.list[i], k = ws.step[i];
     if (k >= sc.len[list]) {
-      // The end of a list: main goes on to "when complete" (once; an empty one is Go home),
-      // "when stuck" back to the step it came from; after "when complete", the gate's scroll.
-      if (list === LIST_STUCK) { enterStep(ws, i, LIST_MAIN, ws.resumeStep[i]); ends++; continue; }
+      // The end of a list: "when stuck" goes back to the step it came from, main goes on to
+      // "when complete" (if the scroll has one); after that the round is over: home.
+      if (list === LIST_STUCK) { enterStep(ws, i, ws.resumeList[i], ws.resumeStep[i]); ends++; continue; }
       if (list === LIST_MAIN && sc.len[LIST_DONE] > 0) { enterList(ws, i, LIST_DONE); ends++; continue; }
-      const g = list === LIST_DONE ? gateSlot(world, ws.owner[i]) : -1;
-      if (g >= 0) { assignScroll(world, i, g); sc = world.scrolls[g]; ends++; continue; }
-      ws.homeward[i] = 1;
-      sc = null;
+      startWalkHome(ws, i, HOME_ROUND);
       ends++;
       continue;
     }
@@ -1790,14 +2010,12 @@ function evaluate(world, ws, i, sc, ends) {
     }
     const r = RUN[d](world, ws, i, steps, base, sc);
     if (r === R_WALK) { ws.moving[i] = 1; return; }
-    if (r === R_STAND) { ws.pacing[i] = 0; return; }   // work taken up: no longer pacing
+    if (r === R_STAND) return;
     if (r === R_END) { finishStep(ws, i); ends++; continue; }
     if (r === R_GOTO) { ends++; continue; }
-    // R_CANNOT: "when stuck" if it applies; otherwise walk on the way it faces, looking at the
-    // step again on every tile.
-    if (trouble(ws, i, sc, false)) { ends++; continue; }
-    ws.moving[i] = 1;
-    return;
+    // R_CANNOT: "when stuck" if the scroll has one, otherwise the round is given up.
+    trouble(world, ws, i, sc, false);
+    ends++;
   }
 }
 
@@ -1812,30 +2030,25 @@ export function think(world, i) {
   ws.moving[i] = 0;
   ws.aimDir[i] = NO_STEP; ws.seekKind[i] = SEEK_NONE; ws.seekAt[i] = -1;
   if (ws.halted[i] !== 0) { ws.blocked[i] = 0; return; }
-  const order = ws.homing[i] === HOME_ORDER;
-  if (!order && (ws.scroll[i] < 0 || ws.idle[i] !== 0)) {
-    // Nothing to do: the gate's scroll if there is one, otherwise home to wait.
-    const g = gateSlot(world, ws.owner[i]);
-    if (g >= 0) assignScroll(world, i, g);
-    else if (ws.idle[i] !== 0) {
-      if (atHome(world, i)) { ws.blocked[i] = 0; return; }
-      ws.idle[i] = 0; // carried away from the gate: walk back
-      ws.homeward[i] = 1;
-    } else ws.homeward[i] = 1;
-  }
-  const sc = order || ws.homeward[i] !== 0 ? null : world.scrolls[ws.scroll[i]];
+  const why = ws.homeWhy[i];
+  const sc = ws.scroll[i] >= 0 ? world.scrolls[ws.scroll[i]] : null;
   let ends = 0;
-  if (sc !== null && ws.stepBegun[i] !== 0 && timeUp(sc, ws, i)) {
-    finishStep(ws, i);           // a time limit ends the step, whatever it was doing
+  if (sc !== null && (why === HOME_NONE || why === HOME_GO_STEP) && ws.stepBegun[i] !== 0 && timeUp(sc, ws, i)) {
+    // A time limit ends the step, whatever it was doing (also a Go home on its way).
+    if (why === HOME_GO_STEP) { ws.homeWhy[i] = HOME_NONE; ws.homeCompass[i] = 0; ws.pacing[i] = 0; }
+    finishStep(ws, i);
     ends = 1;
   } else if (ws.action[i] !== ACT_NONE) {
     if (--ws.actTimer[i] > 0) return;  // still busy, standing
-    if (finishAction(world, ws, i, sc)) { finishStep(ws, i); ends = 1; }
+    const action = ws.action[i];
+    if (action === ACT_UNLOAD_HOME || action === ACT_ROUND_WAIT) { finishHomeAction(world, ws, i); ends = 1; }
+    else if (finishAction(world, ws, i, sc)) { finishStep(ws, i); ends = 1; }
   } else if (ws.blocked[i] !== 0) {
-    if (trouble(ws, i, sc, true)) ends = 1;
+    trouble(world, ws, i, sc, true);
+    ends = 1;
   }
   ws.blocked[i] = 0;
-  evaluate(world, ws, i, sc, ends);
+  evaluate(world, ws, i, ends);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1843,9 +2056,10 @@ export function think(world, i) {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Worker i starts the scroll in `slot` from its first step (SCROLL_NONE: no scroll; it takes the
- * gate's scroll, or goes home and waits there). Halting and any order to go home are lifted; the
- * load and the tool stay. Creates nothing, so it may run during a tick.
+ * Worker i is given the scroll in `slot` (SCROLL_NONE: no scroll). It first walks home (retracing
+ * what trail it has, then by compass), unloads, and then starts its first round; with no scroll
+ * it takes a job at home or waits there. Halting and any order to go home are lifted; the load
+ * and the tool stay until it is home. Creates nothing, so it may run during a tick.
  */
 export function assignScroll(world, i, slot) {
   const ws = world.workers;
@@ -1857,33 +2071,46 @@ export function assignScroll(world, i, slot) {
   enterStep(ws, i, LIST_MAIN, 0);
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
   ws.resumeStep[i] = 0;
+  ws.resumeList[i] = LIST_MAIN;
   ws.halted[i] = 0;
-  ws.homing[i] = 0;
-  ws.idle[i] = 0;
-  ws.homeward[i] = 0;
   ws.stuckTimer[i] = 0;
   ws.followPath[i] = 0;
   ws.moving[i] = 0;
+  // Already home with nothing to unload (or no castle, so no home to walk to): the first round
+  // starts at once (so a Wait 50 handed out by a command ends 50 ticks later), or with no scroll
+  // it waits there and takes a job on its next think.
+  if (homeHere(world, ws, i) && (ws.loadAmount[i] === 0 || castleOf(world, ws.owner[i]) === null)) {
+    clearTrail(ws, i);
+    ws.homeWhy[i] = HOME_NONE; ws.homing[i] = 0; ws.homeward[i] = 0; ws.pacing[i] = 0; ws.homeCompass[i] = 0;
+    if (slot >= 0) { ws.idle[i] = 0; startRound(world, ws, i); } else ws.idle[i] = 1;
+    return;
+  }
+  startWalkHome(ws, i, slot >= 0 ? HOME_NEW_JOB : HOME_JOBLESS);
 }
 
 /**
- * Worker i follows a scroll that was just edited: it stays on its step if that step number
- * still exists in its list, otherwise (also when it had finished) starts the main list again.
- * Step timers and Repeat counters are cleared, and the step begins afresh.
+ * Worker i follows a scroll that was just edited. On a step: it stays on it if that step number
+ * still exists in its list, otherwise it walks home and starts the round afresh. Walking home (or
+ * waiting there) it goes on doing so; a Go home step on its way becomes a walk home before a fresh
+ * round. Step timers and Repeat counters are cleared, and the step begins afresh.
  */
 export function refreshFollower(world, i) {
   const ws = world.workers;
   const sc = world.scrolls[ws.scroll[i]];
   const list = ws.list[i], k = ws.step[i];
-  const finished = ws.idle[i] !== 0 || ws.homeward[i] !== 0;
   abandonWorkerDig(world, i);
-  if (!finished && k < sc.len[list]) enterStep(ws, i, list, k);
-  else enterStep(ws, i, LIST_MAIN, 0);
-  ws.idle[i] = 0;
-  ws.homeward[i] = 0;
-  if (ws.homing[i] !== HOME_ORDER) ws.homing[i] = 0;
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
-  if (ws.resumeStep[i] >= sc.len[LIST_MAIN]) ws.resumeStep[i] = 0;
+  if (ws.resumeStep[i] >= sc.len[ws.resumeList[i]]) { ws.resumeStep[i] = 0; ws.resumeList[i] = LIST_MAIN; }
+  const why = ws.homeWhy[i];
+  if (why === HOME_NONE) {
+    if (k < sc.len[list]) { enterStep(ws, i, list, k); return; }
+    enterStep(ws, i, LIST_MAIN, 0);
+    startWalkHome(ws, i, HOME_NEW_JOB);
+    return;
+  }
+  if (why === HOME_GO_STEP) ws.homeWhy[i] = HOME_NEW_JOB;
+  if (k >= sc.len[list]) { ws.list[i] = LIST_MAIN; ws.step[i] = 0; }
+  ws.stepBegun[i] = 0; ws.stepTicks[i] = 0; ws.stepTiles[i] = 0;
 }
 
 /** The quick orders, for commands.js. The worker must be alive. */
@@ -1894,10 +2121,16 @@ export function orderHalt(world, i) {
   abandonWorkerDig(world, i);
 }
 
+/**
+ * Resume lifts a halt, and an order to go home still on its way: the worker goes on with its step
+ * where it was (at the end of its list, that is walking home for the next round).
+ */
 export function orderResume(world, i) {
   const ws = world.workers;
   ws.halted[i] = 0;
-  if (ws.homing[i] === HOME_ORDER) { ws.homing[i] = 0; ws.pacing[i] = 0; }
+  if (ws.homing[i] === HOME_ORDER) {
+    ws.homing[i] = 0; ws.pacing[i] = 0; ws.homeWhy[i] = HOME_NONE; ws.homeCompass[i] = 0;
+  }
   // A worker with no brain walks on as it always did.
   if (ws.scroll[i] === SCROLL_RAW) ws.moving[i] = 1;
 }
@@ -1908,17 +2141,17 @@ export function orderTurn(world, i) {
   if (ws.pacing[i] !== 0) ws.pacing[i] = 3 - ws.pacing[i];
 }
 
+/** Go home, the quick order: it walks home as at the end of a round and is halted there. */
 export function orderHome(world, i) {
   const ws = world.workers;
   abandonWorkerDig(world, i);
-  ws.homing[i] = HOME_ORDER;
   ws.halted[i] = 0;
   ws.blocked[i] = 0;
-  ws.pacing[i] = 0;
   // A standing action is dropped; the step itself is kept and begins afresh afterwards.
   ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
   ws.stepBegun[i] = 0;
   ws.crewOf[i] = -1; // it leaves the weapon it served
+  startWalkHome(ws, i, HOME_ORDERED);
 }
 
 /** For the body: how much faster worker i digs (its shovel's speed, or 1). */

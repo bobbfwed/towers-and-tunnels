@@ -247,7 +247,7 @@ test('Rebuild damage mends the kind named first, then the others, up to normal h
   load(w, i, RES_STONE, 5);
   give(w, i, [rebuild(REPAIR_DOOR), STAY]);
   runUntil(w, () => w.workers.step[i] === 1, 600);
-  assert.equal(w.pieces.health[door], 400);
+  assert.equal(w.pieces.health[door], PIECES[PIECE_DOOR].health - 100);
   assert.equal(w.pieces.health[wall], 400, 'the stone went to the wall');
 });
 
@@ -283,13 +283,12 @@ test('a ruin is not raised while the ground under it is missing, and is once the
   assert.equal(w.castles[k].door, -1);
   // The rubble and the ground under where it stood are dug away.
   for (const x of [10, 11]) for (let z = GROUND - 2; z <= FEET + 1; z++) setCell(w, x, 10, z, AIR);
-  const i = spawnWorker(w, 0, 9, 10, DIR_E);
-  for (let n = 0; n < 4; n++) {
-    load(w, i, RES_WOOD, 5);
-    give(w, i, [rebuild(REPAIR_DOOR), STAY]);
-    runUntil(w, () => w.workers.step[i] === 1, 400);
-  }
-  assert.equal(listRuins(w, 0)[0].got, PIECES[PIECE_DOOR].cost);
+  // Jobs and rounds: a worker handed a scroll with a load walks home and unloads first, so this one
+  // fetches the wood itself, a load a round, from its castle's store (5 tiles from the ruin).
+  w.stock[RES_WOOD] = 100;
+  const i = spawnWorker(w, 0, 16, 10, DIR_W);
+  give(w, i, [[D_TAKE, RES_WOOD, 0, 0, 0, 0], rebuild(REPAIR_DOOR)]);
+  runUntil(w, () => listRuins(w, 0)[0].got === PIECES[PIECE_DOOR].cost, 2000);
   run(w, PIECE_CHECK_TICKS * 2);
   assert.equal(pieceAtCell(w, 10, 10, FEET), -1, 'no ground, no door');
   // Ground back under it: the next check raises it.

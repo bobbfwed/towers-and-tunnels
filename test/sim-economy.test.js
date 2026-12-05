@@ -1,4 +1,4 @@
-// Milestone 3, part one: what a finished worker does (the gate's scroll), the area around a
+// Milestone 3, part one: the gate's scroll for workers with no job (jobs and rounds), the area around a
 // worker, a wrong load put down, the ore and sulfur within reach on the generated map, and food
 // for new workers. Small hand-built worlds unless said otherwise.
 import { test } from 'node:test';
@@ -10,7 +10,7 @@ import {
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
 import { createWorld, finishBulk, setCell, addObject, objectAt, addStore } from '../src/sim/world.js';
-import { spawnWorker, workerHandle, SCROLL_NONE, SEEK_OBJECT, SEEK_CELL, SEEK_STORE } from '../src/sim/workers.js';
+import { spawnWorker, workerHandle, SCROLL_NONE, SEEK_OBJECT, SEEK_CELL, SEEK_STORE, HOME_ROUND, HOME_NONE, HOME_JOBLESS } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 import { findScroll } from '../src/sim/scrolls.js';
@@ -71,10 +71,11 @@ function assign(w, workers, id, p = 0) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 1. A finished worker starts the gate's scroll
+// 1. The gate's scroll is for workers with no job (jobs and rounds, 2026-12-04: a finished
+//    worker no longer takes the gate's scroll; it keeps its job and starts its next round)
 // ---------------------------------------------------------------------------------------------
 
-test('a finished worker starts the scroll on the gate, as an assign would', () => {
+test('a finished worker keeps its job: home, then the same scroll again, not the gate\'s', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
   const a = scroll(w, [move(DIR_E, LIMIT_TILES, 3)], [wait(5)]);
@@ -83,59 +84,60 @@ test('a finished worker starts the scroll on the gate, as an assign would', () =
   const i = spawnWorker(w, 0, 6, 8, DIR_N);
   assign(w, i, a);
   const ws = w.workers;
-  runUntil(w, () => ws.scroll[i] === findScroll(w, 0, gate));
-  assert.equal(ws.x[i], 9, 'it did its own list and its "when complete" first, where it was');
+  runUntil(w, () => ws.homeWhy[i] === HOME_ROUND);
+  assert.equal(ws.x[i], 9, 'it did its own list and its "when complete" first');
+  runUntil(w, () => ws.homeWhy[i] === HOME_NONE);
+  assert.equal(ws.scroll[i], findScroll(w, 0, a), 'still its own job');
   assert.equal(ws.step[i], 0);
-  assert.equal(w.scrolls[findScroll(w, 0, a)].followers, 0);
-  assert.equal(w.scrolls[findScroll(w, 0, gate)].followers, 1);
-  runUntil(w, () => ws.step[i] === 1);
-  assert.equal(ws.y[i], 10, 'and walks the gate scroll');
+  assert.equal(w.scrolls[findScroll(w, 0, gate)].followers, 0);
 });
 
-test('an empty "when complete" still walks home first; then the gate scroll', () => {
+test('a worker with no scroll walks home first, then takes the gate\'s scroll there', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
-  const a = scroll(w, [move(DIR_E, LIMIT_TILES, 10)]);
   const gate = scroll(w, [wait(5000)]);
   assert.ok(applyCommand(w, { t: 'gate', p: 0, id: gate }));
-  const i = spawnWorker(w, 0, 6, 8, DIR_N);
-  assign(w, i, a);
+  const i = spawnWorker(w, 0, 20, 8, DIR_N);
+  assign(w, i, -1);
   const ws = w.workers;
+  assert.equal(ws.homeward[i], 1, 'on its way home');
+  assert.equal(ws.homeWhy[i], HOME_JOBLESS);
   runUntil(w, () => ws.scroll[i] === findScroll(w, 0, gate));
   assert.equal(ws.x[i], 7, 'it walked home, then took the gate scroll');
   assert.equal(ws.idle[i], 0);
+  assert.equal(ws.homeward[i], 0);
 });
 
-test('a worker on the gate scroll starts it again from the top', () => {
+test('every round starts at home: a round does not walk on from where the last one ended', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
   const id = scroll(w, [move(DIR_E, LIMIT_TILES, 4)], [move(DIR_N, LIMIT_TILES, 1)]);
-  assert.ok(applyCommand(w, { t: 'gate', p: 0, id }));
   const i = spawnWorker(w, 0, 6, 8, DIR_N);
   assign(w, i, id);
   const ws = w.workers;
-  let rounds = 0, last = ws.list[i];
-  for (let t = 0; t < 400; t++) {
+  let rounds = 0, last = ws.list[i], maxX = 0;
+  for (let t = 0; t < 600; t++) {
     stepWorld(w);
     if (ws.list[i] === 0 && last === 2) rounds++;  // from "when complete" back to the main list
     last = ws.list[i];
+    maxX = Math.max(maxX, ws.x[i]);
   }
   assert.ok(rounds >= 2, `started again ${rounds} times`);
   assert.equal(ws.scroll[i], findScroll(w, 0, id));
-  assert.ok(ws.x[i] >= 6 + 4 * (rounds + 1) - 4, 'each round walks on from where the last ended');
-  assert.equal(ws.homeward[i], 0, 'never went home: "when complete" was not empty');
+  assert.ok(maxX <= 11, `every round within four tiles of home (${maxX})`);
 });
 
-test('with no gate scroll a finished worker waits at home, and starts the gate scroll once set', () => {
+test('with no gate scroll a worker with no job waits at home, idle, and takes the gate scroll once set', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
-  const a = scroll(w, [move(DIR_E, LIMIT_TILES, 6)]);
-  const i = spawnWorker(w, 0, 6, 8, DIR_N);
-  assign(w, i, a);
+  const i = spawnWorker(w, 0, 12, 8, DIR_N);
+  assign(w, i, -1);
   const ws = w.workers;
   runUntil(w, () => ws.idle[i] === 1);
+  assert.equal(ws.x[i], 7, 'at home');
   run(w, 50);
   assert.equal(ws.idle[i], 1, 'waits');
+  assert.equal(ws.x[i], 7);
   const gate = scroll(w, [move(DIR_S, LIMIT_TILES, 3), wait(5000)]);
   assert.ok(applyCommand(w, { t: 'gate', p: 0, id: gate }));
   stepWorld(w);
@@ -145,7 +147,7 @@ test('with no gate scroll a finished worker waits at home, and starts the gate s
   assert.equal(ws.y[i], 11);
 });
 
-test('a worker with no scroll takes the gate scroll; halted and ordered-home workers are left alone', () => {
+test('a worker with no scroll takes the gate scroll at home; halted and ordered-home workers are left alone', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
   const gate = scroll(w, [wait(5000)]);
@@ -159,10 +161,11 @@ test('a worker with no scroll takes the gate scroll; halted and ordered-home wor
   assert.ok(applyCommand(w, { t: 'quick', p: 0, order: 'halt', workers: [workerHandle(w, b)] }));
   assert.ok(applyCommand(w, { t: 'quick', p: 0, order: 'home', workers: [workerHandle(w, c)] }));
   const ws = w.workers;
-  stepWorld(w);
-  assert.equal(ws.scroll[a], findScroll(w, 0, gate), 'no scroll: the gate scroll');
+  runUntil(w, () => ws.scroll[a] === findScroll(w, 0, gate));
+  assert.ok(Math.abs(ws.x[a] - 5) <= 2, 'no scroll: home, then the gate scroll');
   assert.equal(ws.scroll[b], SCROLL_NONE, 'halted: left as it is');
   assert.equal(ws.halted[b], 1);
+  assert.equal(ws.x[b], 20);
   runUntil(w, () => ws.halted[c] === 1);
   run(w, 20);
   assert.equal(ws.scroll[c], findScroll(w, 0, other), 'sent home: halted there, its scroll kept');

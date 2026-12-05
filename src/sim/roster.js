@@ -15,16 +15,21 @@
 //   workers   all of the player's live workers
 //   fighters  (milestone 5a) workers holding a spear or a sword
 //   fighting  (milestone 5a) workers fighting now (striking or walking toward a foe)
+//   want[slot]  (jobs and rounds) the scroll's wanted number of workers, -1: not managed
+//   walkingHome (jobs and rounds) workers walking home for any reason (end of round, gave up,
+//             ordered, new job, a Go home step, no job), unloading on arrival included
+//   retrying  (jobs and rounds) workers at home waiting to try their round again
 
 import {
   W_NONE, MAX_STEPS, LEVELS, RESOURCES, BUILDINGS, OBJ_SITE, TOOL_NONE, TOOL_TIERS,
   WORKER_HEALTH, WEAPON_HANDS, HAND_WEAPONS, KEEP_HOLD_TICKS, BEATEN_NONE, ENGINES, SHOT_FP,
+  DIR_DX, DIR_DY,
 } from './constants.js';
 import { ENGINE_NONE, ENGINE_READY, SHOT_NONE } from './engine-store.js';
 import { cloneWorld } from './world.js';
 import {
   createWorkers, workerHandle, workerFromHandle, SCROLL_RAW, HOME_ORDER, SEEK_NONE, SEEK_CELL,
-  FIGHT_NONE, NO_FOE,
+  FIGHT_NONE, NO_FOE, HOME_NONE, HOME_RETRY, HOME_GO_STEP, trailAt,
 } from './workers.js';
 import { workerCapOf, pieceCost } from './pieces.js';
 
@@ -33,11 +38,12 @@ const RES_COUNT = RESOURCES.length;
 /** The record fillRoster writes into. Make it once and keep it. */
 export function createRoster(slots = 64) {
   return {
-    slots: 0, // how many entries of followers/stuck are valid (world.scrolls.length)
+    slots: 0, // how many entries of followers/stuck/want are valid (world.scrolls.length)
     followers: new Int32Array(slots),
     stuck: new Int32Array(slots),
+    want: new Int32Array(slots),
     idle: 0, homeward: 0, halted: 0, onCustom: 0, stuckTotal: 0, raw: 0, workers: 0,
-    fighters: 0, fighting: 0,
+    fighters: 0, fighting: 0, walkingHome: 0, retrying: 0,
   };
 }
 
@@ -48,15 +54,18 @@ export function createRoster(slots = 64) {
 export function fillRoster(world, p, roster) {
   const scrolls = world.scrolls;
   const n = scrolls.length;
-  if (roster.followers.length < n) {
+  if (roster.followers.length < n || !roster.want || roster.want.length < n) {
     roster.followers = new Int32Array(n * 2);
     roster.stuck = new Int32Array(n * 2);
+    roster.want = new Int32Array(n * 2);
   }
   roster.slots = n;
   roster.followers.fill(0);
   roster.stuck.fill(0);
+  roster.want.fill(-1);
+  for (let s = 0; s < n; s++) if (scrolls[s] !== null) roster.want[s] = scrolls[s].want;
   let idle = 0, homeward = 0, halted = 0, onCustom = 0, stuck = 0, raw = 0, workers = 0;
-  let fighters = 0, fighting = 0;
+  let fighters = 0, fighting = 0, walkingHome = 0, retrying = 0;
   const ws = world.workers;
   for (let i = 0; i < ws.count; i++) {
     if (ws.state[i] === W_NONE || ws.owner[i] !== p) continue;
@@ -74,24 +83,28 @@ export function fillRoster(world, p, roster) {
     if (ws.idle[i] !== 0) idle++;
     if (ws.homeward[i] !== 0) homeward++;
     if (ws.halted[i] !== 0) halted++;
+    const why = ws.homeWhy[i];
+    if (why === HOME_RETRY) retrying++;
+    else if (why !== HOME_NONE) walkingHome++;
   }
   roster.idle = idle; roster.homeward = homeward; roster.halted = halted;
   roster.onCustom = onCustom; roster.stuckTotal = stuck; roster.raw = raw; roster.workers = workers;
   roster.fighters = fighters; roster.fighting = fighting;
+  roster.walkingHome = walkingHome; roster.retrying = retrying;
   return roster;
 }
 
 /**
  * For the scroll in `slot`: the number of followers on each step of each list, into `out`
- * (Int32Array of LISTS * MAX_STEPS, entry list * MAX_STEPS + step). Followers that finished
- * their list (homeward or idle) are not on any step. Returns out.
+ * (Int32Array of LISTS * MAX_STEPS, entry list * MAX_STEPS + step). Followers walking home (for
+ * any reason) or waiting at home before trying again are not on any step. Returns out.
  */
 export function scrollStepCounts(world, slot, out) {
   out.fill(0);
   const ws = world.workers;
   for (let i = 0; i < ws.count; i++) {
     if (ws.state[i] === W_NONE || ws.scroll[i] !== slot) continue;
-    if (ws.idle[i] !== 0 || ws.homeward[i] !== 0) continue;
+    if (ws.idle[i] !== 0 || ws.homeward[i] !== 0 || (ws.homeWhy[i] !== HOME_NONE && ws.homeWhy[i] !== HOME_GO_STEP)) continue;
     const k = ws.step[i];
     if (k < MAX_STEPS) out[ws.list[i] * MAX_STEPS + k]++;
   }
@@ -107,6 +120,7 @@ export function createWorkerInfo() {
     toolKind: -1, toolTier: 0, toolUses: 0, toolDurability: 0,
     health: 0, healthMax: WORKER_HEALTH, weapon: WEAPON_HANDS, weaponBlows: 0, weaponFull: 0,
     fighter: false, fight: FIGHT_NONE, foe: NO_FOE, foeSlot: -1,
+    homeWhy: HOME_NONE, walkingHome: false, trailLength: 0,
   };
 }
 
@@ -154,7 +168,36 @@ export function workerInfo(world, i, out) {
   out.fight = ws.fight[i];
   out.foe = ws.foe[i];
   out.foeSlot = ws.foe[i] === NO_FOE ? -1 : workerFromHandle(world, ws.foe[i]);
+  // Jobs and rounds: why it walks home (HOME_*: HOME_ROUND end of round, HOME_GAVE_UP gave up,
+  // HOME_ORDERED the quick order, HOME_NEW_JOB given a scroll away from home, HOME_GO_STEP a Go
+  // home step, HOME_JOBLESS no job; HOME_RETRY: at home, waiting to try again; HOME_NONE: none),
+  // whether it is walking home now (any of those but HOME_RETRY), and how many steps its trail
+  // holds (read the tiles with trailTiles).
+  out.homeWhy = ws.homeWhy[i];
+  out.walkingHome = out.homeWhy !== HOME_NONE && out.homeWhy !== HOME_RETRY;
+  out.trailLength = ws.trailLen[i];
   return out;
+}
+
+/**
+ * The tiles of worker i's trail in order, for the path preview and the way home: into `out` (an
+ * Int32Array of at least TRAIL_MAX + 1 entries; make it once), tile indices y * width + x, from
+ * the tile where its remembered walk begins (home, unless steps were forgotten) to the tile it
+ * stands on now (the last entry). Returns how many were written (trail length + 1), 0 for a free
+ * slot. Creates nothing.
+ */
+export function trailTiles(world, i, out) {
+  const ws = world.workers;
+  if (i < 0 || i >= ws.count || ws.state[i] === W_NONE) return 0;
+  const len = ws.trailLen[i], width = world.width;
+  let x = ws.x[i], y = ws.y[i];
+  out[len] = y * width + x;
+  for (let k = len - 1; k >= 0; k--) {
+    const d = trailAt(ws, i, k);
+    x -= DIR_DX[d]; y -= DIR_DY[d];
+    out[k] = y * width + x;
+  }
+  return len + 1;
 }
 
 /**

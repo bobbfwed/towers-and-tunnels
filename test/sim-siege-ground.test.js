@@ -4,11 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  LEVELS, DIRT, AIR, STONE, PACKED_ROCK, MATERIALS, DIR_E, DIR_N, RES_STONE, RES_WOOD, LIMIT_TICKS,
+  LEVELS, DIRT, AIR, STONE, PACKED_ROCK, MATERIALS, DIR_E, DIR_N, RES_STONE, RES_WOOD, LIMIT_TICKS, LIMIT_TILES,
   PIECE_WALL, PIECE_KEEP, PIECE_SEGMENT, REINFORCE_PIECES, REINFORCE_GROUND, REINFORCE_WHAT,
   GROUND_REINFORCE_RANGE, FLAG_PATH, OBJ_PILE, OBJ_PINE, W_DIG, DIG_LEVEL, HANDOVER_TICKS,
 } from '../src/sim/constants.js';
-import { D_WAIT, D_REINFORCE, DIRECTIVES, validStep } from '../src/sim/directive-table.js';
+import { D_WAIT, D_MOVE, D_REINFORCE, DIRECTIVES, validStep } from '../src/sim/directive-table.js';
 import { createWorld, finishBulk, setCell, getCell, addObject } from '../src/sim/world.js';
 import { spawnWorker, workerHandle, ACT_PACK, SEEK_GROUND } from '../src/sim/workers.js';
 import { stepWorld } from '../src/sim/step.js';
@@ -119,19 +119,25 @@ test('a digger gets through packed rock at stone\'s pace', () => {
 // Reinforce castle, ground
 // ---------------------------------------------------------------------------------------------
 
-function keepWorld() {
+/**
+ * Player 0's keep at (5, 5); its home tile at (gx, gy). Jobs and rounds (2026-12-04): a worker
+ * handed a scroll away from home walks home first, and one handed it at home with a load unloads
+ * it first; so these tests put the worker at the home tile, hand it the scroll (its round starts at
+ * once) and only then give it its load.
+ */
+function keepWorld(gx = 14, gy = 7) {
   const w = flatWorld();
-  w.castles.push({ x: 7, y: 7, gateX: 14, gateY: 7, owner: 0, keep: -1, door: -1, fallen: -1, keepStone: 0 });
+  w.castles.push({ x: 7, y: 7, gateX: gx, gateY: gy, owner: 0, keep: -1, door: -1, fallen: -1, keepStone: 0 });
   w.castles[0].keep = addPiece(w, PIECE_KEEP, 0, 5, 5, FEET, false, 0);
   return w;
 }
 
 test('Reinforce ground packs the tiles under its walls first, 1 stone a tile, and ends when the stone is gone', () => {
-  const w = keepWorld();
+  const w = keepWorld(13, 14);
   for (let x = 12; x <= 15; x++) addPiece(w, PIECE_SEGMENT, 0, x, 12, FEET);
   const i = spawnWorker(w, 0, 13, 14, DIR_N);
-  w.workers.loadRes[i] = RES_STONE; w.workers.loadAmount[i] = 3;
   give(w, i, [GROUND_STEP, STAY]);
+  w.workers.loadRes[i] = RES_STONE; w.workers.loadAmount[i] = 3;
   run(w, 2);
   assert.equal(w.workers.seekKind[i], SEEK_GROUND, 'it walks to a tile under a wall, not the one it stands on');
   runUntil(w, () => w.workers.action[i] === ACT_PACK, 40);
@@ -153,34 +159,35 @@ test('Reinforce ground packs the tiles under its walls first, 1 stone a tile, an
 });
 
 test('Reinforce ground: then the open tiles nearest, never beyond the range of its keep, never under a tree; a road stays a road', () => {
-  const w = keepWorld();
+  const w = keepWorld(20, 12);
   const road = 12 * w.width + 20;
   w.flags[road] |= FLAG_PATH;
   addObject(w, OBJ_PINE, 21, 12);
   addObject(w, OBJ_PILE, 19, 12, 5, RES_WOOD);
   const i = spawnWorker(w, 0, 20, 12, DIR_N);
-  w.workers.loadRes[i] = RES_STONE; w.workers.loadAmount[i] = 1;
   give(w, i, [GROUND_STEP, STAY]);
+  w.workers.loadRes[i] = RES_STONE; w.workers.loadAmount[i] = 1;
   runUntil(w, () => w.workers.step[i] === 1, 200);
   assert.equal(getCell(w, 20, 12, GROUND), PACKED_ROCK, 'its own tile first (the nearest)');
   assert.equal(getCell(w, 20, 11, GROUND), DIRT, 'one stone, one tile');
-  w.workers.loadRes[i] = RES_STONE; w.workers.loadAmount[i] = 8;
   give(w, i, [GROUND_STEP, STAY]);
+  w.workers.loadRes[i] = RES_STONE; w.workers.loadAmount[i] = 8;
   runUntil(w, () => w.workers.step[i] === 1, 400);
   assert.ok((w.flags[road] & FLAG_PATH) !== 0, 'still a road');
   assert.equal(getCell(w, 21, 12, GROUND), DIRT, 'not under the tree');
   assert.equal(getCell(w, 19, 12, GROUND), PACKED_ROCK, 'a pile is no hindrance');
   // Too far from the keep (more than 12 tiles from its footprint): nothing to do, the step ends.
-  const far = spawnWorker(w, 0, 40, 30, DIR_N);
+  // (It walks out there first: 14 tiles east of home, all of its area is out of range.)
+  const far = spawnWorker(w, 0, 20, 12, DIR_N);
+  give(w, far, [[D_MOVE, DIR_E, 0, 0, LIMIT_TILES, 14], GROUND_STEP, STAY]);
   w.workers.loadRes[far] = RES_STONE; w.workers.loadAmount[far] = 5;
-  give(w, far, [GROUND_STEP, STAY]);
-  run(w, 2);
-  assert.equal(w.workers.step[far], 1);
+  runUntil(w, () => w.workers.step[far] === 2, 300);
+  assert.equal(w.workers.x[far], 34);
   assert.equal(w.workers.loadAmount[far], 5);
   // Without stone it cannot be done.
-  const wood = spawnWorker(w, 0, 15, 15, DIR_N);
-  w.workers.loadRes[wood] = RES_WOOD; w.workers.loadAmount[wood] = 5;
+  const wood = spawnWorker(w, 0, 20, 12, DIR_N);
   give(w, wood, [GROUND_STEP, STAY]);
+  w.workers.loadRes[wood] = RES_WOOD; w.workers.loadAmount[wood] = 5;
   run(w, 2);
   assert.ok(w.workers.stuckTimer[wood] > 0);
   assert.equal(HANDOVER_TICKS > 0, true);

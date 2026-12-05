@@ -10,6 +10,10 @@
 // Milestone 5b: each side's engineers assemble a catapult in the middle of the map, suppliers make
 // shot and carry it there, gunners crew it, and three runners carry it different orders; the random
 // scrolls hold the five new directives, and the random commands leave those crews alone.
+// Jobs and rounds (2026-12-04): every scroll is a job done in rounds from the castle, so the starter
+// scrolls lose their Go home, Drop and final Repeat (two keep a Go home in the middle, to fetch a
+// second load); the gate only gives jobs to workers with none; wanted numbers steer workers between
+// jobs (scheduled, and among the random commands).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -135,17 +139,17 @@ function runLive() {
   // A useful start: a wood round and a mining list for each player, on the gate.
   for (const p of [0, 1]) {
     const east = p === 0 ? 2 : 6;
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Wood', colour: 1, main: [[D_MOVE, forestDir(w, w.castles[p]), 1, 0, 0, 0], [D_COLLECT, 0, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Wood', colour: 1, main: [[D_MOVE, forestDir(w, w.castles[p]), 1, 0, 0, 0], [D_COLLECT, 0, 0, 0, 0, 0]] } }));
     assert.ok(applyCommand(w, { t: 'gate', p, id: w.lastScrollId }));
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Iron', colour: 3, main: [[D_DIG, east, 1, 0, LIMIT_TILES, 6], [D_DIG, east, 2, IRON_ORE, LIMIT_TILES, 25], [D_COLLECT, 2, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Iron', colour: 3, main: [[D_DIG, east, 1, 0, LIMIT_TILES, 6], [D_DIG, east, 2, IRON_ORE, LIMIT_TILES, 25], [D_COLLECT, 2, 0, 0, 0, 0]] } }));
     // Milestone 3: a builder (a storage hut, then a smelter), a smelting crew with tools.
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Builder', colour: 4, main: [[D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_BUILD, 0, 0, 0, 0, 0], [D_TAKE, 1, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_BUILD, 1, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Smith', colour: 5, main: [[D_MAKE_TOOL, 1, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_SMELT, 0, 0, 0, LIMIT_TICKS, 400], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Builder', colour: 4, main: [[D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_BUILD, 0, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_TAKE, 1, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_BUILD, 1, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Smith', colour: 5, main: [[D_MAKE_TOOL, 1, 0, 0, 0, 0], [D_MOVE, east, 0, 0, LIMIT_TILES, 6], [D_SMELT, 0, 0, 0, LIMIT_TICKS, 400]] } }));
     // Milestone 4: a castle crew. Stone to the door side of the castle (Reinforce, Rebuild walls),
     // wood into a palisade line along the castle front, and a moat dug along it.
     const west = p === 0 ? 6 : 2, north = p === 0 ? 0 : 4, south = p === 0 ? 4 : 0;
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Mason', colour: 6, main: [[D_TAKE, 1, 0, 0, 0, 0], [D_MOVE, west, 0, 0, LIMIT_TILES, 2], [D_REINFORCE, 0, 0, 0, LIMIT_TICKS, 300], [D_TAKE, 1, 0, 0, 0, 0], [D_REBUILD, 1, 0, 0, LIMIT_TICKS, 300], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Fencer', colour: 7, main: [[D_MAKE_TOOL, 1, 0, 0, LIMIT_TICKS, 40], [D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, north, 0, 0, LIMIT_TILES, 3], [D_MOVE, north, 0, 0, LIMIT_TILES, 1], [D_DEFEND, 0, 0, 0, 0, 0], [D_MOVE, south, 0, 0, LIMIT_TILES, 1], [D_MOAT, 0, 0, 0, LIMIT_TICKS, 200], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Mason', colour: 6, main: [[D_TAKE, 1, 0, 0, 0, 0], [D_MOVE, west, 0, 0, LIMIT_TILES, 2], [D_REINFORCE, 0, 0, 0, LIMIT_TICKS, 300], [D_HOME, 0, 0, 0, 0, 0], [D_TAKE, 1, 0, 0, 0, 0], [D_REBUILD, 1, 0, 0, LIMIT_TICKS, 300]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Fencer', colour: 7, main: [[D_MAKE_TOOL, 1, 0, 0, LIMIT_TICKS, 40], [D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, north, 0, 0, LIMIT_TILES, 3], [D_MOVE, north, 0, 0, LIMIT_TILES, 1], [D_DEFEND, 0, 0, 0, 0, 0], [D_MOVE, south, 0, 0, LIMIT_TILES, 1], [D_MOAT, 0, 0, 0, LIMIT_TICKS, 200]] } }));
     // Milestone 5a: soldiers with spears sweep along the road toward the other castle, fighting
     // whoever they meet (in the middle of the map); breakers take a spear to the enemy door.
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Soldier', colour: 2, main: [[D_MAKE_WEAPON, WEAPON_SPEAR, 0, 0, LIMIT_TICKS, 40], [D_MOVE, east, 1, 0, LIMIT_TILES, 4], [D_FIGHT, 0, 0, 0, 0, 0], [D_REPEAT, 1, 0, 0, 0, 0]] } }));
@@ -155,17 +159,21 @@ function runLive() {
     // different orders to it; gunners crew it. Ids: Engineer 9, Supplier 10, Runner A 11, B 12, C 13,
     // Gunner 14.
     const side = p === 0 ? 2 : 6, slant = p === 0 ? 1 : 5;
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Engineer', colour: 3, main: [[D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, side, 1, 0, LIMIT_TILES, 24], [D_ASSEMBLE, ENGINE_CATAPULT, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Supplier', colour: 4, main: [[D_MAKE_AMMO, AMMO_SHOT, 0, 0, LIMIT_TICKS, 60], [D_MOVE, side, 1, 0, LIMIT_TILES, 23], [D_SUPPLY, 0, 0, 0, LIMIT_TICKS, 200], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Engineer', colour: 3, main: [[D_TAKE, 0, 0, 0, 0, 0], [D_MOVE, side, 1, 0, LIMIT_TILES, 24], [D_ASSEMBLE, ENGINE_CATAPULT, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Supplier', colour: 4, main: [[D_MAKE_AMMO, AMMO_SHOT, 0, 0, LIMIT_TICKS, 60], [D_MOVE, side, 1, 0, LIMIT_TILES, 23], [D_SUPPLY, 0, 0, 0, LIMIT_TICKS, 200]] } }));
     for (const [name, dir, deg, str] of [['Runner A', side, 0, 60], ['Runner B', side, 6, 75], ['Runner C', slant, -10, 90]]) {
-      assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name, colour: 5, main: [[D_MOVE, side, 1, 0, LIMIT_TILES, 22], [D_ORDERS, dir, deg, str, LIMIT_TICKS, 300], [D_HOME, 0, 0, 0, 0, 0]] } }));
+      assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name, colour: 5, main: [[D_MOVE, side, 1, 0, LIMIT_TILES, 22], [D_ORDERS, dir, deg, str, LIMIT_TICKS, 300]] } }));
     }
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Gunner', colour: 6, main: [[D_MOVE, side, 1, 0, LIMIT_TILES, 23], [D_FIRE, 0, 0, 0, LIMIT_TICKS, 600], [D_HOME, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]] } }));
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Gunner', colour: 6, main: [[D_MOVE, side, 1, 0, LIMIT_TILES, 23], [D_FIRE, 0, 0, 0, LIMIT_TICKS, 600]] } }));
   }
   for (let t = 1; t <= TICKS; t++) {
     // The gate gives the castle crews for a while (ids: Wood 1, Iron 2, Builder 3, Smith 4, Mason 5,
     // Fencer 6, Soldier 7, Breaker 8), so new workers do the castle work, then fight, then wood again.
     const gateAt = { 20: 9, 340: 5, 500: 10, 600: 14, 700: 6, 1000: 7, 1300: 8, 1700: 1 }[t];
+    // Jobs and rounds: wanted numbers (scroll id, want). Managed jobs take new and jobless workers
+    // before the gate does, and workers arriving home move between them.
+    const wants = { 1100: [[7, 6], [8, 3]], 1500: [[1, 6], [2, 2]], 2200: [[7, 2], [1, 10]], 2600: [[8, 0], [2, -1]] }[t];
+    if (wants) for (const p of [0, 1]) for (const [id, n] of wants) { if (applyCommand(w, { t: 'want', p, id, n })) accepted++; else refusedCount++; }
     // Milestone 5b: a runner with new orders for the catapult, three times, by hand (the first
     // worker of the player on the Wood scroll).
     const runner = { 900: 11, 1400: 12, 1900: 13 }[t];
@@ -188,7 +196,7 @@ function runLive() {
       const ids = idsOf(w, p);
       const anyId = ids.length ? ids[rngInt(r, ids.length)] : -1;
       let cmd;
-      switch (rngInt(r, 10)) {
+      switch (rngInt(r, 11)) {
         case 0: cmd = { t: 'createScroll', p, scroll: randomScroll(r) }; break;
         case 1: cmd = { t: 'editScroll', p, id: anyId, scroll: randomScroll(r) }; break;
         case 2: case 3: cmd = { t: 'assign', p, id: rngInt(r, 5) === 0 ? -1 : anyId, workers: handlesOf(w, p, r) }; break;
@@ -205,6 +213,7 @@ function runLive() {
           break;
         }
         case 7: cmd = rngInt(r, 3) === 0 ? { t: 'deleteScroll', p, id: anyId } : { t: 'assign', p, id: anyId, workers: handlesOf(w, p, r) }; break;
+        case 10: cmd = { t: 'want', p, id: anyId, n: rngInt(r, 10) - 1 }; break; // jobs and rounds (refused for custom scrolls)
         default: cmd = { t: 'createScroll', p, scroll: { ...randomScroll(r), colour: 99 } }; // refused
       }
       if (applyCommand(w, cmd)) accepted++; else refusedCount++;

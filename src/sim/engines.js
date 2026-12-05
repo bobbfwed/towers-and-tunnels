@@ -27,8 +27,10 @@
 // is start + 4 * H * t * (span - t) / span^2 (H = distance / archDiv), which goes on falling past
 // the span. Each tick the way from where it was to where it is now is looked at in steps of at most
 // a cell: the first solid cell it enters (ground, a castle piece) is where it hits, and it blasts
-// there (blast.js) with the weapon's crater radius (more for a fire pot). The weapon remembers where
-// and when its last shot landed. A shot that leaves the map is gone.
+// there (blast.js) with the weapon's crater radius (more for a fire pot). The castle piece whose cell
+// it hit takes the weapon's pieceHit (times the ammunition's pieceHitPct, twice for wood) instead of
+// the blast's damage: several times more (balance of 2026-12-04). The weapon remembers where and
+// when its last shot landed. A shot that leaves the map is gone.
 //
 // Whole numbers only (positions in 1/SHOT_FP of a tile); a tick creates nothing (the stores grow,
 // rarely, when more weapons or shots exist than ever before).
@@ -59,6 +61,9 @@ const SCATTER_PM = Uint16Array.from(ENGINES, (k) => k.scatterPermille);
 const RELOAD = Uint16Array.from(ENGINES, (k) => k.reload);
 const ARCH_DIV = Uint8Array.from(ENGINES, (k) => k.archDiv);
 const AMMO_CRATER = Uint8Array.from(AMMUNITION, (a) => a.crater);
+// Balance of 2026-12-04: what a shot does to the piece it hits directly (stone; see blast.js).
+const PIECE_HIT = Uint16Array.from(ENGINES, (k) => k.pieceHit);
+const AMMO_HIT_PCT = Uint16Array.from(AMMUNITION, (a) => a.pieceHitPct);
 const SOLID = Uint8Array.from({ length: 256 }, (_, m) => (m < MATERIALS.length && MATERIALS[m].solid ? 1 : 0));
 const FP_SHIFT = 8; // log2(SHOT_FP)
 const SIN = Int16Array.from(SINE);
@@ -221,6 +226,7 @@ function launchShot(world, e, ammo) {
   sh.engine[s] = e; sh.engineGen[s] = en.gen[e];
   sh.ammo[s] = ammo;
   sh.radius[s] = CRATER[kind] + AMMO_CRATER[ammo];
+  sh.hit[s] = ((PIECE_HIT[kind] * AMMO_HIT_PCT[ammo]) / 100) | 0;
   sh.x0[s] = en.x[e] * SHOT_FP + (SHOT_FP >> 1);
   sh.y0[s] = en.y[e] * SHOT_FP + (SHOT_FP >> 1);
   sh.z0[s] = (world.top[tile] + SHOT_START_LEVELS) * SHOT_FP;
@@ -293,9 +299,9 @@ function land(world, s, x, y, z) {
   if (e < en.count && en.state[e] !== ENGINE_NONE && en.gen[e] === sh.engineGen[s]) {
     en.lastX[e] = x; en.lastY[e] = y; en.lastZ[e] = z; en.lastTick[e] = world.tick;
   }
-  const radius = sh.radius[s];
+  const radius = sh.radius[s], hit = sh.hit[s];
   releaseShot(sh, s);
-  blast(world, x, y, z, radius);
+  blast(world, x, y, z, radius, hit);
 }
 
 /**

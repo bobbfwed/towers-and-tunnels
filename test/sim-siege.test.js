@@ -267,7 +267,9 @@ test('a shot at a wall section damages that piece and digs no hole in it', () =>
   const [x] = shootOnce(w, e);
   assert.equal(x, 29, 'it hit the wall');
   assert.equal(w.pieces.state[wall], P_STANDING);
-  assert.equal(w.pieces.health[wall], 400 - 2 * 15, 'blast damage by radius');
+  // The balance of 2026-12-04: the piece a shot hits takes its weapon's pieceHit (it used to take the
+  // blast's damage, radius * PIECE_BLAST_STONE = 30).
+  assert.equal(w.pieces.health[wall], 400 - ENGINES[ENGINE_CATAPULT].pieceHit, 'a direct hit');
   for (let y = 30; y < 34; y++) for (let z = FEET; z < FEET + 4; z++) assert.equal(getCell(w, 29, y, z), WALL_STONE);
 });
 
@@ -378,13 +380,13 @@ test('Make ammunition pays 2 stone a shot, carries at most a load, refuses with 
   addStore(w, 0, 10, 10);
   w.stock[RES_STONE] = 13;
   const i = spawnWorker(w, 0, 10, 10, DIR_E);
-  give(w, i, [[D_MAKE_AMMO, AMMO_SHOT, 0, 0, 0, 0], STAY]);
+  // (Jobs and rounds: a worker handed a scroll at home with a load would unload it first, so the
+  // full load is tested by a second Make ammunition in the same list.)
+  give(w, i, [[D_MAKE_AMMO, AMMO_SHOT, 0, 0, 0, 0], [D_MAKE_AMMO, AMMO_SHOT, 0, 0, 0, 0], STAY]);
   run(w, HANDOVER_TICKS * 2 + 2);
   assert.deepEqual([w.workers.loadRes[i], w.workers.loadAmount[i]], [RES_SHOT, LOAD_MAX]);
   assert.equal(w.stock[RES_STONE], 3, '2 stone a shot');
-  give(w, i, [[D_MAKE_AMMO, AMMO_SHOT, 0, 0, 0, 0], STAY]);
-  stepWorld(w);
-  assert.equal(w.workers.step[i], 1, 'a full load already: done');
+  assert.equal(w.workers.step[i], 2, 'a full load already: the second one is done at once');
   w.workers.loadAmount[i] = 0;
   w.stock[RES_STONE] = 1;
   give(w, i, [[D_MAKE_AMMO, AMMO_SHOT, 0, 0, 0, 0], STAY]);
@@ -398,7 +400,8 @@ test('Make ammunition pays 2 stone a shot, carries at most a load, refuses with 
   assert.deepEqual([w.workers.loadRes[j], w.workers.loadAmount[j]], [RES_FIREPOT, 2]);
   assert.deepEqual([w.stock[RES_STONE], w.stock[RES_SULFUR], w.stock[RES_WOOD]], [96, 0, 8]);
   assert.deepEqual(AMMUNITION.map((a) => a.res), [RES_SHOT, RES_FIREPOT]);
-  // Ammunition is a resource like any other: dropped into the stock, taken from it.
+  // Ammunition is a resource like any other: put into the stock (here on being handed a scroll at
+  // home, which unloads it first), taken from it.
   give(w, j, [[6, 0, 0, 0, 0, 0], STAY]); // Drop at a store
   run(w, HANDOVER_TICKS + 2);
   assert.equal(w.stock[RES_FIREPOT], 2);
