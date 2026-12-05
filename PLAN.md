@@ -83,6 +83,13 @@ The owner played 0.1.00 and decided:
   already made from a seed; more variety in the generator comes once balance is settled).
 - **The cutaway shows the row of blocks nearer the camera as a ghost,** so both sides of the
   cut can be seen.
+- **Guards are not stuck with their last orders.** New orders and changed shares reach a
+  worker on an endless step (Guard here, Fight, Wait, the keep archers) without the player
+  sending it home first. By default Guard here lasts a minute, so a guard patrols from the
+  castle to its post and back; with no limit it holds the post for good. **A guard does not
+  chase beyond its area** (6 tiles around its post).
+- **Collect always fills the load** and has no time limit. When nothing is left around the
+  worker, it walks home at once.
 - **The quick order "Turn around" is removed:** with rounds it does the same as "Go home".
 - Faults to fix: "Follow the diggers" followed the worker clicked earlier instead of the
   selected scroll's workers; the camera following a digger moves in jerks.
