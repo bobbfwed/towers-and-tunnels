@@ -83,6 +83,7 @@ The owner played 0.1.00 and decided:
   already made from a seed; more variety in the generator comes once balance is settled).
 - **The cutaway shows the row of blocks nearer the camera as a ghost,** so both sides of the
   cut can be seen.
+- **The quick order "Turn around" is removed:** with rounds it does the same as "Go home".
 - Faults to fix: "Follow the diggers" followed the worker clicked earlier instead of the
   selected scroll's workers; the camera following a digger moves in jerks.
 
