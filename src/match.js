@@ -48,10 +48,16 @@ import {
 
 export const DEFAULT_WORKERS_PER_CASTLE = 30;
 // The economy of the page's match (tuned by running untouched matches on seeds 1 to 6): five
-// workers at the start, and a new one for every WORKER_FOOD food. One farmer brings a load of 5
-// food about every 20 seconds, so on its own it brings a new worker about every 80 seconds.
+// workers at the start, and a new one whenever the stock has its price in food. The price grows
+// with the castle (economy that lasts, 2026-12-05): workerFood + workerFoodStep x (live workers),
+// 20 food with the five of the start, 40 with 15, 68 with 29. One farmer brings a load of 5 food
+// about every 20 seconds, so on its own it brings a new worker about every 80 seconds at the
+// start; the 25 workers from 5 to 30 cost 1,100 food (500 with the flat price of before), so a
+// castle with a sensible mix of jobs has 30 after about 12 minutes rather than 6. Fields grow
+// back, so food no longer runs out: what limits a crowd is the farmers it keeps on its field.
 export const ECONOMY = {
-  workerFood: 20,                    // food a castle takes from the stock for each new worker
+  workerFood: 10,                    // food a castle takes from the stock for a new worker...
+  workerFoodStep: 2,                 // ...plus this much for each worker its owner has alive
   startStock: [20, 20, 0, 10, 0, 0], // wood, stone, iron ore, food, sulfur, iron
   startWorkers: 5,                   // at the castle door at tick 0
   startFarmers: 1,                   // of them, this many start on the Farmer job; the rest wait
@@ -673,6 +679,7 @@ export function buildMatchWorld({ seed = 1, size = 160, workers = null, economy 
   world.rules = { ...DEFAULT_RULES, workerCap: cap };
   if (economy) {
     world.rules.workerFood = ECONOMY.workerFood;
+    world.rules.workerFoodStep = ECONOMY.workerFoodStep;
     world.rules.startStock = ECONOMY.startStock.slice();
     for (const c of world.castles) {
       // The first workers, at the door, facing away from the keep (as spawn.js does).

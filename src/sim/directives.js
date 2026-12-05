@@ -127,6 +127,7 @@ for (let r = 0; r < RES_COUNT; r++) {
   for (const m of RESOURCES[r].cells) CELL_RES[m] = r;
 }
 for (let t = 0; t < OBJECT_TYPES.length; t++) OBJ_USED_UP[t] = OBJECT_TYPES[t].usedUp;
+const OBJ_REGROWS = Uint8Array.from(OBJECT_TYPES, (t) => (t.regrow > 0 ? 1 : 0));
 const MATERIAL_COUNT = MATERIALS.length;
 // Air and water: a cell beside one of these is open (can be seen, and noticed).
 const OPEN = new Uint8Array(256);
@@ -280,8 +281,8 @@ function objectInReach(world, ws, i, mode, arg, pile) {
 /**
  * Index of a cell in reach of worker i that gives resource `res` (or, with `material` > 0, is
  * of that material), or -1: beside its feet or its head on the four sides, or directly above its
- * head, or the floor beside it (one level below its feet on the four sides, with air or water
- * above it: the ground of the next tile). Never the cell it stands on.
+ * head. Never the cell it stands on, nor (economy that lasts, 2026-12-05) the floor of the tile
+ * beside it: taking that dug pits that trapped the gatherers.
  */
 function cellInReach(world, ws, i, res, material) {
   const x = ws.x[i], y = ws.y[i], z = ws.z[i];
@@ -295,10 +296,6 @@ function cellInReach(world, ws, i, res, material) {
       if (z + k >= LEVELS) break;
       const m = cells[b + z + k];
       if (material > 0 ? m === material : CELL_RES[m] === res) return b + z + k;
-    }
-    if (z >= 2 && OPEN[cells[b + z]] === 1) {
-      const m = cells[b + z - 1];
-      if (material > 0 ? m === material : CELL_RES[m] === res) return b + z - 1;
     }
   }
   if (z + 2 < LEVELS) {
@@ -324,20 +321,20 @@ function openCell(world, x, y, z) {
 /**
  * The tile (y * width + x) to stand on to reach the cell (x, y, cz) from: of its four side tiles,
  * the one nearest to (wx, wy) (by the larger of the two distances; ties north, east, south,
- * west), preferring those open at the cell's level (the cell is in the wall beside their feet);
- * a cell open only at its top is reached from beside, as the floor of the next tile.
+ * west), preferring those open at the cell's level (the cell is in the wall beside their feet).
+ * A cell open only at its top has no such place (it would be the floor of the next tile, which
+ * Collect no longer takes): -1, so it is not noticed.
  */
 function cellApproach(world, x, y, cz, wx, wy) {
   const width = world.width, height = world.height, cells = world.cells;
-  const aboveOpen = cz + 1 < LEVELS && OPEN[cells[(y * width + x) * LEVELS + cz + 1]] === 1;
   let best = -1, bestKey = 0;
   for (let n = 0; n < 4; n++) {
     const tx = x + SIDE_DX[n], ty = y + SIDE_DY[n];
     if (tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
-    // A place to stand on that side from which the cell is in reach: feet level with it, the
-    // head level with it, or standing one level above it (it is then the floor beside).
+    // A place to stand on that side from which the cell is in reach: feet level with it, or the
+    // head level with it.
     const b = (ty * width + tx) * LEVELS;
-    if (!standsAt(cells, b, cz) && !standsAt(cells, b, cz - 1) && !(aboveOpen && standsAt(cells, b, cz + 1))) continue;
+    if (!standsAt(cells, b, cz) && !standsAt(cells, b, cz - 1)) continue;
     const ax = tx > wx ? tx - wx : wx - tx, ay = ty > wy ? ty - wy : wy - ty;
     const open = OPEN[cells[(ty * width + tx) * LEVELS + cz]] === 1 ? 0 : 1;
     const key = open * 4096 + (ax > ay ? ax : ay) * 4 + n;
@@ -1502,7 +1499,8 @@ function finishAction(world, ws, i, sc) {
       ws.loadRes[i] = res;
       ws.loadAmount[i] = amount + 1;
       const left = objects.amount[target] - 1;
-      if (left > 0) setObjectAmount(world, target, left);
+      // Economy that lasts: an object that regrows (crops, bushes) stands empty instead of going.
+      if (left > 0 || OBJ_REGROWS[objects.type[target]] === 1) setObjectAmount(world, target, left);
       else if (OBJ_USED_UP[objects.type[target]] !== 0) {
         setObjectAmount(world, target, 0);
         setObjectType(world, target, OBJ_USED_UP[objects.type[target]]);

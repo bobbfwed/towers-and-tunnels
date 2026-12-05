@@ -381,6 +381,31 @@ export function damageObject(world, i, amount) {
   return false;
 }
 
+// Economy that lasts (2026-12-05): objects that grow back (OBJECT_TYPES' regrow). REGROW_TICKS by
+// type; REGROW_EVERY, the greatest common divisor of them, is how often regrowObjects looks.
+const REGROW_TICKS = Uint16Array.from(OBJECT_TYPES, (t) => t.regrow | 0);
+const FRESH_AMOUNT = Uint16Array.from(OBJECT_TYPES, (t) => t.amount | 0);
+const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
+export const REGROW_EVERY = OBJECT_TYPES.reduce((g, t) => (t.regrow > 0 ? gcd(g, t.regrow) : g), 0) || 65535;
+
+/**
+ * Every object whose type regrows and whose regrow period divides the world's tick grows one unit,
+ * up to its fresh amount (called by stepWorld when the tick is a multiple of REGROW_EVERY). Its
+ * chunk's version goes up only when it goes from empty to one unit (that is when its look may
+ * change). Creates nothing.
+ */
+export function regrowObjects(world) {
+  const objects = world.objects, tick = world.tick;
+  for (let i = 0; i < objects.count; i++) {
+    const t = objects.type[i], every = REGROW_TICKS[t];
+    if (every === 0 || tick % every !== 0 || objects.amount[i] >= FRESH_AMOUNT[t]) continue;
+    world.checksum = (world.checksum - mixObject(objects, i)) >>> 0;
+    objects.amount[i]++;
+    world.checksum = (world.checksum + mixObject(objects, i)) >>> 0;
+    if (objects.amount[i] === 1) bumpChunk(world, objects.x[i], objects.y[i]);
+  }
+}
+
 /** Makes tile (x, y) a store of player `owner` (where his workers take and drop loads). */
 export function addStore(world, owner, x, y) {
   world.stores.push({ owner, x, y });

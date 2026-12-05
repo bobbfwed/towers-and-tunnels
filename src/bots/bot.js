@@ -28,8 +28,9 @@
 // the door from which those walks work (goodStarts), and the catapult's place. Mines are planned on
 // the map (a ramp, a gallery to the ore or stone) and tried the same way. What playing taught: a
 // worker's round starts wherever it stands within two tiles of the home tile, footpaths its own
-// workers wear and craters change the ground, and collecting stone or ore from the ground digs pits;
-// most of the planning code is there to keep the jobs working in spite of that.
+// workers wear and craters change the ground, and a mine's ramp dug across another job's walk
+// catches its workers (quarrymen collecting from the ramp's walls widen it into a pit); most of the
+// planning code is there to keep the jobs working in spite of that.
 //
 // How it plays: a list of plain rules below (botThink), each "when this is true, issue these
 // commands", with every number in BOT_PLAN. One difficulty, "normal", for now; easier and harder
@@ -74,23 +75,27 @@ export const BOT_PLAN = {
   normal: {
     // --- The economy ---
     // The everyday jobs: shares of the workers left after guards, the party and the special jobs.
-    // While food is left on its side the field comes first; "late" (see below) nobody farms.
-    shares: { farm: 0.55, wood: 0.25, stone: 0.2 },
+    // The field comes first, but no more farmers than it feeds: its crops and bushes grow back (one
+    // unit each every 30 seconds), so a field feeds about one farmer for every 7 of them for ever,
+    // and a few more while the food that stood at the start lasts. With no field at all, nobody farms.
+    shares: { farm: 0.65, wood: 0.15, stone: 0.2 },
     sharesNoFood: { farm: 0, wood: 0.45, stone: 0.55 },
-    farmMin: 2,                        // farmers it keeps while food is left
+    farmMin: 2,                        // farmers it keeps while it has a field
+    fieldsPerFarmer: 7,                // crops and bushes per farmer the field feeds for ever...
+    standingPerFarmer: 200,            // ...and one more farmer for every this much food standing on it
     foodBuffer: 40,                    // food in stock that is enough while the castle is full
     woodPlenty: 150, stoneShort: 40,   // stock levels that shift workers between wood and stone
     boulderStonePerWorker: 40,         // quarrymen: one for every this much stone left in its boulders
-    stoneMineFrom: 12, stoneMiners: 3, // stone mines: one miner from 12 workers, three per mine once the boulders or the food are gone
+    stoneMineFrom: 12, stoneMiners: 3, // stone mines: one miner from 12 workers, three per mine once the boulders are gone or the castle stops growing
     stonePlenty: 120,                  // stone in stock that is enough: one stone miner (none at twice it)
     mineMore: 8, mineCollect: 12 * SEC, // a mine's gallery goes on at most this far past its first find; its Collect's time limit
     ironFrom: 10, ironMiners: [1, 2], ironTwoFrom: 20, // iron miners from 10 workers, two from 20
     ironPlenty: 40,                    // iron and ore in stock that is enough: no iron miners
     smeltFromOre: 2,                   // a smelter crew while the stock holds this much iron ore
     hutFromWood: 30, hutFrom: 2 * MIN, // one storage hut, once this much wood is in
-    capRoom: 3, capStoneSpare: 15, capTarget: 40, // stone to the keep (a bigger castle) when nearly full; its food makes about 41 workers in all
+    capRoom: 3, capStoneSpare: 15, capTarget: 60, // stone to the keep (a bigger castle) when nearly full, up to this many workers
     packFrom: 9 * MIN, packFromStone: 60, // packing rock into the ground under the walls
-    lateFood: 40, lateFrom: 8 * MIN, lateAfter: 3 * MIN, // "late": food left below this, or no growth for this long
+    lateFrom: 8 * MIN, lateAfter: 3 * MIN, // "late": after this, the castle has not grown for this long
     // --- Defence ---
     guardsFrom: 4 * MIN, guards: 2, guardsLater: 3, guardsLaterFrom: 7 * MIN, // gate guards
     keepGuardsFrom: 6 * MIN, keepGuards: 2,
@@ -99,18 +104,20 @@ export const BOT_PLAN = {
     lateGuardEvery: 5,                 // late in a match: a gate guard for every 5 workers (a keep guard for every 10)
     menders: 1, mendersHeavy: 2, heavyDamage: 300, // door menders (two when it has lost this much, or is broken)
     musterAt: 6, musterHold: 40 * SEC, musterRange: 30, // this many armed enemies near the door: everybody near home to the gate with a spear
+    musterSee: 18,                     // ...counting armed enemies this far out (time to take a spear and stand at the gate first)
     lastStandKeep: 500,                // keep below this (or held, or enemies inside): everybody to the keep
     // --- Attack, way 1: the armed party that takes the keep ---
-    assaultFrom: 10 * MIN, assaultJitter: 60 * SEC, // the first party about minute 10 (seeded, +-1 minute)
-    partySize: 10, partyGrow: 4, partyMax: 22, partyRegroup: 60 * SEC, // and bigger after each party lost
-    economyKeep: 6, economyKeepLate: 2, // workers it never takes from the everyday jobs for a party (late: fewer)
+    assaultFrom: 13 * MIN, assaultJitter: 60 * SEC, // the first party about minute 13 (seeded, +-1 minute)
+    partySize: 12, partyGrow: 4, partyMax: 26, partyRegroup: 60 * SEC, // and bigger after each party lost
+    economyKeep: 10, economyKeepLate: 4, // workers it never takes from the everyday jobs for a party (late: fewer)
     partyMinLate: 4,                   // late, a party goes with this many if that is all it can spare
     partySpentBelow: 3,                // a party with fewer useful members than this is over
     partyStopShort: 9, partyFight: 15 * SEC, // where (tiles short of the enemy door) and how long it fights the guards
     partyHold: 120 * SEC,              // how long a member waits at the enemy keep before going home to re-arm
+    partyStall: 45 * SEC,              // members at the enemy keep this long without taking it: they guard it instead (see partyRule)
     swordsFromIron: 1,                 // swords when the stock holds an iron a member, else spears
     // --- Attack, way 2: the catapult ---
-    siegeFrom: 8 * MIN, siegeWood: 40, siegeRange: 25, engineers: 3, crew: 2, // when, the wood it wants first, tiles from the enemy keep
+    siegeFrom: 10 * MIN, siegeWood: 40, siegeRange: 25, engineers: 3, crew: 2, // when, the wood it wants first, tiles from the enemy keep
     rangingTiles: 12, rangingSamples: 2, // the first, ranging, throw: off to the side, this far; landings it waits for
     aimSamples: 3, onTarget: 2,        // landings it waits for before correcting; tiles from the keep's middle that count as on target
     aimBeyond: 10,                     // tenths of a tile beyond the keep's middle it aims at
@@ -324,18 +331,16 @@ function stoneCandidates(world, L) {
         step(D_COLLECT, RES_STONE, 0, 0, LIMIT_TICKS, ticks), step(D_HOME), step(D_MAKE_TOOL, TOOL_SHOVEL, 0, 0, LIMIT_TICKS, 2 * SEC)]);
     }
   }
-  // Two legs to the nearest boulder, when no straight walk passes one.
-  if (!out.length && safe.length) {
-    let b = null, bd = Infinity;
-    for (const q of safe) { const dd = q.dx * q.dx + q.dy * q.dy; if (dd >= 9 && dd < bd) { bd = dd; b = q; } }
-    if (b) {
-      const ax = Math.abs(b.dx), ay = Math.abs(b.dy), sx = Math.sign(b.dx), sy = Math.sign(b.dy);
-      const straightDir = ax > ay ? nearestDir(sx, 0) : nearestDir(0, sy), diagDir = nearestDir(sx, sy);
-      const steps = [];
-      if (Math.abs(ax - ay) > 0) steps.push(timedMove(straightDir, 0, Math.abs(ax - ay)));
-      steps.push(timedMove(diagDir, 0, Math.max(1, Math.min(ax, ay) - 2)));
-      out.push([...steps, step(D_COLLECT, RES_STONE, 0, 0, LIMIT_TICKS, 10 * SEC), step(D_HOME), step(D_MAKE_TOOL, TOOL_SHOVEL, 0, 0, LIMIT_TICKS, 2 * SEC)]);
-    }
+  // Two legs to each of the nearest boulders (a straight walk may pass only stone in the ground,
+  // which gives little: the trials then choose the walk to a boulder).
+  const near = safe.filter((q) => q.dx * q.dx + q.dy * q.dy >= 9).sort((q, r) => (q.dx * q.dx + q.dy * q.dy) - (r.dx * r.dx + r.dy * r.dy) || q.dx - r.dx || q.dy - r.dy);
+  for (const b of near.slice(0, QUARRY_BOULDERS)) {
+    const ax = Math.abs(b.dx), ay = Math.abs(b.dy), sx = Math.sign(b.dx), sy = Math.sign(b.dy);
+    const straightDir = ax > ay ? nearestDir(sx, 0) : nearestDir(0, sy), diagDir = nearestDir(sx, sy);
+    const steps = [];
+    if (Math.abs(ax - ay) > 0) steps.push(timedMove(straightDir, 0, Math.abs(ax - ay)));
+    steps.push(timedMove(diagDir, 0, Math.max(1, Math.min(ax, ay) - 2)));
+    out.push([...steps, step(D_COLLECT, RES_STONE, 0, 0, LIMIT_TICKS, 10 * SEC), step(D_HOME), step(D_MAKE_TOOL, TOOL_SHOVEL, 0, 0, LIMIT_TICKS, 2 * SEC)]);
   }
   return out;
 }
@@ -371,8 +376,8 @@ function mineCandidates(world, L, material, res, rampMin, rampMax, corridor) {
   for (let k = 0; k < o.count; k++) if (o.type[k]) busy[o.y[k] * W + o.x[k]] = 1;
   // No road, and none of the walks along it (the corridor its parties and runners take), within two
   // tiles where the ground over the miner is thin (less than five cells): a miner collecting from
-  // the walls and the floor beside it opens pits sideways, and a walk cut there sends the walkers
-  // off across the country, or stops them.
+  // the walls beside it widens the gallery sideways, and a walk cut there sends the walkers off
+  // across the country, or stops them.
   const roadNear = (x, y) => {
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
       const t = (y + dy) * W + x + dx;
@@ -500,7 +505,7 @@ function trial(world, p, c, candidates, res, ticks, watch = null) {
     // work: the index of its Collect step; workAt: where it stood, and which way it faced, the first
     // time it began that step.
     const work = main.findIndex((s) => s[0] === D_COLLECT);
-    const g = { i, gen: -1, res: res[k], loads: 0, gaveUp: 0, giving: false, paced: 0, failed: false, unloading: false, x: -1, y: -1, work, workAt: null, starts: [], home: true };
+    const g = { i, gen: -1, res: res[k], loads: 0, gaveUp: 0, giving: false, paced: 0, failed: false, unloading: false, x: -1, y: -1, work, workAt: null, starts: [], home: true, tiles: new Set() };
     ghosts.push(g);
     if (i < 0) { g.failed = true; continue; }
     g.gen = copy.workers.gen[i];
@@ -522,6 +527,7 @@ function trial(world, p, c, candidates, res, ticks, watch = null) {
       if (unloading && !g.unloading && ws.loadAmount[g.i] > 0 && ws.loadRes[g.i] === g.res) g.loads++;
       g.unloading = unloading;
       g.x = ws.x[g.i]; g.y = ws.y[g.i];
+      g.tiles.add(g.y * copy.width + g.x);
       // A round starts when a ghost that was walking home stands at home with no reason left to go.
       const homeNow = ws.homeWhy[g.i] !== 0;
       if (g.home && !homeNow && ws.step[g.i] === 0 && ws.list[g.i] === 0) {
@@ -539,6 +545,7 @@ function trial(world, p, c, candidates, res, ticks, watch = null) {
 }
 
 const TRAPPED_TICKS = 200;  // pacing this long on end: the worker is trapped (in a pit, behind a wall)
+const QUARRY_BOULDERS = 3;  // quarry candidates that walk to each of this many nearest boulders
 
 /**
  * A candidate tried by a team: `team` ghosts on the same job at once on one copy of the world
@@ -548,9 +555,10 @@ const TRAPPED_TICKS = 200;  // pacing this long on end: the worker is trapped (i
  */
 function trialTeam(world, p, c, main, res, team, ticks) {
   const gs = trial(world, p, c, new Array(team).fill(main), new Array(team).fill(res), ticks);
-  const r = { loads: 0, gaveUp: 0, failed: false, why: undefined, work: gs[0].work, workAt: gs[0].workAt, x: gs[0].x, y: gs[0].y, starts: [] };
+  const r = { loads: 0, gaveUp: 0, failed: false, why: undefined, work: gs[0].work, workAt: gs[0].workAt, x: gs[0].x, y: gs[0].y, starts: [], tiles: new Set() };
   for (const g of gs) {
     r.loads += g.loads; r.gaveUp += g.gaveUp;
+    for (const t of g.tiles) r.tiles.add(t);
     if (g.failed) { r.failed = true; r.why = g.why; }
     for (const t of g.starts) if (!r.starts.includes(t)) r.starts.push(t);
   }
@@ -575,28 +583,9 @@ function boundCollect(world, candidates, results, out) {
     if (safe < 2) { r.failed = true; r.why = `unsafe ${safe}`; continue; }
     const s = main[r.work];
     s[5] = Math.max(SEC, Math.min(s[5], walkTime(safe - 1, d)));
-    // A quarry keeps away from stone lying open at the surface (an outcrop): gathering stone from the
-    // ground digs pits that trap the gatherers and cut the walks of everybody passing (stone from
-    // the ground comes from the mines, whose galleries are planned for it). Boulders only.
-    if (main[r.work][1] === RES_STONE && outcropNear(world, x, y, d, Math.ceil(s[5] / WALK_TICKS) + 1)) {
-      r.failed = true; r.why = 'outcrop';
-    }
+    // (A quarry no longer keeps away from stone lying open at the surface: Collect never takes the
+    // floor of the next tile since 2026-12-05, so gathering there digs no pits.)
   }
-}
-
-/** Is there stone open at the surface within the area (SENSE_RADIUS + 1) of the walk of n tiles from (x, y) in direction d? */
-function outcropNear(world, x, y, d, n) {
-  const W = world.width, H = world.height, r = 7;
-  for (let k = 0; k <= n; k++) {
-    const cx = x + DIR_DX[d] * k, cy = y + DIR_DY[d] * k;
-    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-      const tx = cx + dx, ty = cy + dy;
-      if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
-      const t = ty * W + tx;
-      if (world.cells[t * LEVELS + world.top[t]] === STONE) return true;
-    }
-  }
-  return false;
 }
 
 /**
@@ -767,6 +756,14 @@ function makePlan(world, p) {
   plan.jobs.farm = pick(farm, split(farm, 0), 6);
   plan.jobs.wood = pick(wood, split(wood, farm.length), 6);
   plan.jobs.stone = pick(stone, split(stone, farm.length + wood.length), 4);
+  // The mines keep away from the tiles its farmers and quarrymen walk, as from the road walks: a
+  // ramp dug across their walk would catch them, and quarrymen collecting stone from its walls widen
+  // it into a pit (the trials try each job alone, so they cannot see that). The stone mine keeps
+  // away from the iron mine's ramp too.
+  const keepOff = corridor.slice();
+  const walked = (list, from, job) => { if (job) for (const t of results[from + list.indexOf(job)].tiles) keepOff[t] = 1; };
+  walked(farm, 0, plan.jobs.farm);
+  walked(stone, farm.length + wood.length, plan.jobs.stone);
 
   // The enemy keep's middle.
   const pc = world.pieces;
@@ -793,9 +790,10 @@ function makePlan(world, p) {
   // The iron mine and the stone mine (longer trials: the first round digs the ramp and gallery).
   for (const [key, material, r, lo, hi] of [['iron', IRON_ORE, RES_IRON_ORE, 6, 16], ['smine', STONE, RES_STONE, 3, 10]]) {
     plan.jobs[key] = null;
-    let list = mineCandidates(world, L, material, r, lo, hi, corridor);
+    let list = mineCandidates(world, L, material, r, lo, hi, keepOff);
     let results = list.map((main) => trialTeam(world, p, c, main, r, 3, 10000));
     plan.jobs[key] = pick(list, results, 8);
+    if (key === 'iron' && plan.jobs.iron) for (const t of results[list.indexOf(plan.jobs.iron)].tiles) keepOff[t] = 1;
     // Stone it must have (spears, shot, a bigger castle): with no mine clear of the walks along the
     // road (and no quarry), one that only keeps clear of the road itself, then one that brings less.
     if (key === 'smine' && !plan.jobs.smine && !plan.jobs.stone) {
@@ -856,6 +854,9 @@ function makePlan(world, p) {
     // The crew carry the shot themselves (five each), hand it over and fire until it is gone; a
     // time limit sends home one whose mate never came (a catapult needs two to fire).
     plan.jobs.crew = [step(D_MAKE_AMMO, AMMO_SHOT), ...to, step(D_SUPPLY, 0, 0, 0, LIMIT_TICKS, 10 * SEC), step(D_FIRE, 0, 0, 0, LIMIT_TICKS, 70 * SEC)];
+    // A weapon still loaded (its crew was called off while it held shot, when its party went in) has
+    // no room for more, and Supply fails: then the crew fire what it holds and supply again after.
+    plan.stuck.crew = [step(D_FIRE, 0, 0, 0, LIMIT_TICKS, 70 * SEC)];
     plan.jobs.runner = [...to, step(D_ORDERS, L.out, 0, 50, LIMIT_TICKS, 30 * SEC)];
   }
   return plan;
@@ -875,7 +876,7 @@ function makePlan(world, p) {
  * weapons and comes back, which is what a siege needs. (No "when stuck" list: being blocked by a
  * door that still stands must send it home for new weapons.)
  */
-function partySteps(plan, weapon, arm = true, fight = true) {
+function partySteps(plan, weapon, arm = true, fight = true, guardKeep = false) {
   return [
     // A weapon at home; while the stock cannot pay for one, a one-tick wait instead, so that the
     // members go back out with what they hold (a Make weapon the stock cannot pay for would keep
@@ -891,8 +892,10 @@ function partySteps(plan, weapon, arm = true, fight = true) {
     step(D_ATTACK, ATTACK_DOOR, 0, 0, LIMIT_TICKS, weapon === WEAPON_SWORD ? 50 * SEC : 20 * SEC),
     tileMove(plan.enemyIn, 0, 5),
     // Two minutes at the keep (holding it takes half a minute), then home for new weapons and back:
-    // one that ended up somewhere useless does not stand there for ever.
-    step(D_WAIT, 0, 0, 0, LIMIT_TICKS, BOT_PLAN.normal.partyHold),
+    // one that ended up somewhere useless does not stand there for ever. A hold that has stalled (an
+    // armed defender keeps coming within reach of the keep and the waiting members never strike
+    // it): they guard the keep instead, striking whoever comes near, for the same time.
+    step(guardKeep ? D_GUARD : D_WAIT, 0, 0, 0, LIMIT_TICKS, BOT_PLAN.normal.partyHold),
   ];
 }
 
@@ -916,15 +919,16 @@ export function createBot(player, options = {}) {
     ids: {},
     jitter: 0,
     attacked: -1,           // the tick enemies were last seen near its door
-    party: { wave: 0, size: 0, members: [], launched: -1, lost: -1, weapon: WEAPON_SPEAR, arm: true, fight: true },
+    party: { wave: 0, size: 0, members: [], launched: -1, lost: -1, weapon: WEAPON_SPEAR, arm: true, fight: true, atKeep: -1, guardKeep: false },
     siege: { stage: 0, slot: -1, phase: 0, x: -1, y: -1, set: null, sent: -1, samples: [], seen: -1, runners: 0, onTarget: 0, fired: 0, factor: 0, error: 0 },
     stand: false,
     mustered: -1,           // the tick a mass of armed enemies was last seen near its door (-1: none lately)
     hutWanted: 0,
-    food: -1,               // food still standing on its side (counted every few thinks; -1: not yet)
+    food: -1,               // food standing on its field (counted every few thinks; -1: not yet)
+    fields: 0,              // crops and bushes on its field (counted with the food)
     boulders: -1,           // stone in boulders near its quarry (counted with the food)
     most: 0, grown: 0,      // the most workers it has had, and when it last had more than before
-    late: false,            // no more workers are coming (see botThink)
+    late: false,            // the castle has stopped growing (see botThink)
     status: 'planning',
     thinks: 0,
   };
@@ -943,8 +947,8 @@ function look(world, mem) {
   const p = mem.player, ws = world.workers;
   const c = castleOf(world, p), e = otherCastle(world, p);
   const v = {
-    c, e, tick: world.tick, workers: 0, armed: 0, onJob: {}, handles: [], enemyNear: 0, enemyInside: 0, ownAtEnemy: 0, ownAtEnemyDoor: 0,
-    enemyArmed: 0, enemyArmedNear: 0, stock: {},
+    c, e, tick: world.tick, workers: 0, trapped: 0, armed: 0, onJob: {}, handles: [], enemyNear: 0, enemyInside: 0, ownAtEnemy: 0, ownAtEnemyDoor: 0,
+    enemyArmed: 0, enemyArmedNear: 0, enemyArmedComing: 0, stock: {},
   };
   for (const k of JOB_KEYS) v.onJob[k] = 0;
   const slotKey = {};
@@ -956,6 +960,7 @@ function look(world, mem) {
     if (ws.state[i] === W_NONE) continue;
     if (ws.owner[i] !== p) {
       if (ws.weapon[i] !== WEAPON_HANDS) v.enemyArmed++;
+      if (c && ws.weapon[i] !== WEAPON_HANDS && cheb(ws.x[i], ws.y[i], c.gateX, c.gateY) <= BOT_PLAN.normal.musterSee) v.enemyArmedComing++;
       if (c && cheb(ws.x[i], ws.y[i], c.gateX, c.gateY) <= BOT_PLAN.normal.attackedRange) {
         v.enemyNear++;
         if (ws.weapon[i] !== WEAPON_HANDS) v.enemyArmedNear++;
@@ -965,12 +970,17 @@ function look(world, mem) {
     }
     v.workers++;
     if (ws.weapon[i] !== WEAPON_HANDS) v.armed++;
-    if (e && cheb(ws.x[i], ws.y[i], e.x, e.y) <= 6) v.ownAtEnemy++;   // inside its walls
-    if (e && cheb(ws.x[i], ws.y[i], e.gateX, e.gateY) <= 12) v.ownAtEnemyDoor++;
+    // Its own workers inside the enemy's walls, or near its door, not counting trapped ones (pacing on
+    // a way home that is closed, as in a crater): those are lost to it, and must not stop its catapult
+    // for ever.
+    const trapped = ws.homeWhy[i] !== 0 && ws.pacing[i] !== 0;
+    if (trapped) v.trapped++;
+    if (e && !trapped && cheb(ws.x[i], ws.y[i], e.x, e.y) <= 6) v.ownAtEnemy++;   // inside its walls
+    if (e && !trapped && cheb(ws.x[i], ws.y[i], e.gateX, e.gateY) <= 12) v.ownAtEnemyDoor++;
     const s = ws.scroll[i];
     const key = s >= 0 && slotKey[s] !== undefined ? slotKey[s] : null;
     if (key) v.onJob[key]++;
-    v.handles.push({ i, h: workerHandle(world, i), job: key, d: c ? cheb(ws.x[i], ws.y[i], c.gateX, c.gateY) : 0 });
+    v.handles.push({ i, h: workerHandle(world, i), job: key, d: c ? cheb(ws.x[i], ws.y[i], c.gateX, c.gateY) : 0, trapped });
   }
   for (const r of [RES_WOOD, RES_STONE, RES_IRON_ORE, RES_FOOD, RES_IRON, RES_SHOT]) v.stock[r] = stockOf(world, p, r);
   v.cap = c ? workerCapOf(world, c) : 0;
@@ -989,16 +999,19 @@ function look(world, mem) {
   return v;
 }
 
-/** Food (crops and bushes) still standing within reach of its field, counted every so often. */
+/**
+ * Its field, counted every so often: the crops and bushes within reach of it (fields: they stay when
+ * used up and grow back) and the food standing on them now (standing).
+ */
 function foodLeft(world, mem) {
   const plan = mem.plan, o = world.objects;
-  let n = 0;
+  let standing = 0, fields = 0;
   for (let k = 0; k < o.count; k++) {
     const t = o.type[k];
     if (t !== OBJ_CROP && t !== OBJ_BUSH) continue;
-    if (cheb(o.x[k], o.y[k], plan.home[0], plan.home[1]) <= 24) n += o.amount[k];
+    if (cheb(o.x[k], o.y[k], plan.home[0], plan.home[1]) <= 24) { standing += o.amount[k]; fields++; }
   }
-  return n;
+  return { standing, fields };
 }
 
 /** Stone still lying in boulders within reach of its quarry's walk (around where the roads meet). */
@@ -1040,11 +1053,15 @@ export function botThink(world, mem) {
   const cfg = BOT_PLAN[mem.level] || BOT_PLAN.normal;
   mem.thinks++;
   const v = look(world, mem);
-  if (mem.thinks % 10 === 1 || mem.food < 0) { mem.food = foodLeft(world, mem); mem.boulders = bouldersLeft(world, mem); }
-  // Late: no more workers are coming (the food on its side is about gone, or the castle has not grown
-  // for a while): from then on nobody farms, and parties go with whatever can be spared.
+  if (mem.thinks % 10 === 1 || mem.food < 0) {
+    const f = foodLeft(world, mem);
+    mem.food = f.standing; mem.fields = f.fields; mem.boulders = bouldersLeft(world, mem);
+  }
+  // Late: the castle has not grown for a while (it is as big as it gets, or its losses keep up with
+  // its growth): parties go with whatever can be spared. Fields grow back, so food never runs out.
   if (v.workers > mem.most) { mem.most = v.workers; mem.grown = v.tick; }
-  mem.late = mem.food < cfg.lateFood || (v.tick >= cfg.lateFrom && v.tick - mem.grown >= cfg.lateAfter);
+  mem.late = v.tick >= cfg.lateFrom && v.tick - mem.grown >= cfg.lateAfter;
+  const noFood = mem.fields === 0;
   const notes = [];
 
   // Rule 1. Its jobs exist: any job that is missing is written (the first think writes them all).
@@ -1078,7 +1095,7 @@ export function botThink(world, mem) {
 
   // Rule 4b. Muster: many armed enemies near its door: every worker near home that the everyday jobs
   // can spare takes a spear and stands at the gate, until the door has been clear of them a while.
-  if (!mem.stand && v.enemyArmedNear >= cfg.musterAt) mem.mustered = v.tick;
+  if (!mem.stand && v.enemyArmedComing >= cfg.musterAt) mem.mustered = v.tick;
   const musterNow = !mem.stand && mem.mustered >= 0 && v.tick - mem.mustered < cfg.musterHold;
   if (musterNow) {
     const hs = v.handles.filter((w) => !KEEP_FROM_PARTY.includes(w.job) && w.d <= cfg.musterRange).map((w) => w.h);
@@ -1108,7 +1125,8 @@ export function botThink(world, mem) {
 
   // Rule 6. The special economy jobs: an iron miner and smelting, one storage hut, stone to the
   // keep for a bigger castle, packed ground under the walls.
-  const W = v.workers;
+  // (Trapped workers cannot work: the jobs are shared among the others.)
+  const W = v.workers - v.trapped;
   const iron = plan.jobs.iron && v.stock[RES_IRON] + v.stock[RES_IRON_ORE] < cfg.ironPlenty
     ? (W >= cfg.ironTwoFrom ? cfg.ironMiners[1] : W >= cfg.ironFrom ? cfg.ironMiners[0] : 0) : 0;
   const smelt = v.stock[RES_IRON_ORE] >= cfg.smeltFromOre || (v.onJob.smelt > 0 && v.stock[RES_IRON_ORE] > 0) ? 1 : 0;
@@ -1129,15 +1147,16 @@ export function botThink(world, mem) {
   staff(world, mem, v, 'eng', siege.eng, out);
   staff(world, mem, v, 'crew', siege.crew, out);
 
-  // Rule 9. The everyday jobs share whoever is left: food first while it lasts (but no more than
-  // the castle has room to turn into workers), the rest wood and stone. The wanted numbers add up
+  // Rule 9. The everyday jobs share whoever is left: food first (but no more than the field feeds,
+  // nor than the castle has room to turn into workers), the rest wood and stone. The wanted numbers add up
   // to the workers it has, so no job is left "fuller than the rest" and new workers go where wanted.
-  const shares = mem.late ? cfg.sharesNoFood : cfg.shares;
+  const shares = noFood ? cfg.sharesNoFood : cfg.shares;
   const fixed = gguard + kguard + mend + iron + smelt + mem.hutWanted + mason + pack + v.onJob.eng + v.onJob.crew + v.onJob.runner +
     v.onJob.party + v.onJob.stand + v.onJob.muster;
   const free = Math.max(0, W - fixed);
   const full = W >= v.cap - 1 && v.stock[RES_FOOD] >= cfg.foodBuffer;
-  let farm = !mem.late ? Math.max(full ? 1 : cfg.farmMin, Math.round(free * (full ? shares.farm / 4 : shares.farm))) : 0;
+  const feeds = Math.max(cfg.farmMin, Math.round(mem.fields / cfg.fieldsPerFarmer) + Math.floor(mem.food / cfg.standingPerFarmer));
+  let farm = noFood ? 0 : Math.max(full ? 1 : cfg.farmMin, Math.min(feeds, Math.round(free * (full ? shares.farm / 4 : shares.farm))));
   // Wood and stone by what the stock holds: less wood once plenty is in, more stone while short.
   const ww = shares.wood * (v.stock[RES_WOOD] >= cfg.woodPlenty * 2 ? 0.3 : v.stock[RES_WOOD] >= cfg.woodPlenty ? 0.6 : 1);
   const sw = shares.stone * (v.stock[RES_STONE] < cfg.stoneShort ? 1.5 : 1);
@@ -1233,9 +1252,14 @@ function partyRule(world, mem, v, cfg, out, notes) {
     // does not flip back and forth).
     const need = party.weapon === WEAPON_SWORD ? RES_IRON : RES_STONE;
     const canArm = party.arm ? v.stock[need] > 0 && v.stock[RES_WOOD] > 0 : v.stock[need] >= party.members.length && v.stock[RES_WOOD] >= party.members.length;
-    if (canArm !== party.arm) {
+    // Members at the enemy keep this long without taking it (an armed defender keeps coming within
+    // reach, and waiting members do not strike it): from then on they guard the keep.
+    if (v.ownAtEnemy >= cfg.partySpentBelow) { if (party.atKeep < 0) party.atKeep = v.tick; } else party.atKeep = -1;
+    const guardKeep = party.guardKeep || (party.atKeep >= 0 && v.tick - party.atKeep >= cfg.partyStall);
+    if (canArm !== party.arm || guardKeep !== party.guardKeep) {
       party.arm = canArm;
-      mem.plan.jobs.party = partySteps(mem.plan, party.weapon, canArm, party.fight);
+      party.guardKeep = guardKeep;
+      mem.plan.jobs.party = partySteps(mem.plan, party.weapon, canArm, party.fight, guardKeep);
       out.push({ t: 'editScroll', p, id: mem.ids.party, scroll: { name: 'Assault', colour: 5, custom: false, main: mem.plan.jobs.party, stuck: [], done: [] } });
     }
     // A party with hardly anyone armed left (no stone for weapons) facing an enemy with nobody armed:
@@ -1266,6 +1290,7 @@ function partyRule(world, mem, v, cfg, out, notes) {
   const allArmedGo = late && v.enemyDoorDown;
   let keptGuard = false;
   const spare = v.handles.filter((w) => {
+    if (w.trapped) return false;
     if (guardsGo && w.job === 'gguard') { if (keptGuard) return true; keptGuard = true; return false; }
     if (allArmedGo && ws.weapon[w.i] !== WEAPON_HANDS && w.job !== 'party') { if (keptGuard) return true; keptGuard = true; return false; }
     return !KEEP_FROM_PARTY.includes(w.job);
@@ -1288,10 +1313,11 @@ function partyRule(world, mem, v, cfg, out, notes) {
   if (!canPay && !(late && armedReady >= cfg.partyMinLate)) { notes.push('party waits for weapons'); return; }
   // Rewrite the party's scroll for the weapon of this wave (nobody follows it now).
   const fight = v.enemyArmed * 2 >= size;
-  if (weapon !== party.weapon || arm !== party.arm || fight !== party.fight) {
+  if (weapon !== party.weapon || arm !== party.arm || fight !== party.fight || party.guardKeep) {
     party.weapon = weapon;
     party.arm = arm;
     party.fight = fight;
+    party.guardKeep = false;
     mem.plan.jobs.party = partySteps(mem.plan, weapon, arm, fight);
     out.push({ t: 'editScroll', p, id: mem.ids.party, scroll: { name: 'Assault', colour: 5, custom: false, main: mem.plan.jobs.party, stuck: [], done: [] } });
   }
@@ -1300,6 +1326,7 @@ function partyRule(world, mem, v, cfg, out, notes) {
   party.members = chosen;
   party.size = size;
   party.launched = v.tick;
+  party.atKeep = -1;
   party.wave++;
   notes.push(`assault of ${size} sent (wave ${party.wave})`);
 }
@@ -1368,7 +1395,7 @@ function staff(world, mem, v, key, n, out) {
     return;
   }
   if (on.length === n) return;
-  const ready = v.handles.filter((w) => (w.job === null || ROAD_JOBS.includes(w.job)) && startsOnRoad(world, mem, w.i));
+  const ready = v.handles.filter((w) => !w.trapped && (w.job === null || ROAD_JOBS.includes(w.job)) && startsOnRoad(world, mem, w.i));
   ready.sort((a, b) => a.d - b.d || a.i - b.i);
   const chosen = ready.slice(0, n - on.length);
   if (!chosen.length) return;

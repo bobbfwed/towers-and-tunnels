@@ -14,7 +14,7 @@
 //   calm  the same bot with its attacks switched off (economy and defence only);
 //   rush  a small scripted player that lives only here (not in src/bots/): it runs the economy with
 //         the ready-made jobs every player finds on his shelf, setting their wanted numbers as a
-//         person would, then at about minute 6 arms nearly everybody with spears and sends them
+//         person would, then at minute 6.5 arms nearly everybody with spears and sends them
 //         down the road to break the door and hold the keep, sending every new worker after them.
 //         It is there to show that a well-played early attack beats the bot.
 //
@@ -40,7 +40,7 @@ const MIN = 60 * TICKS_PER_SECOND;
 // ---------------------------------------------------------------------------------------------
 
 export const RUSH = {
-  from: 7 * MIN,           // when the rush goes
+  from: 6.5 * MIN,         // when the rush goes
   keepFarmers: 3,          // workers left on the economy when it goes (they keep food and stone coming)
   every: 20 * TICKS_PER_SECOND, // how often it sends new workers after the first wave
   capTo: 45,               // it gives its keep stone (Keep stone job) until its castle holds this many

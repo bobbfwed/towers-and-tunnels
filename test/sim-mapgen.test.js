@@ -142,6 +142,15 @@ test('each castle has trees, crops and boulders near its gate, and stone, ore an
     assert.ok(count[OBJ_PINE] > 0 && count[OBJ_LEAF_TREE] > 0, 'both kinds of tree');
     assert.ok(count[OBJ_CROP] >= 20, `crops near gate: ${count[OBJ_CROP]}`);
     assert.ok(count[OBJ_BOULDER] >= 5, `boulders near gate: ${count[OBJ_BOULDER]}`);
+    // Economy that lasts (2026-12-05): boulders hold 120 stone each (40 before), so the stone
+    // above ground near a gate is at least 600.
+    let stone = 0;
+    for (let i = 0; i < map.objects.count; i++) {
+      if (map.objects.type[i] !== OBJ_BOULDER) continue;
+      assert.equal(map.objects.amount[i], 120, 'a fresh boulder holds 120 stone');
+      if (near(map.objects.x[i], map.objects.y[i], 30)) stone += map.objects.amount[i];
+    }
+    assert.ok(stone >= 600, `stone in boulders near gate: ${stone}`);
 
     const cells = {};
     for (let y = Math.max(0, c.y - 40); y <= Math.min(H - 1, c.y + 40); y++) {

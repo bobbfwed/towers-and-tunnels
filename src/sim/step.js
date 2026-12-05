@@ -49,7 +49,7 @@ import {
   FALL_TICKS_PER_LEVEL, DROWN_DEPTH, DROWN_TICKS, PUSH_UP_LEVELS, FLAG_PATH, MAX_PLAYERS,
   RESOURCES, DOOR,
 } from './constants.js';
-import { setCell, wearTile } from './world.js';
+import { setCell, wearTile, regrowObjects, REGROW_EVERY } from './world.js';
 import {
   killWorker, NO_STEP, REPEAT_SLOTS, SCROLL_RAW, NO_FOE, FIGHT_NONE, FIGHT_STRIKE,
   FIGHT_CHASE, ACT_NONE, SEEK_NONE, HOME_NONE, trailStep, trailAt,
@@ -113,6 +113,8 @@ export function stepWorld(world) {
     else if (s === W_DROWN) stepDrowner(world, ws, i);
     else if (s === W_DIG) stepDigger(world, ws, i);
   }
+  // Economy that lasts: crops and bushes grow back (world.js).
+  if (world.tick % REGROW_EVERY === 0) regrowObjects(world);
   // Milestone 5b: siege weapons fire, then the shots in flight move and land (engines.js).
   stepEngines(world);
   stepShots(world);
@@ -665,6 +667,8 @@ export function stateChecksum(world) {
   h = hash32((h + world.rules.spawnTicks) | 0);
   h = hash32((h + world.rules.workerCap) | 0);
   h = hash32((h + (world.rules.workerFood | 0)) | 0);
+  // (Mixed in only when set, so that worlds without it keep the checksum they had.)
+  if (world.rules.workerFoodStep | 0) h = hash32((h + (world.rules.workerFoodStep | 0) + 0x5f00d) | 0);
   const start = world.rules.startStock;
   if (start) for (let r = 0; r < start.length; r++) h = hash32((h + (start[r] | 0)) | 0);
   // How worn each tile is (flags, which hold the paths, are summed above).

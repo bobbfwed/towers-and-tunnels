@@ -83,23 +83,29 @@ export const OBJ_PINE = 1, OBJ_LEAF_TREE = 2, OBJ_STUMP = 3, OBJ_BOULDER = 4, OB
   OBJ_BUSH = 6, OBJ_KEEP = 7, OBJ_PILE = 8, OBJ_SITE = 9, OBJ_STORAGE = 10, OBJ_SMELTER = 11;
 
 // `usedUp`: what the object becomes when a worker has taken its last unit (0: it is removed).
+// `regrow` (economy that lasts, 2026-12-05): ticks between two units growing back, 0 for never.
+// An object that regrows is not removed when its last unit is taken: it stands empty (amount 0:
+// not in reach for Collect, not noticed) and grows one unit every `regrow` ticks (counted on the
+// world's tick: every tick that is a multiple of it), up to its fresh `amount`. A field of 45
+// crops and its bushes then feeds about six farmers for ever.
+// Boulders hold three times what they did (40 until 2026-12-05): stone above ground lasts.
 export const OBJECT_TYPES = [
-  { name: 'none', resource: null, amount: 0, usedUp: 0 },  // type 0 marks an empty (removed) slot
-  { name: 'pine', resource: 'wood', amount: 30, usedUp: OBJ_STUMP },
-  { name: 'leaf tree', resource: 'wood', amount: 40, usedUp: OBJ_STUMP },
-  { name: 'stump', resource: null, amount: 0, usedUp: 0 },
-  { name: 'boulder', resource: 'stone', amount: 40, usedUp: 0 },
-  { name: 'crop', resource: 'food', amount: 15, usedUp: 0 },
-  { name: 'bush', resource: 'food', amount: 8, usedUp: 0 },
-  { name: 'keep', resource: null, amount: 0, usedUp: 0 },   // variant = owner
+  { name: 'none', resource: null, amount: 0, usedUp: 0, regrow: 0 },  // type 0 marks an empty (removed) slot
+  { name: 'pine', resource: 'wood', amount: 30, usedUp: OBJ_STUMP, regrow: 0 },
+  { name: 'leaf tree', resource: 'wood', amount: 40, usedUp: OBJ_STUMP, regrow: 0 },
+  { name: 'stump', resource: null, amount: 0, usedUp: 0, regrow: 0 },
+  { name: 'boulder', resource: 'stone', amount: 120, usedUp: 0, regrow: 0 },
+  { name: 'crop', resource: 'food', amount: 15, usedUp: 0, regrow: 600 },
+  { name: 'bush', resource: 'food', amount: 8, usedUp: 0, regrow: 600 },
+  { name: 'keep', resource: null, amount: 0, usedUp: 0, regrow: 0 },   // variant = owner
   // A load a worker put down on the ground ("Drop here"): variant = the resource, amount = units.
   // Collect takes from piles before natural sources. Removed when emptied.
-  { name: 'pile', resource: null, amount: 0, usedUp: 0 },
+  { name: 'pile', resource: null, amount: 0, usedUp: 0, regrow: 0 },
   // Buildings (see BUILDINGS): variant = the owner; objects.kind = the building kind. A site is a
   // building whose materials are still being brought (objects.got holds what has arrived).
-  { name: 'building site', resource: null, amount: 0, usedUp: 0 },
-  { name: 'storage hut', resource: null, amount: 0, usedUp: 0 },
-  { name: 'smelter', resource: null, amount: 0, usedUp: 0 },
+  { name: 'building site', resource: null, amount: 0, usedUp: 0, regrow: 0 },
+  { name: 'storage hut', resource: null, amount: 0, usedUp: 0, regrow: 0 },
+  { name: 'smelter', resource: null, amount: 0, usedUp: 0, regrow: 0 },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -373,11 +379,13 @@ export const LIMIT_NONE = 0, LIMIT_TICKS = 1, LIMIT_TILES = 2;
 // New workers (step.js): every spawnTicks ticks each castle whose owner has fewer than
 // workerCap live workers lets one out at its gate. workerCap 0 switches this off (the default).
 // workerFood: food a castle takes from its owner's stock for each new worker (0: free; with
-// too little food, no worker comes out). startStock: what each player with a castle finds in his
+// too little food, no worker comes out). workerFoodStep (economy that lasts, 2026-12-05): the
+// price grows with the castle: a new worker costs workerFood + workerFoodStep x (its owner's live
+// workers); 0 keeps the price flat. startStock: what each player with a castle finds in his
 // stock when the match starts (given on the first tick), one number per resource.
 // noScatter (milestone 5b, for tests): 1 switches off the random scatter of siege weapon shots.
 export const DEFAULT_RULES = {
-  spawnTicks: 40, workerCap: 0, workerFood: 0, startStock: [0, 0, 0, 0, 0, 0, 0, 0], noScatter: 0,
+  spawnTicks: 40, workerCap: 0, workerFood: 0, workerFoodStep: 0, startStock: [0, 0, 0, 0, 0, 0, 0, 0], noScatter: 0,
 };
 
 // ---------------------------------------------------------------------------------------------

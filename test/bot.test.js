@@ -121,10 +121,8 @@ test('bot against bot, seeds 1 to 5: winners within 45 minutes on both sides, ca
       if (pl.mem.siege.onTarget > 0) { onTarget++; runners = Math.max(runners, pl.mem.siege.runners); }
     }
   }
-  // (Seed 1 ends without a winner: both catapults spend all the stone, and the last party is caught
-  // in craters inside the enemy walls while two defenders still stand at the keep. Four of five end
-  // with a winner; the brief asks for five: reported as missing.)
-  assert.ok(winners.length >= 4, `only ${winners.length} of 5 ended with a winner:\n${ends.join('\n')}`);
+  // (Since fields grow back and boulders hold more stone (2026-12-05), every seed ends with a winner.)
+  assert.equal(winners.length, 5, `only ${winners.length} of 5 ended with a winner:\n${ends.join('\n')}`);
   assert.ok(winners.includes(0) && winners.includes(1), `one side never won:\n${ends.join('\n')}`);
   assert.ok(onTarget >= 1, 'a catapult got its shots onto the enemy keep');
   assert.ok(runners >= 2, 'that took a runner with ranging orders and at least one with corrected ones');

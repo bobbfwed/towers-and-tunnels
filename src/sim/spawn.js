@@ -6,7 +6,9 @@
 // it takes a job as every worker with no scroll at home does: the managed job shortest of workers
 // by share of its wanted number, else the gate's scroll, else it waits there (directives.js). With
 // rules.workerFood above 0, a worker costs that much food from its owner's stock: with too little
-// food, none comes out. Called by stepWorld after the workers have been stepped.
+// food, none comes out. Economy that lasts (2026-12-05): with rules.workerFoodStep above 0 the price
+// grows with the castle: workerFood + workerFoodStep x (its owner's live workers).
+// Called by stepWorld after the workers have been stepped.
 
 import { W_NONE, DIR_E, RES_FOOD, RESOURCES } from './constants.js';
 import { spawnWorker } from './workers.js';
@@ -25,7 +27,7 @@ export function spawnFromGates(world) {
     let alive = 0;
     for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === c.owner) alive++;
     if (alive >= cap) continue;
-    const food = world.rules.workerFood | 0;
+    const food = (world.rules.workerFood | 0) + (world.rules.workerFoodStep | 0) * alive;
     const store = c.owner * RESOURCES.length + RES_FOOD;
     if (food > 0 && world.stock[store] < food) continue;
     const i = spawnWorker(world, c.owner, c.gateX, c.gateY, compassDir(c.x, c.y, c.gateX, c.gateY, DIR_E));

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  LEVELS, CHUNK, AIR, DIRT, ROCK, STONE, WATER, BEDROCK, OBJ_PINE, OBJ_BOULDER,
+  LEVELS, CHUNK, AIR, DIRT, ROCK, STONE, WATER, BEDROCK, OBJ_PINE, OBJ_BOULDER, OBJECT_TYPES,
 } from '../src/sim/constants.js';
 import {
   createWorld, cellIndex, getCell, setCell, isSolid, finishBulk, fullChecksum,
@@ -220,7 +220,7 @@ test('objects: add, find, change, remove; checksum and chunk versions follow', (
   assert.equal(addObject(w, OBJ_BOULDER, 20, 3), -1, 'one object per tile');
   assert.equal(addObject(w, OBJ_BOULDER, 40, 3), -1, 'not outside the map');
   const b = addObject(w, OBJ_BOULDER, 1, 1);
-  assert.equal(w.objects.amount[b], 40, 'default amount from the table');
+  assert.equal(w.objects.amount[b], OBJECT_TYPES[OBJ_BOULDER].amount, 'default amount from the table');
 
   assert.equal(setObjectAmount(w, a, 10), true);
   assert.equal(w.objects.amount[a], 10);

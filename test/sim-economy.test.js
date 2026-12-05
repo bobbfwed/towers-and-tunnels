@@ -7,9 +7,10 @@ import {
   LEVELS, DIRT, AIR, IRON_ORE, STONE, OBJ_PINE, OBJ_LEAF_TREE, OBJ_STUMP, DIR_N, DIR_E, DIR_S,
   RES_WOOD, RES_STONE, RES_IRON_ORE, RES_FOOD, RESOURCES, LOAD_MAX, LIMIT_NONE, LIMIT_TICKS,
   LIMIT_TILES, SENSE_RADIUS, SENSE_LEVELS, DIR_DX, DIR_DY, BEDROCK, SULFUR,
+  OBJ_CROP, OBJ_BUSH, OBJ_BOULDER, OBJECT_TYPES, GATHER_TICKS,
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
-import { createWorld, finishBulk, setCell, addObject, objectAt, addStore } from '../src/sim/world.js';
+import { createWorld, finishBulk, setCell, addObject, objectAt, addStore, fullChecksum } from '../src/sim/world.js';
 import { spawnWorker, workerHandle, SCROLL_NONE, SEEK_OBJECT, SEEK_CELL, SEEK_STORE, HOME_ROUND, HOME_NONE, HOME_JOBLESS } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
@@ -398,4 +399,97 @@ test('with a food cost a castle lets a worker out only for that much food, and t
   assert.equal(RESOURCES.length, 8); // milestone 5b: shot and fire pots
   assert.equal(RESOURCES[5].name, 'iron');
   assert.ok(DIR_S && OBJ_LEAF_TREE && STONE && SEEK_STORE && objectAt && RES_IRON_ORE >= 0);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Economy that lasts (2026-12-05): crops and bushes grow back, Collect never takes the floor
+// beside, each further worker costs more food (boulders' stone: test/sim-mapgen.test.js)
+// ---------------------------------------------------------------------------------------------
+
+test('a crop gathered empty stays, is neither taken nor noticed while empty, and grows back to full', () => {
+  const w = flatWorld();
+  const crop = addObject(w, OBJ_CROP, 11, 8, 2);
+  const tree = addObject(w, OBJ_PINE, 30, 20, 1);
+  const i = spawnWorker(w, 0, 10, 8, DIR_N);
+  assign(w, i, scroll(w, [collect(RES_FOOD), wait(5000)]));
+  run(w, GATHER_TICKS * 2 + 2);
+  const ws = w.workers, o = w.objects;
+  assert.equal(ws.loadAmount[i], 2, 'it took both units');
+  assert.equal(o.type[crop], OBJ_CROP, 'the empty crop is still there');
+  assert.equal(o.amount[crop], 0);
+  assert.equal(objectAt(w, 11, 8), crop);
+  // Another worker beside the empty crop: not in reach, not noticed; it walks on.
+  const j = spawnWorker(w, 0, 12, 9, DIR_S);
+  assign(w, j, scroll(w, [collect(RES_FOOD)]));
+  let noticed = false;
+  for (let t = 0; t < 100; t++) { stepWorld(w); if (ws.seekKind[j] !== 0 || ws.action[j] !== 0) noticed = true; }
+  assert.equal(noticed, false, 'an empty crop is ignored');
+  // It grows a unit every `regrow` ticks of the world's clock, up to its fresh amount, and the
+  // incremental checksum keeps up.
+  const every = OBJECT_TYPES[OBJ_CROP].regrow;
+  assert.ok(every > 0 && OBJECT_TYPES[OBJ_BUSH].regrow > 0, 'crops and bushes regrow');
+  assert.equal(OBJECT_TYPES[OBJ_PINE].regrow, 0, 'trees do not');
+  assert.equal(OBJECT_TYPES[OBJ_BOULDER].regrow, 0, 'boulders do not');
+  while (w.tick % every !== every - 1) stepWorld(w);
+  assert.equal(o.amount[crop], 0);
+  stepWorld(w);
+  assert.equal(o.amount[crop], 1, 'one unit at the next multiple of the period');
+  run(w, every * 20);
+  assert.equal(o.amount[crop], OBJECT_TYPES[OBJ_CROP].amount, 'never beyond its fresh amount');
+  assert.equal(w.checksum, fullChecksum(w));
+  // A tree that is used up still becomes a stump, and stumps do not grow.
+  const k = spawnWorker(w, 0, 29, 20, DIR_N);
+  assign(w, k, scroll(w, [collect(RES_WOOD), wait(5000)]));
+  run(w, GATHER_TICKS + 2);
+  assert.equal(o.type[tree], OBJ_STUMP);
+  run(w, every * 2);
+  assert.equal(o.amount[tree], 0);
+});
+
+test('Collect never takes the floor of the tile beside it, and stone open only on top is not noticed', () => {
+  const w = flatWorld();
+  setCell(w, 11, 8, GROUND, STONE);      // the ground of the next tile east: open only on top
+  const i = spawnWorker(w, 0, 10, 8, DIR_N);
+  assign(w, i, scroll(w, [collect(RES_STONE), wait(5000)]));
+  stepWorld(w);
+  assert.equal(w.workers.action[i], 0, 'not in reach');
+  // Stone at the surface two tiles off a walk (known: the walker sees two cells around it).
+  const v = flatWorld();
+  setCell(v, 20, 10, GROUND, STONE);
+  const j = spawnWorker(v, 0, 18, 2, DIR_S);
+  assign(v, j, scroll(v, [move(DIR_S), collect(RES_STONE)]));
+  let ever = false;
+  for (let t = 0; t < 400; t++) { stepWorld(v); if (v.workers.seekKind[j] !== 0) ever = true; }
+  assert.equal(ever, false, 'never noticed');
+  assert.equal(v.cells[(10 * v.width + 20) * LEVELS + GROUND], STONE, 'and never taken: no pit');
+  // Stone in the wall beside its feet is still in reach.
+  const u = flatWorld();
+  setHeight(u, 11, 8, GROUND + 1);
+  setCell(u, 11, 8, FEET, STONE);
+  const k = spawnWorker(u, 0, 10, 8, DIR_N);
+  assign(u, k, scroll(u, [collect(RES_STONE), wait(5000)]));
+  stepWorld(u);
+  assert.notEqual(u.workers.action[k], 0, 'the wall beside its feet');
+});
+
+test('with a food step each further worker costs more: workerFood + workerFoodStep x live workers', () => {
+  const w = flatWorld();
+  castle(w, 0, 10, 8);
+  w.rules = { spawnTicks: 40, workerCap: 10, workerFood: 5, workerFoodStep: 2, startStock: [0, 0, 0, 100, 0, 0] };
+  run(w, 40);
+  assert.equal(w.workers.alive, 1);
+  assert.equal(w.stock[RES_FOOD], 95, 'the first: 5 + 2 x 0');
+  run(w, 40);
+  assert.equal(w.stock[RES_FOOD], 88, 'the second: 5 + 2 x 1');
+  run(w, 40);
+  assert.equal(w.stock[RES_FOOD], 79, 'the third: 5 + 2 x 2');
+  w.stock[RES_FOOD] = 10;
+  run(w, 40);
+  assert.equal(w.workers.alive, 3, 'the fourth would cost 11: none comes out');
+  // The step is part of the state's checksum only when it is set.
+  const a = flatWorld(), b = flatWorld();
+  b.rules = { ...b.rules, workerFoodStep: 0 };
+  assert.equal(stateChecksum(a), stateChecksum(b));
+  b.rules.workerFoodStep = 1;
+  assert.notEqual(stateChecksum(a), stateChecksum(b));
 });
