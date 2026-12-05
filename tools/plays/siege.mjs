@@ -1,3 +1,5 @@
+// NO LONGER RUNS (0.1.01): written for the old map, the old bot and the old rules; kept for reference.
+// Use tools/plays/game.mjs instead.
 // The siege played through (milestone 5 brief, part 7), for tools/drive.mjs:
 //   node tools/drive.mjs tools/plays/siege.mjs "http://127.0.0.1:5174/?seed=1"
 // Player 0 arms six workers and posts them as guards; has a catapult assembled beside the road

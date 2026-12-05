@@ -9,13 +9,14 @@ import {
   LIMIT_TILES, SENSE_RADIUS, SENSE_LEVELS, DIR_DX, DIR_DY, BEDROCK, SULFUR,
   OBJ_CROP, OBJ_BUSH, OBJ_BOULDER, OBJECT_TYPES, GATHER_TICKS,
 } from '../src/sim/constants.js';
-import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
+import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT, D_DIG } from '../src/sim/directive-table.js';
+import { DIG_DOWN, DIG_LEVEL, W_DIG, RES_SULFUR } from '../src/sim/constants.js';
 import { createWorld, finishBulk, setCell, addObject, objectAt, addStore, fullChecksum } from '../src/sim/world.js';
 import { spawnWorker, workerHandle, SCROLL_NONE, SEEK_OBJECT, SEEK_CELL, SEEK_STORE, HOME_ROUND, HOME_NONE, HOME_JOBLESS, ACT_GATHER, ACT_GATHER_CELL } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 import { findScroll } from '../src/sim/scrolls.js';
-import { generateMap } from '../src/sim/mapgen.js';
+import { generateMap, HOME_LAYOUT, turnDir } from '../src/sim/mapgen.js';
 import { sensedTarget } from '../src/sim/roster.js';
 import { compassDir } from '../src/sim/directives.js';
 
@@ -302,15 +303,12 @@ test('the area: the same seed gives the same result twice', () => {
     w.rules = { ...w.rules, workerCap: 40, spawnTicks: 10 };
     for (const c of w.castles) {
       const p = c.owner;
-      // Toward the middle of the trees near the gate.
-      let sx = 0, sy = 0;
-      for (let k = 0; k < w.objects.count; k++) {
-        const t = w.objects.type[k], dx = w.objects.x[k] - c.gateX, dy = w.objects.y[k] - c.gateY;
-        if ((t === OBJ_PINE || t === OBJ_LEAF_TREE) && dx * dx + dy * dy < 900) { sx += dx; sy += dy; }
-      }
-      const dir = compassDir(0, 0, Math.sign(sx), Math.sign(sy), DIR_N);
-      // (0.1.01: a Move of 14 tiles toward them; Collect no longer walks on looking.)
-      const id = scroll(w, [[D_MOVE, dir, 0, 0, LIMIT_TILES, 14], collect(RES_WOOD), home(), drop(), [D_REPEAT, 0, 0, 0, 0, 0]], [], p);
+      // (0.1.01: the walk to the home wood is its ready-made route from world.supplies, in tiles;
+      // the old diagonal walk no longer ends near the wood on the new map.)
+      const wood = w.supplies.find((sp) => sp.kind === 'home' && sp.castle === w.castles.indexOf(c) && sp.res === RES_WOOD);
+      assert.ok(wood && wood.route.length > 0, 'the home wood has a route');
+      const walk = wood.route.map(([dir, tiles]) => [D_MOVE, dir, 0, 0, LIMIT_TILES, tiles]);
+      const id = scroll(w, [...walk, collect(RES_WOOD), home(), drop(), [D_REPEAT, 0, 0, 0, 0, 0]], [], p);
       assert.ok(applyCommand(w, { t: 'gate', p, id }));
     }
     run(w, 1500);
@@ -349,32 +347,57 @@ function rampTo(w, c, mat) {
   return best;
 }
 
-test('on the generated map a ramp of about 8 to 12 tiles reaches iron ore, 14 to 18 sulfur, on both sides', () => {
+// 0.1.01 (the owner: no sulfur at home any more, and the ravine is no longer at fixed columns): the
+// iron half follows the home ore's ready-made job (world.supplies' route, then the ramp and gallery
+// of HOME_LAYOUT.jobs.ore, turned for the castle) for both castles; the sulfur half checks that a
+// worker beside a sulfur place further out collects from it without digging (map contract: ore and
+// sulfur places are mounds whose core a worker beside them reaches).
+test('on the generated map the home ore is reached by its ramp, for both castles; a sulfur place further out can be collected from', () => {
   for (const seed of [1, 2, 3, 4]) {
     const w = generateMap({ seed, width: 160, height: 160 });
-    const lengths = w.castles.map((c) => [rampTo(w, c, IRON_ORE), rampTo(w, c, SULFUR)]);
-    assert.deepEqual(lengths[0], lengths[1], `seed ${seed}: the same for both castles`);
-    const [iron, sulfur] = lengths[0];
-    assert.ok(iron >= 6 && iron <= 14, `seed ${seed}: iron ore after ${iron} tiles`);
-    assert.ok(sulfur >= 12 && sulfur <= 21, `seed ${seed}: sulfur after ${sulfur} tiles`);
-    // Stone, iron ore and sulfur show in the ravine walls on each side.
-    for (const side of [0, 1]) {
-      for (const mat of [STONE, IRON_ORE, SULFUR]) {
-        let open = 0;
-        for (let y = 1; y < w.height - 1 && open === 0; y++) {
-          for (let x = 60; x < 100; x++) {
-            if ((x < w.width / 2) !== (side === 0)) continue;
-            for (let z = 1; z < 30; z++) {
-              if (w.cells[(y * w.width + x) * LEVELS + z] !== mat) continue;
-              const b = (y * w.width) * LEVELS;
-              if (w.cells[b + (x + 1) * LEVELS + z] === AIR || w.cells[b + (x - 1) * LEVELS + z] === AIR) open++;
+    w.rules = { ...w.rules, keepWorkers: 0 };
+    const job = HOME_LAYOUT.jobs.ore;
+    const miners = w.castles.map((c, k) => {
+      const ore = w.supplies.find((sp) => sp.kind === 'home' && sp.castle === k && sp.res === RES_IRON_ORE);
+      assert.ok(ore && ore.route.length > 0, `seed ${seed}, castle ${k}: the home ore has a route`);
+      const dig = turnDir(job.dig, c.turn);
+      const i = spawnWorker(w, c.owner, c.gateX, c.gateY, DIR_N);
+      assign(w, i, scroll(w, [...ore.route.map(([d, n]) => [D_MOVE, d, 0, 0, LIMIT_TILES, n]),
+        [D_DIG, dig, DIG_DOWN, 0, LIMIT_TILES, job.ramp], [D_DIG, dig, DIG_LEVEL, IRON_ORE, LIMIT_TILES, job.gallery],
+        collect(RES_IRON_ORE)], [], c.owner), c.owner);
+      return i;
+    });
+    run(w, 4000);
+    for (const [k, i] of miners.entries()) {
+      assert.ok(w.stock[w.castles[k].owner * RESOURCES.length + RES_IRON_ORE] >= LOAD_MAX ||
+        (w.workers.loadRes[i] === RES_IRON_ORE && w.workers.loadAmount[i] === LOAD_MAX),
+        `seed ${seed}, castle ${k}: a load of iron ore from home`);
+    }
+    // Sulfur: a worker of a player with no castle (its round starts where it stands) put beside
+    // each castle's sulfur place gathers a full load there, without digging.
+    for (const sp of w.supplies.filter((x) => x.place === 'sulfur' && x.kind === 'rich')) {
+      let spot = null;
+      for (let r = 0; r <= 8 && !spot; r++) {
+        for (let dy = -r; dy <= r && !spot; dy++) {
+          for (let dx = -r; dx <= r && !spot; dx++) {
+            const x = sp.x + dx, y = sp.y + dy, z = w.top[y * w.width + x] + 1;
+            for (const [ex, ey] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+              const b = ((y + ey) * w.width + x + ex) * LEVELS;
+              if (w.cells[b + z] === SULFUR || w.cells[b + z + 1] === SULFUR) { spot = [x, y]; break; }
             }
           }
         }
-        assert.ok(open > 0, `seed ${seed}, side ${side}: material ${mat} shows in the ravine wall`);
       }
+      assert.ok(spot, `seed ${seed}: a place to stand beside the sulfur of castle ${sp.castle}`);
+      const i = spawnWorker(w, 5, spot[0], spot[1], DIR_N);
+      assign(w, i, scroll(w, [collect(RES_SULFUR), wait(5000)], [], 5), 5);
+      run(w, 200);
+      assert.equal(w.workers.loadRes[i], RES_SULFUR, `seed ${seed}: sulfur of castle ${sp.castle}`);
+      assert.equal(w.workers.loadAmount[i], LOAD_MAX);
+      assert.equal(w.workers.state[i] !== W_DIG, true);
     }
   }
+  assert.ok(typeof rampTo === 'function' && STONE > 0 && AIR === 0);
 });
 
 // ---------------------------------------------------------------------------------------------

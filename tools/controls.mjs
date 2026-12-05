@@ -348,7 +348,7 @@ async function main() {
     const a = await js('__tt.ticker.paused');
     await press('.menu-btn'); await press('.menu-pop [data-do="pause"]');
     const b = await js('__tt.ticker.paused');
-    return { ok: items.join() === 'Pause,How to play,New match' && a && !b && !(await js('__tt.menu.isOpen')), note: items.join(', ') };
+    return { ok: items.join() === 'Pause,How to play,Log L,Save match record,New match' && a && !b && !(await js('__tt.menu.isOpen')), note: items.join(', ') };
   });
   await check('the menu\'s "How to play" stops the clock; "Back to the match" lets it go on', async () => {
     await press('.menu-btn'); await press('.menu-pop [data-do="howto"]');
@@ -364,6 +364,94 @@ async function main() {
     return { ok: asked === 'Start a new match?' && !(await js('!!document.querySelector(".ask")')) && (await js('__tt.world.tick')) > 0, note: asked };
   });
   if (!touch) await check('Escape closes the menu', async () => { await press('.menu-btn'); const a = await js('__tt.menu.isOpen'); await key('Escape', 'Escape'); return a && !(await js('__tt.menu.isOpen')); });
+  // --- the sound switch and the volume slider in the menu (src/audio, 0.1.01) ---
+  await check('the menu\'s sound switch mutes and unmutes; the menu stays open', async () => {
+    await press('.menu-btn');
+    await press('.menu-pop .sound-on');
+    const a = await js('({ muted: __tt.sound.muted, open: __tt.menu.isOpen, kept: localStorage.getItem("tt-sound") })');
+    await press('.menu-pop .sound-on');
+    const b = await js('({ muted: __tt.sound.muted, open: __tt.menu.isOpen })');
+    await press('.menu-btn');
+    return { ok: a.muted && a.open && !b.muted && b.open && /"on":false/.test(a.kept || ''), note: `${JSON.stringify(a)} ${JSON.stringify(b)}` };
+  });
+  await check('the menu\'s volume slider sets the volume and keeps it', async () => {
+    await press('.menu-btn');
+    const r = await js('(() => { const e = document.querySelector(".menu-pop .sound-vol"); const b = e.getBoundingClientRect(); return [b.left, b.top + b.height / 2, b.width]; })()');
+    await click(r[0] + r[2] * 0.2, r[1]);
+    const a = await js('({ v: __tt.soundObject.volume, kept: localStorage.getItem("tt-sound") })');
+    await click(r[0] + r[2] * 0.6, r[1]);
+    const b = await js('__tt.soundObject.volume');
+    await press('.menu-btn');
+    return { ok: a.v > 0.05 && a.v < 0.4 && b > 0.45 && b < 0.75 && (a.kept || '').includes('"volume"'), note: `${a.v} then ${b}` };
+  });
+  // --- the Log panel and the match record (0.1.01) ---
+  await check('the menu\'s "Log" opens the Log panel with lines; its × closes it', async () => {
+    await press('.menu-btn'); await press('.menu-pop [data-do="log"]'); await sleep(500);
+    const a = await js('({ open: __tt.logPanel.isOpen, n: document.querySelectorAll(".lg-line").length })');
+    await press('.lg-close');
+    return { ok: a.open && a.n > 0 && !(await js('__tt.logPanel.isOpen')), note: `${a.n} lines` };
+  });
+  if (!touch) await check('key L opens and closes the Log panel', async () => { await key('KeyL', 'l'); const a = await js('__tt.logPanel.isOpen'); await key('KeyL', 'l'); return a && !(await js('__tt.logPanel.isOpen')); });
+  await check('the Log filters: Troubles, Selected, one job', async () => {
+    await js('__tt.logPanel.setOpen(true)'); await sleep(450);
+    await press('.lg-f[data-f="trouble"]'); const a = await js('__tt.logPanel.filter.trouble');
+    await press('.lg-f[data-f="trouble"]'); const b = await js('__tt.logPanel.filter.trouble');
+    await press('.lg-f[data-f="sel"]'); const c = await js('__tt.logPanel.filter.sel');
+    await press('.lg-f[data-f="sel"]');
+    const job = await js('(() => { const s = document.querySelector(".lg-job"); const o = s.options[1]; if (!o) return null; s.value = o.value; s.dispatchEvent(new Event("change")); return Number(o.value); })()');
+    const d = await js('__tt.logPanel.filter.job');
+    await js('(() => { const s = document.querySelector(".lg-job"); s.value = "-1"; s.dispatchEvent(new Event("change")); })()');
+    return { ok: a && !b && c && job !== null && d === job, note: `job ${job}` };
+  });
+  await check('a tap on a Log line selects its worker and moves the camera there', async () => {
+    await js('__tt.select([])'); await js('__tt.logPanel.setOpen(true)'); await sleep(450); await frames(2);
+    const k = await js(`(() => { const ls = [...document.querySelectorAll(".lg-line")]; return ls.findIndex((b) => / worker \\d+:/.test(b.textContent) && !b.classList.contains("enemy")); })()`);
+    if (k < 0) throw new Error('no line about a worker');
+    const goal0 = await js('[__tt.camera.goal.x, __tt.camera.goal.y].join()');
+    await press(`.lg-line[data-k="${k}"]`); await frames(2);
+    const sel = await js('__tt.selected.length'), goal1 = await js('[__tt.camera.goal.x, __tt.camera.goal.y].join()');
+    return { ok: sel <= 1 && goal1 !== goal0, note: `selected ${sel}, camera ${goal0} -> ${goal1}` };
+  });
+  await check('"Copy log" gives the lines with a header (clipboard, or the text box when refused)', async () => {
+    await press('.lg-copy-btn'); await sleep(300);
+    const r = await js('({ text: __tt.logPanel.copyText(), box: !document.querySelector(".lg-copy").hidden })');
+    await js('__tt.logPanel.setOpen(false)');
+    return { ok: r.text.startsWith('Towers and Tunnels ') && r.text.split('\n').length > 3, note: r.box ? 'clipboard refused: text box shown' : 'clipboard' };
+  });
+  // (This page's world was changed outside the rules by the wall check above, which spawns and
+  // kills a worker directly, so its checksum cannot be replayed exactly here; the play script
+  // tools/plays/game.mjs checks the checksum round trip on an untouched match.)
+  await check('the menu\'s "Save match record" saves a record that tools/replay.mjs replays with no command refused', async () => {
+    await js('__tt.lastRecord = null');
+    await press('.menu-btn'); await press('.menu-pop [data-do="record"]'); await sleep(200);
+    const rec = await js('__tt.lastRecord ? JSON.parse(JSON.stringify(__tt.lastRecord)) : null');
+    if (!rec) throw new Error('no record');
+    const { replayRecord } = await import('./replay.mjs');
+    const res = replayRecord(rec);
+    const last = res.lines[res.lines.length - 1];
+    return { ok: rec.format === 'towers-and-tunnels-match' && res.world.tick === rec.ticks && / \(0 refused on replay\)/.test(last), note: `${rec.commands.length} commands, tick ${rec.ticks}: ${last}` };
+  });
+  await check('keep archers: the castle line counts them, the roster\'s "Archers in the keep" selects them', async () => {
+    const i = await js(`(async () => {
+      const T = __tt, W = T.world, d = await import('/src/sim/directive-table.js'), wk = await import('/src/sim/workers.js');
+      const w = T.list().find((x) => !x.stuck);
+      if (!w || !T.issue({ t: 'createScroll', p: 0, scroll: { name: 'Archer test', colour: 1, main: [[d.D_KEEP_ARCHER, 0, 0, 0, 0, 0]] } })) return -1;
+      T.issue({ t: 'assign', p: 0, workers: [w.handle], id: W.lastScrollId });
+      for (let k = 0; k < 120 && !W.workers.inKeep[w.slot]; k++) { T.runTicks(20); await T.frames(1); }
+      return W.workers.inKeep[w.slot] ? w.slot : -2;
+    })()`);
+    if (i < 0) throw new Error(i === -1 ? 'no scroll' : 'it did not go into the keep');
+    await sleep(400);
+    const line = await js('(() => { const b = document.querySelector(".cl-arch"); return b && !b.hidden ? b.textContent.trim() : ""; })()');
+    const drawn = await js(`!!__tt.screenOf(${i})`);
+    await js('__tt.select([])'); await js('__tt.showRoster(true)'); await sleep(600);
+    await press('.ro-group[data-group="archers"]');
+    const sel = await js(`__tt.selected.includes(${i})`);
+    await js('__tt.showRoster(false)'); await js('__tt.select([])');
+    // (The test job goes again; deleting it brings the archer out, so later checks find the same crowd.)
+    await js('__tt.issue({ t: "deleteScroll", p: 0, id: __tt.scrollId("Archer test") })');
+    return { ok: /^archers \d\/6$/.test(line) && sel && !drawn, note: `"${line}", drawn ${drawn}, selected ${sel}` };
+  });
   await js('__tt.pause(true)');
 
   // --- the shelf ---
@@ -481,7 +569,7 @@ async function main() {
     await key('Escape', 'Escape'); await press('.card-new');
     const names = await js('[...document.querySelectorAll(".tpl-pop button b")].map((b) => b.textContent)');
     await press('.tpl-pop [data-k="-1"]');
-    return { ok: (await js('__tt.editor.isOpen')) && names.length === 7 && names[0] === 'Empty', note: names.join(', ') };
+    return { ok: (await js('__tt.editor.isOpen')) && names.length === 8 && names[0] === 'Empty' && names.includes('Keep archer'), note: names.join(', ') };
   });
   await check('the palette adds Build defence; its chooser picks a stone wall', async () => {
     await press('.pal[data-d="11"]');

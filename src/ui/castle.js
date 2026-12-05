@@ -60,6 +60,7 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam, 
   line.innerHTML = `
     <button type="button" class="cl-item" data-part="keep" title="The keep: tap to look at it">${pic('keep', 18)}<span class="cl-name">Keep</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>
     <button type="button" class="cl-item" data-part="door" title="The door: tap to look at it">${pic('door', 18)}<span class="cl-name">Door</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>
+    <button type="button" class="cl-item cl-arch" data-part="archers" hidden title="Keep archers: they shoot enemies near the keep, and while one is inside the keep cannot be taken. Tap to look.">${pic('keep', 18)}<b class="cl-text"></b></button>
     <button type="button" class="cl-item cl-enemy" data-part="enemy" hidden title="The enemy keep">${pic('keep', 18)}<span class="cl-name">Enemy keep</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>
     <button type="button" class="cl-item cl-hold" data-part="held" hidden title="Enemy fighters stand by your keep: drive them off before the time runs out. Tap to look.">${pic('blades', 18)}<b class="cl-text"></b></button>
     <button type="button" class="cl-item cl-hold friend" data-part="theirs" hidden title="Your fighters hold the enemy keep. Tap to look.">${pic('blades', 18)}<b class="cl-text"></b></button>`;
@@ -99,7 +100,7 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam, 
       b.blur();
       return;
     }
-    const at = partAt(b.dataset.part);
+    const at = partAt(b.dataset.part === 'archers' ? 'keep' : b.dataset.part);
     if (at) focus(at.x, at.y);
     b.blur();
   });
@@ -126,8 +127,17 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam, 
         ? `The ${p.key}: ${pc.health[s]} of ${pc.full[s]} health${share > 1 ? ' (reinforced)' : ''}. Tap to look at it.`
         : `The ${p.key} is gone. Rebuild damage can raise it again. Tap to look.`;
     }
+    // The archers in the keep (0.1.01): "archers 4/6", only while there are any.
+    const at = info.archers > 0 ? `archers ${info.archers}/${info.archersMax}` : '';
+    if (at !== archShown) {
+      archShown = at;
+      archEl.hidden = !at;
+      archEl.querySelector('.cl-text').textContent = at;
+    }
     refreshEnemy();
   }
+  const archEl = line.querySelector('[data-part="archers"]');
+  let archShown = '';
 
   // --- the enemy keep (milestone 6): its health only while the player watches one of its tiles ---
   const enemyEl = line.querySelector('[data-part="enemy"]');

@@ -14,14 +14,14 @@
 // replayed.
 //
 // URL options: seed (fixes the map; without it every match gets a new one), play=1 (skip the start
-// screen: the checking tools and the benchmark use it), size (160 by default; 512 is the stress
-// map), workers (in all, half per castle; 30 per castle by default), view (surface, cut or xray:
+// screen: the checking tools and the benchmark use it), size (256 by default; 512 is the stress
+// map), workers (in all, half per castle; 100 per castle by default), view (surface, cut or xray:
 // the view to start in), known=all (every cell counts as discovered), fog=0 (no fog of war),
 // debug=1 (the statistics panel), dev=1 (the development tools: a "Blast" toggle; while it is on a
 // tap blasts a crater). For automated checks it exposes window.__tt (see the end).
 
 import { applyCommand } from './sim/commands.js';
-import { W_NONE, BLAST_RADIUS_MAX } from './sim/constants.js';
+import { W_NONE, BLAST_RADIUS_MAX, DIR_DX, DIR_DY } from './sim/constants.js';
 import { workerHandle, workerFromHandle } from './sim/workers.js';
 import { createTicker } from './ticker.js';
 import { scrollTemplates } from './match.js';
@@ -36,7 +36,8 @@ import { createInput } from './ui/input.js';
 import { createHud } from './ui/hud.js';
 import { createUndergroundControl } from './ui/underground.js';
 import { createSelection, pickWorker, workersInBox, tapReach, PICK_RADIUS_MOUSE, PICK_RADIUS_TOUCH } from './ui/select.js';
-import { createPanels } from './ui/panels.js';
+import { createPanels, stepText as panelStepText } from './ui/panels.js';
+import { stepBase } from './sim/scrolls.js';
 import { createShelf, GATE_SVG, esc } from './ui/shelf.js';
 import { createEditor } from './ui/editor.js';
 import { createRosterPanel } from './ui/roster.js';
@@ -49,6 +50,7 @@ import { createEndPanel } from './ui/endpanel.js';
 import { createTemplateChooser } from './ui/templates.js';
 import { createMinimap } from './ui/minimap.js';
 import { createStockEffects } from './ui/stockfx.js';
+import { createLogBook, createLogPanel, buildMatchRecord, recordFileName, clockText } from './ui/log.js';
 import { visibleTo, SEE_WORKER } from './render/fog.js';
 import { groundTop } from './render/ground.js';
 import { handOut, setGate, shelfSlots } from './ui/orders.js';
@@ -57,6 +59,7 @@ import { toDef } from './ui/scroll-model.js';
 import { findScroll } from './sim/scrolls.js';
 import { createRoster, fillRoster } from './sim/roster.js';
 import { versionText } from './version.js';
+import { createSound, soundPrefs } from './audio/sound.js'; // sound
 
 const BLAST_RADIUS = Math.min(4, BLAST_RADIUS_MAX);
 const DEG = Math.PI / 180;
@@ -94,11 +97,18 @@ function issue(command) {
 }
 
 const cam = createCamera(world);
-// Start looking at the first castle from the side of the map's middle, as in the chosen look.
-const home = world.castles[0] || { x: size / 2, y: size / 2 };
-const PLAY_VIEW = { x: home.x + 22, y: home.y + 6, distance: 92, turn: 0, tilt: 50 * DEG };
+// Start looking at the player's castle with its door to the right and the road leaving it, as in
+// the chosen look. Castles face a direction chosen by the seed (castle.facing, castle.turn quarter
+// turns clockwise of the east-facing layout), so the offsets and the camera's heading turn with it:
+// the first view always shows the door, the road and the home supplies, never the castle's back.
+const home = world.castles.find((c) => c.owner === PLAYER) || world.castles[0] || { x: size / 2, y: size / 2, facing: 2, turn: 0 };
+const FACE = home.facing === undefined ? 2 : home.facing, FDX = DIR_DX[FACE], FDY = DIR_DY[FACE];
+/** A point `along` tiles out of the door's side and `side` tiles to its right, from the castle. */
+const fromCastle = (along, side) => ({ x: home.x + along * FDX - side * FDY, y: home.y + along * FDY + side * FDX });
+const HOME_TURN = ((home.turn | 0) * 90) * DEG;
+const PLAY_VIEW = { ...fromCastle(22, 6), distance: 92, turn: HOME_TURN, tilt: 50 * DEG };
 // Behind the start screen: the castle in the upper half of the screen, above the panel.
-if (opts.startHeld) placeCamera(cam, { x: home.x + 3, y: home.y + 14, distance: 70, turn: 0, tilt: 46 * DEG });
+if (opts.startHeld) placeCamera(cam, { ...fromCastle(3, 14), distance: 70, turn: HOME_TURN, tilt: 46 * DEG });
 else placeCamera(cam, PLAY_VIEW);
 
 // The bot thinks at tick 0 (it writes its jobs), then every BOT_THINK_TICKS ticks: in a task of
@@ -115,8 +125,11 @@ renderer.setView({ player: PLAYER, allKnown });
 
 const hud = createHud(hudRoot, { cam, renderer, ticker, world, version: versionText(), debug, touch, player: PLAYER, bot: game.stats });
 const selection = createSelection(world, PLAYER);
+// The event log as the player may read it (ui/log.js): the Log panel's lines and each worker's last
+// trouble for the selection line.
+const logBook = createLogBook(world, PLAYER, renderer.fogView, (id) => { const s = findScroll(world, PLAYER, id); return s >= 0 ? world.scrolls[s].name : ''; });
 const panels = createPanels(hudRoot, {
-  world, player: PLAYER, selection, issue, ticker, dev, touch,
+  world, player: PLAYER, selection, issue, ticker, dev, touch, troubleOf: (i) => logBook.troubleWords(i),
   sheet: { canvas: renderer.markers.sheet, cells: renderer.markers.cells },
   onLine: (slots, scrollSlot) => refreshScrollButtons(scrollSlot),
 });
@@ -234,7 +247,52 @@ scrollButtons.querySelector('.sel-custom').addEventListener('click', (e) => {
 });
 
 // The end of the match: a panel with who won, how, how long, the workers lost (milestone 5).
-const endPanel = createEndPanel(hudRoot, { world, player: PLAYER, newMatch: goNewMatch });
+const endPanel = createEndPanel(hudRoot, { world, player: PLAYER, newMatch: goNewMatch, saveRecord: () => saveRecord() });
+
+// The Log panel (menu, key L) and the match record (ui/log.js).
+const logPanel = createLogPanel(hudRoot, {
+  world, player: PLAYER, book: logBook, selection,
+  select: (slots) => selectSlots(slots, false),
+  focus: focusAt,
+  jobs: () => shelfSlots(world, PLAYER).map((s) => ({ id: world.scrolls[s].id, name: world.scrolls[s].name })),
+  header: logHeader,
+  saveRecord: () => saveRecord(),
+});
+/** The options the match was built with (createGame: createMatch with the economy on). */
+function matchOptions() {
+  const m = { seed, economy: true };
+  if (size) m.size = size;
+  if (workers !== null && workers !== undefined) m.workers = workers;
+  return m;
+}
+/** The match record as a JSON file download: `node tools/replay.mjs <file>` replays it. */
+function saveRecord() {
+  const rec = buildMatchRecord(world, matchOptions(), versionText(), { search: location.search, touch });
+  const blob = new Blob([JSON.stringify(rec)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = recordFileName(versionText(), seed, world.tick);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  api.lastRecord = rec;
+  return rec;
+}
+/** The first lines of "Copy log": version, map, time, and the selected workers' scrolls as text. */
+function logHeader() {
+  const out = [`Towers and Tunnels ${versionText()}, map ${seed}${size ? ` (size ${size})` : ''}, tick ${world.tick} (${clockText(world.tick)})`];
+  const slots = selection.liveSlots(), done = new Set();
+  if (slots.length) out.push(`Selected: ${slots.length} worker${slots.length === 1 ? '' : 's'} (${slots.slice(0, 12).join(', ')}${slots.length > 12 ? ', ...' : ''})`);
+  for (const i of slots) {
+    const s = world.workers.scroll[i];
+    if (s < 0 || done.has(s) || !world.scrolls[s]) continue;
+    done.add(s);
+    const sc = world.scrolls[s];
+    out.push(`  ${sc.name || 'custom orders'}: ${Array.from({ length: sc.len[0] }, (_, k) => `${k + 1}. ${panelStepText(world, sc.steps, stepBase(0, k))}`).join('; ')}`);
+  }
+  return out;
+}
 
 /**
  * A new match: the page starts afresh at the start screen (a new world and a fresh bot; a fixed
@@ -250,7 +308,7 @@ let pausedBeforeReading = false;
 const start = createStartScreen(hudRoot, {
   version: versionText(), mapText: `Map ${seed}`,
   // The clock starts; the view glides out to where the match is played from.
-  onPlay: () => { ticker.held = false; Object.assign(cam.goal, PLAY_VIEW); },
+  onPlay: () => { ticker.held = false; Object.assign(cam.goal, PLAY_VIEW); sayStartMessages(); },
   onClose: () => { panels.setPaused(pausedBeforeReading); },
 });
 const menu = createMenu(hudRoot, {
@@ -260,8 +318,15 @@ const menu = createMenu(hudRoot, {
   // The clock stands still while the points are read; it goes on as it was when they close.
   howTo: () => { pausedBeforeReading = panels.paused; panels.setPaused(true); start.showHowTo(); },
   newMatch: goNewMatch,
+  openLog: () => logPanel.setOpen(true),
+  saveRecord: () => saveRecord(),
 });
-if (opts.startHeld) start.showStart();
+if (opts.startHeld) start.showStart(); else sayStartMessages();
+
+/** What the match's set-up has to tell the player (a ready-made job left out on this map), once. */
+function sayStartMessages() {
+  for (const text of world.startMessages || []) castlePanels.say(text, home.x + 0.5, home.y + 0.5);
+}
 
 // The area around one selected worker, and the labels over unfinished building sites.
 const area = createAreaView({ world, selection, renderer });
@@ -336,6 +401,7 @@ function cardDrop(sx, sy, id) {
   if (t.kind === 'worker') ok = handOut(ctx, id, [workerHandle(world, t.slot)]);
   else if (t.kind === 'gate') ok = setGate(ctx, id);
   else if (t.kind === 'sel') ok = handOut(ctx, id, selection.handles());
+  sound.play(ok ? 'handout' : 'refuse'); // sound
   panels.refreshSoon();
   return ok;
 }
@@ -397,6 +463,7 @@ const input = createInput(canvas, cam, {
     const close = siege.pick(sx, sy, isTouch, r.width, r.height, isTouch ? 22 : 16);
     if (close >= 0 && !shift) { siege.select(close); return; }
     const i = workerAt(sx, sy, isTouch);
+    if (i >= 0) sound.play('select'); // sound
     if (i >= 0) { siege.select(-1); if (shift) selection.toggle(i); else selection.set([i]); return; }
     const e = siege.pick(sx, sy, isTouch, r.width, r.height);
     if (e >= 0 && !shift) { siege.select(e); return; }
@@ -440,6 +507,7 @@ window.addEventListener('keydown', (e) => {
     // The topmost thing goes first: the editor, then the roster, then the selection.
     if (chooser.isOpen) chooser.close();
     else if (editor.isOpen) editor.close();
+    else if (logPanel.isOpen) logPanel.setOpen(false);
     else if (roster.isOpen) roster.setOpen(false);
     else if (siege.selected >= 0) siege.select(-1);
     else selection.clear();
@@ -448,6 +516,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.repeat) return;
   else if (e.code === 'KeyH') panels.quick('halt');
   else if (e.code === 'KeyG') panels.quick('home');
+  else if (e.code === 'KeyL') logPanel.toggle();
 });
 
 const overlay = { player: PLAYER, selected: null, hover: -1, px: -1e9, py: -1e9 };
@@ -466,6 +535,7 @@ function frame(now) {
   overlay.px = hoverX !== null && !touch ? hoverX : -1e9;
   overlay.py = hoverY !== null && !touch ? hoverY : -1e9;
   renderer.draw(cam, now / 1000, alpha, dt, overlay);
+  sound.frame(world, cam, panels.paused); // sound
   hud.update(now);
   panels.update(now);
   // The scroll interface: each part writes to the page only when something it shows changed.
@@ -481,6 +551,7 @@ function frame(now) {
   updateGateLabel(now, cssW, cssH);
   stockFx.update(now, cssW, cssH);
   minimap.update(now);
+  logPanel.update(now);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
 }
@@ -595,6 +666,14 @@ const api = {
   // The order scrolls. These go through the interface's own functions (the ones its buttons
   // call), never the rules directly.
   shelf, editor, roster, siege, castlePanels, endPanel, minimap, stockFx,
+  /** The Log panel and the event log as the player reads it (ui/log.js). */
+  logPanel, logBook,
+  /** "Save match record" as the menu gives it (downloads; returns the record). */
+  saveRecord: () => saveRecord(),
+  /** The match record now, without downloading it. */
+  matchRecord: () => buildMatchRecord(world, matchOptions(), versionText()),
+  /** The last record "Save match record" made (for the checks). */
+  lastRecord: null,
   /** The fog of war: whether it is on, and how many tiles player 0 has seen, watches and has never seen. */
   get fog() {
     const bit = 1 << PLAYER, seen = world.seen, watch = world.watch;
@@ -665,4 +744,26 @@ const api = {
   },
 };
 window.__tt = api;
+// --- sound: start ---
+// Sound effects (src/audio/sound.js), made in code. Browsers allow sound only after a tap or a
+// key, so the sound wakes at the first one (the start screen's "Play" on a phone). frame() is
+// called once per drawn frame (in frame() above); interface sounds are single lines marked
+// "// sound". The page hidden silences everything. ?sound=0 starts muted (not kept).
+// SOUND_ON false keeps the page silent and hides the menu's sound entries.
+const SOUND_ON = true;
+soundPrefs.enabled = SOUND_ON;
+if (new URLSearchParams(location.search).get('sound') === '0') soundPrefs.setOn(false, false);
+const sound = SOUND_ON ? createSound({ fogView: renderer.fogView, player: PLAYER })
+  : { unlock() {}, frame() {}, play() { return false; }, setHidden() {}, stats: {}, voices: 0, muted: true };
+const wakeSound = () => { const c = sound.context; if (!c || c.state !== 'running') sound.unlock(); };
+for (const type of ['pointerdown', 'pointerup', 'keydown', 'click']) window.addEventListener(type, wakeSound, true);
+document.addEventListener('visibilitychange', () => sound.setHidden(document.hidden));
+// A small tap for every button of the interface.
+hudRoot.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('button')) sound.play('tap'); }, true);
+// For the checks: voices sounding, sounds started by name, the time frame() takes.
+Object.defineProperty(api, 'sound', {
+  get: () => ({ ...sound.stats, byName: { ...sound.stats.byName }, voices: sound.voices, muted: sound.muted, avgMs: sound.stats.frames ? sound.stats.ms / sound.stats.frames : 0 }),
+});
+api.soundObject = sound;
+// --- sound: end ---
 requestAnimationFrame(frame);

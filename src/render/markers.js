@@ -110,6 +110,8 @@ export const ICON_BY_DIRECTIVE = {
   supply: 'supply',
   orders: 'orders',
   fire: 'fire',
+  // 0.1.01: keep archers (the guard's picture until one of their own is painted).
+  keeparcher: 'guard',
 };
 if (COLLECT_ICONS.length !== RESOURCES.length) throw new Error('markers: a resource has no Collect icon');
 

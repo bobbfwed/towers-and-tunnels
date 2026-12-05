@@ -25,10 +25,12 @@ import {
   D_MAKE_AMMO, D_SUPPLY, D_ORDERS, D_FIRE,
 } from '../src/sim/directive-table.js';
 import { WEAPON_SPEAR, WEAPON_HANDS, ATTACK_DOOR, ATTACK_ANY, PIECE_KEEP, PIECE_DOOR, ENGINE_CATAPULT, AMMO_SHOT } from '../src/sim/constants.js';
-import { pieceAtCell, P_STANDING } from '../src/sim/pieces.js';
+import { pieceAtCell, P_STANDING, addPiece } from '../src/sim/pieces.js';
+import { PIECE_PALISADE } from '../src/sim/constants.js';
 import { isSolid } from '../src/sim/world.js';
 import { generateMap } from '../src/sim/mapgen.js';
-import { workerHandle } from '../src/sim/workers.js';
+import { workerHandle, spawnWorker } from '../src/sim/workers.js';
+import { WORKER_HEALTH, HAND_WEAPONS } from '../src/sim/constants.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand, replayCommands } from '../src/sim/commands.js';
 import { createRng, rngInt } from '../src/sim/rng.js';
@@ -54,6 +56,23 @@ function freshWorld() {
   const w = generateMap({ seed: 7, width: 160, height: 160 });
   // Milestone 3: workers cost food, and the players start with a stock.
   w.rules = { spawnTicks: 40, workerCap: 60, workerFood: 3, startStock: [160, 400, 10, 400, 0, 4, 0, 0] }; // (5b: more wood and stone, for a catapult and shot)
+  // 0.1.01: on the new map the scripted soldiers, marching in fixed directions, never meet. Two
+  // parties of four spearmen of players 2 and 3 (who have no castle, so their rounds start where
+  // they stand) are put on either side of the middle fork of the door-to-door road; the script gives
+  // them a Fight job at tick 0, so that fights happen whatever the map. (Part of the set-up, made
+  // the same way for the replay.)
+  const mid = w.roads.nodes[w.roads.middle];
+  for (const [player, dx] of [[2, -2], [3, 2]]) {
+    for (let k = 0; k < 4; k++) {
+      const i = spawnWorker(w, player, mid.x + dx, mid.y - 1 + (k >> 1), dx < 0 ? 2 : 6);
+      w.workers.weapon[i] = WEAPON_SPEAR; w.workers.weaponBlows[i] = HAND_WEAPONS[WEAPON_SPEAR].blows;
+    }
+  }
+  // A palisade of each beside the other party, for the winners to attack once the fight is over.
+  for (const [owner, dx] of [[3, -2], [2, 2]]) {
+    const px = mid.x + dx, py = mid.y + 3;
+    if (addPiece(w, PIECE_PALISADE, owner, px, py, w.top[py * w.width + px] + 1) < 0) throw new Error('palisade');
+  }
   return w;
 }
 
@@ -167,6 +186,13 @@ function runLive() {
     }
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Gunner', colour: 6, main: [[D_MOVE, side, 1, 0, LIMIT_TILES, 23], [D_FIRE, 0, 0, 0, LIMIT_TICKS, 600]] } }));
   }
+  // The two parties at the middle fork (see freshWorld) fight each other.
+  for (const p of [2, 3]) {
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Party', colour: 2, main: [[D_FIGHT, 0, 0, 0, 0, 0], [D_ATTACK, ATTACK_ANY, 0, 0, LIMIT_TICKS, 400], [D_WAIT, 0, 0, 0, LIMIT_TICKS, 40]] } }));
+    const party = [];
+    for (let i = 0; i < w.workers.count; i++) if (w.workers.state[i] !== W_NONE && w.workers.owner[i] === p) party.push(workerHandle(w, i));
+    assert.ok(applyCommand(w, { t: 'assign', p, id: w.lastScrollId, workers: party }));
+  }
   for (let t = 1; t <= TICKS; t++) {
     // The gate gives the castle crews for a while (ids: Wood 1, Iron 2, Builder 3, Smith 4, Mason 5,
     // Fencer 6, Soldier 7, Breaker 8), so new workers do the castle work, then fight, then wood again.
@@ -228,7 +254,7 @@ function runLive() {
       if (w.workers.state[i] === W_NONE) continue;
       if (w.workers.weapon[i] !== WEAPON_HANDS) fights.armed++;
       if (w.workers.fight[i] !== 0) fights.fighting++;
-      if (w.workers.health[i] < 10) fights.wounded++;
+      if (w.workers.health[i] < WORKER_HEALTH) fights.wounded++; // (0.1.01: health 40; was < 10 of 10)
     }
     if (w.workers.alive < aliveBefore) fights.deaths += aliveBefore - w.workers.alive;
     // Milestone 5b: weapons standing, shots fired, shots landed within the map.
@@ -255,7 +281,8 @@ test('a seeded script of commands: two live runs and the replay of the log agree
   assert.deepEqual(a.sums, b.sums, 'two live runs');
   assert.ok(a.accepted >= 40, `accepted ${a.accepted}`);
   assert.ok(a.refusedCount >= 3, `refused ${a.refusedCount}`);
-  assert.equal(a.w.commandLog.length, a.accepted + 30, 'every accepted command, and only those, in the log');
+  // (30 set-up commands, 34 since 0.1.01: the two parties' scrolls and hand-outs)
+  assert.equal(a.w.commandLog.length, a.accepted + 34, 'every accepted command, and only those, in the log');
   const log = JSON.parse(JSON.stringify(a.w.commandLog));
   for (let k = 0; k < CHECKS.length; k++) {
     const r = replayCommands(freshWorld(), log, CHECKS[k]);

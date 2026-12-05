@@ -28,7 +28,7 @@ export function endWords(world, player) {
 /**
  * root: the HUD. world, player. newMatch(): start again with another seed.
  */
-export function createEndPanel(root, { world, player, newMatch }) {
+export function createEndPanel(root, { world, player, newMatch, saveRecord = null }) {
   const el = document.createElement('div');
   el.className = 'panel end-panel';
   el.hidden = true;
@@ -66,8 +66,10 @@ export function createEndPanel(root, { world, player, newMatch }) {
       <h2>${esc(w.title)}</h2>
       <p class="end-how">${esc(w.how[0].toUpperCase() + w.how.slice(1))}, after ${esc(w.time)}.</p>
       <div class="end-lost"><span>Workers lost</span><b class="mine">You: ${lost[player]}</b><b class="theirs">Enemy: ${lost[them]}</b></div>
-      <div class="end-btns"><button type="button" class="end-look">Look around</button><button type="button" class="end-new main">New match</button></div>`;
+      <div class="end-btns"><button type="button" class="end-look">Look around</button><button type="button" class="end-new main">New match</button></div>
+      ${saveRecord ? '<button type="button" class="end-record" title="A file of the whole match: send it with a fault report">Save match record</button>' : ''}`;
     el.querySelector('.end-look').addEventListener('click', () => { close(); });
+    if (saveRecord) el.querySelector('.end-record').addEventListener('click', (e) => { saveRecord(); e.currentTarget.blur(); });
     el.querySelector('.end-new').addEventListener('click', () => newMatch());
   }
   function close() { closed = true; el.hidden = true; }
@@ -86,6 +88,6 @@ export function createEndPanel(root, { world, player, newMatch }) {
     get open() { return !el.hidden; },
     get over() { return shown; },
     /** For the automated checks: press a button ('look' or 'new'). */
-    press(which) { const b = el.querySelector(which === 'new' ? '.end-new' : '.end-look'); if (b) b.click(); return !!b; },
+    press(which) { const b = el.querySelector(which === 'new' ? '.end-new' : which === 'record' ? '.end-record' : '.end-look'); if (b) b.click(); return !!b; },
   };
 }

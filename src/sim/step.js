@@ -663,6 +663,8 @@ function mixWorker(ws, i) {
   for (let k = 0; k < len; k++) h = hash32((h + trailAt(ws, i, k) + 1) | 0);
   // 0.1.01: inside a keep (mixed only then, so other workers keep the share they had).
   if (ws.inKeep[i] !== 0) h = hash32((hash32(h ^ (ws.inKeep[i] + 0x4ee9)) + ws.keepSince[i]) | 0);
+  // (and where "when stuck" last ran for a failed step, mixed in only while set)
+  if (ws.stuckTile[i] !== -1) h = hash32((h + ws.stuckTile[i] + 0x57c4) | 0);
   const base = i * REPEAT_SLOTS;
   for (let r = 0; r < REPEAT_SLOTS; r++) {
     const v = ws.repeat[base + r];

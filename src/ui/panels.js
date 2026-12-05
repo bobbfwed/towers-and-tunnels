@@ -97,7 +97,7 @@ export function roundWords(world, i) {
  * sheet: { canvas, cells } of the marker layer (its icons are reused here), dev: show the Blast
  * toggle, touch. onPauseChange(paused) and onBlastChange(on) tell the page.
  */
-export function createPanels(root, { world, player, selection, issue, ticker, sheet, dev = false, touch = false, onBlastChange = null, onLine = null }) {
+export function createPanels(root, { world, player, selection, issue, ticker, sheet, dev = false, touch = false, onBlastChange = null, onLine = null, troubleOf = null }) {
   const sheetUrl = sheet.canvas.toDataURL();
   const sheetW = sheet.canvas.width / 3, sheetH = sheet.canvas.height / 3;
   /** A <span> showing a picture of the marker sheet at `size` CSS pixels. */
@@ -145,6 +145,7 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     <div class="sel-mid">
       <div class="sel-steps"></div>
       <div class="sel-carry"></div>
+      <div class="sel-why" hidden></div>
     </div>
     <div class="sel-orders">${ORDERS.map((o) => `<button type="button" data-order="${o.order}" title="${o.hint} (${o.key})"><kbd>${o.key}</kbd><span class="long">${o.label}</span><span class="short">${o.short}</span></button>`).join('')}</div>
     <div class="sel-extra" data-hook="scroll-buttons"></div>`;
@@ -154,6 +155,7 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
   const selStep = line.querySelector('.sel-step');
   const selSteps = line.querySelector('.sel-steps');
   const selCarry = line.querySelector('.sel-carry');
+  const selWhy = line.querySelector('.sel-why');
   const haltBtn = line.querySelector('[data-order="halt"]');
 
   // The box drawn while selecting.
@@ -227,7 +229,7 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     const ws = world.workers;
     let n = 0;
     for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === player) n++;
-    // The cap of the player's castle grows with the stone given to its keep (Reinforce castle).
+    // The cap of the player's castle (100 since 0.1.01; stone given to the keep no longer raises it).
     const castle = world.castles.find((c) => c.owner === player);
     const cap = castle ? workerCapOf(world, castle) : world.rules.workerCap;
     const t = cap > 0 ? `${n}/${cap}` : String(n);
@@ -283,6 +285,13 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     if (halted) notes.push(`${halted} halted`);
     if (stuck) notes.push(`<span class="stuck">${stuck} stuck</span>`);
     setHtml(selCarry, (parts.length ? `carrying ${parts.join(', ')}` : 'carrying nothing') + toolText(slots) + (notes.length ? ` · ${notes.join(' · ')}` : ''));
+    // The last trouble of the selected workers, with its reason (the event log, 0.1.01), until
+    // their next round starts: shown when they all have the same one.
+    let why = troubleOf ? troubleOf(slots[0]) : '';
+    if (why && slots.length > 1 && !slots.every((i) => troubleOf(i) === why)) why = '';
+    setText(selWhy, why);
+    if (selWhy.title !== why) selWhy.title = why;
+    if (selWhy.hidden !== !why) selWhy.hidden = !why;
     // Halt or Resume.
     const resume = allHalted();
     setText(haltBtn.querySelector('.long'), resume ? 'Resume' : 'Halt');

@@ -19,23 +19,31 @@ castle before yours falls.
 
 ## Status
 
-Version 0.1 is the first playable version: one player against a computer opponent, on a small
-map with two castles. It is published at https://bobbfwed.github.io/towers-and-tunnels/ and
-follows the `main` branch. A match can be won and lost, on a desktop and on a higher-end
-phone held sideways.
+Version 0.1 is the first playable version: one player against a computer opponent. It is
+published at https://bobbfwed.github.io/towers-and-tunnels/ and follows the `main` branch.
+It runs on a desktop and on a higher-end phone held sideways.
 
 You start with five workers at your castle door. You give them jobs (farmer, woodcutter, stone
-miner, iron miner, or lists you write yourself) and set each job's share of your crowd; food
-pays for more workers. You arm workers with spears and swords, post guards, send armed parties
-down the road, and put catapults and trebuchets together, which you aim by sending a runner
-with new orders and watching where the shot lands. Land you have not seen lies under cloud.
-The red castle is run by a bot that does the same things: left alone, it takes your keep after
-about fifteen minutes. A castle is beaten when its keep is destroyed or taken. "How to play"
-on the start screen has the rest in ten points.
+miner, iron miner, or lists you write yourself) and set each job's share of your crowd. The
+keep makes new workers by itself, and food buys more. Supplies near your castle are small;
+the rich places lie further out, along a network of roads with forks and dead ends, and
+somewhere on it is the red castle, under cloud until you have found it. Hand weapons are weak
+against a castle: you take it with catapults and trebuchets, which you aim by sending a
+runner with new orders and watching where the shot lands. Archers in a keep cannot be
+attacked and keep it from being taken until siege shots have felled them. "How to play" on
+the start screen has the rest in ten points.
 
-Still to come: play between people (with chat), a viewer for recorded matches, day and night,
-water that drains into tunnels, sound, and a lot of balancing. The design, the decisions and
-the build order are in [PLAN.md](PLAN.md).
+**Release 0.1.01 is a step between two versions of the opponent.** The game was changed a
+good deal after the first play (a larger map, weaker hand weapons, keep archers), and the
+bot is being rewritten for it. In this release the red castle runs its economy and defends
+itself with archers, guards and menders, but does not explore or attack yet.
+
+Something odd while playing? Menu, "Save match record", and send the file: a match can be
+replayed exactly from it (`node tools/replay.mjs <file>`).
+
+Still to come: the bot's attack, archers and arrows drawn at the keep, play between people
+(with chat), day and night, water that drains into tunnels, music, and a lot of balancing.
+The design, the decisions and the build order are in [PLAN.md](PLAN.md).
 
 ## Running it locally
 

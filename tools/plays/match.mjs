@@ -1,3 +1,5 @@
+// NO LONGER RUNS (0.1.01): written for the old map, the old bot and the old rules; kept for reference.
+// Use tools/plays/game.mjs instead.
 // A whole short match to its end, by the page's own controls (milestone 5), for tools/drive.mjs:
 //   MODE=win  node tools/drive.mjs tools/plays/match.mjs "http://127.0.0.1:5174/?seed=1"
 //   MODE=lose node tools/drive.mjs tools/plays/match.mjs "http://127.0.0.1:5174/?seed=1"

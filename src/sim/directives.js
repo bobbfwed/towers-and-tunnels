@@ -952,7 +952,7 @@ function enterList(ws, i, list) {
 function finishStep(ws, i) {
   const list = ws.list[i];
   enterStep(ws, i, list, ws.step[i] + 1);
-  if (list !== LIST_STUCK) ws.stuckTimer[i] = 0;
+  if (list !== LIST_STUCK) { ws.stuckTimer[i] = 0; ws.stuckTile[i] = -1; }
 }
 
 function startAction(ws, i, action, ticks, target) {
@@ -1878,6 +1878,7 @@ function homeHere(world, ws, i) {
  */
 function startRound(world, ws, i) {
   enterStep(ws, i, LIST_MAIN, 0);
+  ws.stuckTile[i] = -1;
   logEvent(world, EV_ROUND, WHY_NONE, i, 0, -1, -1, 0, 0);
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
   ws.resumeStep[i] = 0;
@@ -2088,14 +2089,20 @@ function trouble(world, ws, i, sc, blocked) {
     return;
   }
   const list = ws.list[i];
-  if (list !== LIST_STUCK && sc.len[LIST_STUCK] > 0) {
+  const here = ws.y[i] * world.width + ws.x[i];
+  // 0.1.01: "when stuck" must not spin. The step it ran "when stuck" for failing again on the very
+  // tile where it failed before (the list achieved nothing) gives the round up, as with no list.
+  const again = ws.stuckTile[i] === here && ws.resumeList[i] === list && ws.resumeStep[i] === ws.step[i];
+  if (list !== LIST_STUCK && sc.len[LIST_STUCK] > 0 && !again) {
     noteTrouble(world, i, EV_STEP_END, why, currentDirective(world, ws, i));
     ws.resumeList[i] = list;
     ws.resumeStep[i] = ws.step[i];
+    ws.stuckTile[i] = here;
     enterList(ws, i, LIST_STUCK);
     return;
   }
   noteTrouble(world, i, EV_GAVE_UP, why, currentDirective(world, ws, i));
+  ws.stuckTile[i] = -1;
   leaveStep(ws, i);
   startWalkHome(ws, i, HOME_GAVE_UP);
 }
@@ -2253,6 +2260,7 @@ export function assignScroll(world, i, slot) {
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
   ws.resumeStep[i] = 0;
   ws.resumeList[i] = LIST_MAIN;
+  ws.stuckTile[i] = -1;
   ws.halted[i] = 0;
   ws.stuckTimer[i] = 0;
   ws.followPath[i] = 0;

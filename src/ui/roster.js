@@ -154,6 +154,8 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     ];
     if (counts.raw) f.push(['raw', 'Without orders', counts.raw]);
     f.push(['armed', 'Armed', counts.fighters], ['fighting', 'Fighting now', counts.fighting]);
+    // Keep archers (0.1.01): inside the keep, off the map; a tap selects them for other orders.
+    if (counts.archers) f.push(['archers', 'Archers in the keep', counts.archers]);
     const footHtml = f.map(([key, label, n]) => `<button type="button" class="ro-group${key === 'stuckAll' && n ? ' warn' : ''}${n ? '' : ' zero'}" data-group="${key}">${label} <b>${n}</b></button>`).join('');
     const gateSc = slots.find((s) => world.scrolls[s].id === gate);
     const gateHtml = gateSc !== undefined ? `${GATE_SVG}new workers: <b>${esc(world.scrolls[gateSc].name)}</b>` : '';
@@ -248,6 +250,7 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     else if (kind === 'raw') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === -2 && ws.state[i] !== W_NONE);
     else if (kind === 'armed') list = workersWhere(world, player, (i, ws) => ws.weapon[i] !== WEAPON_HANDS);
     else if (kind === 'fighting') list = workersWhere(world, player, (i, ws) => ws.fight[i] !== 0);
+    else if (kind === 'archers') list = workersWhere(world, player, (i, ws) => ws.inKeep[i] !== 0);
     else list = [];
     select(list, kind === 'stuck' || kind === 'stuckAll');
     return list.length;

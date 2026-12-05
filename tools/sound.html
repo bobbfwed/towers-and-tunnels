@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Towers and Tunnels: the sounds</title>
+<style>
+  body { font: 14px system-ui, sans-serif; background: #1c202a; color: #e8e6df; margin: 0; padding: 14px; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  p { margin: 0 0 12px; color: #b5b2a8; max-width: 60em; }
+  .bar { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
+  .snd { background: #262b37; border-radius: 9px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .snd header { display: flex; gap: 8px; align-items: center; }
+  .snd button { font: inherit; padding: 6px 14px; border-radius: 7px; border: 0; background: #ffcf7a; color: #1c202a; font-weight: 700; cursor: pointer; }
+  .snd button.reset { background: #3a4150; color: #e8e6df; font-weight: 400; }
+  .snd textarea { font: 12px ui-monospace, monospace; background: #171a22; color: #d9e3f0; border: 1px solid #3a4150; border-radius: 6px; min-height: 70px; resize: vertical; }
+  .snd textarea.bad { border-color: #ff7a6a; }
+  .snd .len { color: #9a978d; font-size: 12px; margin-left: auto; }
+</style>
+</head>
+<body>
+<h1>Towers and Tunnels: the sounds</h1>
+<p>Every sound of the game (src/audio/synth.js) on a button. Each is a list of layers: a tone or a
+noise burst, its pitch gliding from f0 to f1, rising for "at" seconds and falling away over "dur",
+with an optional filter and delay. Change the numbers in a box and press the button again to hear
+them; copy a box you like back into synth.js. Changes here are not saved.</p>
+<div class="bar">
+  <label>Volume <input type="range" id="vol" min="0" max="100" value="60"></label>
+  <label>Pan <input type="range" id="pan" min="-100" max="100" value="0"></label>
+  <span id="note"></span>
+</div>
+<div class="grid" id="grid"></div>
+<script type="module">
+import { SOUNDS, SOUND_NAMES, playRecipe, makeNoise } from '../src/audio/synth.js';
+
+let ctx = null, noise = null, master = null;
+const note = document.getElementById('note');
+function wake() {
+  const A = window.AudioContext || window.webkitAudioContext;
+  if (!A) { note.textContent = 'This browser has no Web Audio.'; return false; }
+  if (!ctx) { ctx = new A(); noise = makeNoise(ctx); master = ctx.createGain(); master.connect(ctx.destination); }
+  if (ctx.state === 'suspended') ctx.resume();
+  return true;
+}
+function play(layers) {
+  if (!wake()) return;
+  const v = document.getElementById('vol').value / 100;
+  master.gain.value = v * v;
+  const g = ctx.createGain();
+  g.gain.value = 0.8;
+  let out = g;
+  if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = document.getElementById('pan').value / 100; g.connect(p); out = p; }
+  out.connect(master);
+  playRecipe(ctx, layers, g, ctx.currentTime + 0.01, noise);
+}
+const grid = document.getElementById('grid');
+for (const name of SOUND_NAMES) {
+  const box = document.createElement('div');
+  box.className = 'snd';
+  const text = () => JSON.stringify(SOUNDS[name], null, 1).replace(/\n\s*/g, ' ').replace(/\}, \{/g, '},\n{');
+  box.innerHTML = `<header><button type="button" class="play"></button><button type="button" class="reset">Reset</button><span class="len"></span></header><textarea spellcheck="false"></textarea>`;
+  const btn = box.querySelector('.play'), ta = box.querySelector('textarea');
+  btn.textContent = name;
+  ta.value = text();
+  const len = (layers) => Math.max(...layers.map((l) => (l.delay || 0) + l.dur)).toFixed(2) + ' s';
+  box.querySelector('.len').textContent = len(SOUNDS[name]);
+  btn.addEventListener('click', () => {
+    try {
+      const layers = JSON.parse(ta.value);
+      ta.classList.remove('bad');
+      box.querySelector('.len').textContent = len(layers);
+      play(layers);
+    } catch { ta.classList.add('bad'); }
+  });
+  box.querySelector('.reset').addEventListener('click', () => { ta.value = text(); ta.classList.remove('bad'); });
+  grid.appendChild(box);
+}
+note.textContent = `${SOUND_NAMES.length} sounds.`;
+window.__soundPage = { count: SOUND_NAMES.length, play: (n) => play(SOUNDS[n]) };
+</script>
+</body>
+</html>

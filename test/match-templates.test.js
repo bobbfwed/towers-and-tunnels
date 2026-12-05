@@ -37,7 +37,7 @@ test('the templates: six, each valid, with a note, for both castles', () => {
   const { world } = createMatch({ seed: 1, economy: true });
   for (const c of world.castles) {
     const list = scrollTemplates(world, c);
-    assert.deepEqual(list.map((t) => t.name), ['Hut builder', 'Smelter crew', 'Wall mender', 'Moat digger', 'Gate guard', 'Siege crew']);
+    assert.deepEqual(list.map((t) => t.name), ['Hut builder', 'Smelter crew', 'Wall mender', 'Moat digger', 'Gate guard', 'Keep archer', 'Siege crew']);
     for (const t of list) {
       assert.ok(checkScrollDef(t.scroll), t.name);
       assert.ok(t.note.length > 20 && t.note.length < 220, `${t.name}: a short plain note`);

@@ -235,6 +235,9 @@ export function createWorkers(capacity = WORKERS_START) {
 
     // --- the event log (0.1.01, events.js): its last trouble, for the selection line; never read
     // by the rules and not in the checksum ---
+    // 0.1.01: the tile where the step it ran "when stuck" for failed (-1: none), so that the same step
+    // failing there again gives the round up instead of running the list for ever. Part of the state.
+    stuckTile: new Int32Array(capacity).fill(-1),
     troubleKind: new Uint8Array(capacity), // EV_STEP_END or EV_GAVE_UP; 0: none yet
     troubleWhy: new Uint8Array(capacity),  // WHY_*
     troubleAt: new Int32Array(capacity).fill(-1), // the tile (y * width + x), -1 for none
@@ -287,7 +290,7 @@ const FIELDS = ['state', 'owner', 'dir', 'x', 'y', 'z', 'tx', 'ty', 'tz', 'moveT
   'toolKind', 'toolTier', 'toolUses', 'seekKind', 'seekAt', 'seekMiss', 'aimDir',
   'health', 'weapon', 'weaponBlows', 'foe', 'fight', 'blowTimer', 'post', 'crewOf', 'crewShots',
   'homeWhy', 'homeCompass', 'resumeList', 'trail', 'trailHead', 'trailLen', 'handBlows',
-  'inKeep', 'keepSince', 'troubleKind', 'troubleWhy', 'troubleAt', 'troubleTick', 'troubleSeen', 'blockWhy'];
+  'inKeep', 'keepSince', 'stuckTile', 'troubleKind', 'troubleWhy', 'troubleAt', 'troubleTick', 'troubleSeen', 'blockWhy'];
 
 
 /** A full independent copy of a worker store (for cloneWorld). */
@@ -331,6 +334,7 @@ function resetMind(ws, i) {
   ws.crewOf[i] = -1; ws.crewShots[i] = 0;
   ws.homeWhy[i] = HOME_NONE; ws.homeCompass[i] = 0; ws.resumeList[i] = 0; ws.handBlows[i] = 0;
   ws.inKeep[i] = 0; ws.keepSince[i] = 0;
+  ws.stuckTile[i] = -1;
   ws.troubleKind[i] = 0; ws.troubleWhy[i] = 0; ws.troubleAt[i] = -1; ws.troubleTick[i] = -1; ws.troubleSeen[i] = 0; ws.blockWhy[i] = 0;
   clearTrail(ws, i);
 }

@@ -16,7 +16,7 @@ export default async function phoneSet(page) {
     if (note) log(`  ${name}: ${note}`);
   };
   const shares = async () => {
-    await js('__tt.setWant("Farmer", 3); __tt.setWant("Woodcutter", 2); __tt.setWant("Stone miner", 1); __tt.setWant("Stone miner 2", 1)');
+    await js('__tt.setWant("Farmer", 3); __tt.setWant("Woodcutter", 2); __tt.setWant("Stone miner", 2)');
     await js('(async () => { for (let k = 0; k < 120; k++) { __tt.runTicks(20); await __tt.frames(1); } __tt.pause(true); })()');
   };
   /** A catapult of the player's beside the road, a little out of the door (in seen land). */

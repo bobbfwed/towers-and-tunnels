@@ -13,16 +13,16 @@ export const TAGLINE = 'Give your workers jobs. Break the red castle before it b
 
 /** The ten points of "How to play", as [title, text]. Plain words; no secret numbers. */
 export const HOW_TO = [
-  ['Jobs', 'Your castle is blue, the enemy\'s is red. Your workers do nothing by themselves: each follows a job, a list of steps on a card on the shelf.'],
-  ['Rounds', 'A worker walks out by the steps of its job, does the work, walks back the way it came, unloads at the door and starts again. For ever.'],
-  ['Shares', 'Each job has a share (minus and plus on its card). Workers are divided between jobs in proportion to their shares, and change job when they come home. While no job has a share they wait at the door.'],
-  ['More workers', 'Food brings new workers out of the castle; each costs a little more than the last. Stone given to the keep (the Reinforce castle step) makes room for more.'],
-  ['The editor', '"New scroll", or Edit on a card, opens the editor: steps such as Move, Collect, Dig and Build. The dotted line on the map shows one round as it will go. Watch it for cliffs, water and dead ends.'],
-  ['Your workers', 'Tap a worker to select it, or draw a box. Halt stops it where it is; Go home ends the round now: the worker walks home, unloads and starts again. A "?" over a worker means it gave up its round.'],
+  ['Jobs', 'Your castle is blue, the enemy\'s is red, somewhere out along the roads. The roads fork and some end nowhere: explore to find the enemy. Your workers do nothing by themselves: each follows a job, a list of steps on a card on the shelf.'],
+  ['Rounds', 'A worker walks out by the steps of its job, does the work, walks back the way it came, unloads at the door and starts again. A Move that meets a wall ends there, and the next step goes on.'],
+  ['Shares', 'Each job has a share (minus and plus on its card). Workers are divided between jobs in proportion to their shares, and change job when they come home; guards and archers change too, without coming home first. While no job has a share they wait at the door.'],
+  ['More workers', 'The keep sends out a worker for free: every 15 seconds while you have none, slower as your crowd grows. Food buys more besides; each costs a little more than the last. A castle has at most 100 workers.'],
+  ['The editor', '"New scroll", or Edit on a card, opens the editor: Move and Dig in tiles, Collect, Build and more. Collect fills the load, and comes home at once when nothing is left within 6 tiles. The supplies near home are small; richer places lie further out. The dotted line on the map shows one round as it will go.'],
+  ['Your workers', 'Tap a worker to select it, or draw a box. Halt stops it where it is; Go home ends the round now: the worker walks home, unloads and starts again. A "?" over a worker means it gave up its round; the line at the bottom says why, and the Log (menu, or L) lists what happened. Something odd? Menu, Save match record, and send the file. Sound and its volume are in the menu too.'],
   ['Underground', 'The Cutaway and X-ray buttons show the tunnels, ore and stone you have found. Miners dig with the Dig step.'],
-  ['Guards', 'The red castle will attack. The Gate guard template makes spears and stands guard at your door. Armed workers fight back when struck.'],
+  ['Guards', 'The red castle may attack. The Gate guard template makes a spear and guards near your door for a minute, then walks home and comes out again; it never chases beyond 6 tiles of its post. Guards and fighters also smash enemy siege weapons. Hand weapons are weak against the castle and useless against stone.'],
   ['Siege weapons', 'Assemble siege weapon builds a catapult where the worker stands; a crew fires it. Its aim changes only when a runner carries new orders to it: watch where the shots land, then correct the direction and strength.'],
-  ['Winning', 'Break the enemy keep with shots or by digging under it, or take it: fighters standing by it for 30 seconds with no defender there. If your own keep falls or is taken, the match is lost.'],
+  ['Winning', 'Break the enemy keep with siege weapons or by digging under it, or take it: fighters standing by it for 30 seconds with no defender there. Archers in a keep (the step Shoot from the keep) shoot at enemies near it, and while one is inside the keep cannot be taken; every direct siege hit on the keep fells one. If your own keep falls or is taken, the match is lost.'],
 ];
 
 /**

@@ -812,6 +812,9 @@ export function createFigureLayer(gl, world, look, fv = null) {
       if (st === W_NONE) { if (seen[i]) addGhost(i); seen[i] = 0; continue; }
       // A new worker in the slot (it died and another came out between two frames): start afresh.
       if (genSeen[i] !== gen[i]) { if (seen[i]) addGhost(i); seen[i] = 0; genSeen[i] = gen[i]; }
+      // A keep archer (0.1.01) is inside its keep, off the map: not drawn (its x, y, z are the
+      // keep's roof); coming out, it appears afresh at the door.
+      if (ws.inKeep[i] !== 0) { seen[i] = 0; dz[i] = NaN; continue; }
       // The fog of war (fog.js): another player's worker outside the watched area dissolves away
       // (vanish runs from 0 to 1) and is then not drawn at all; coming into sight, it dissolves in.
       if (fogOn && ws.owner[i] !== fv.player) {

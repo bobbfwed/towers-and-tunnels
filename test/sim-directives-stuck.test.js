@@ -7,7 +7,7 @@ import {
   RESOURCES, LOAD_MAX, STUCK_SHOW, LIST_MAIN, LIST_STUCK, LIST_DONE, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
   ROUND_RETRY_TICKS,
 } from '../src/sim/constants.js';
-import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT, D_DIG } from '../src/sim/directive-table.js';
+import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT, D_DIG, D_DEFEND } from '../src/sim/directive-table.js';
 import { BEDROCK, DIG_LEVEL } from '../src/sim/constants.js';
 import { createWorld, finishBulk, setCell, addObject, addStore } from '../src/sim/world.js';
 import { spawnWorker, workerHandle, HOME_GAVE_UP, HOME_RETRY, HOME_NONE } from '../src/sim/workers.js';
@@ -105,9 +105,31 @@ test('blocked with a "when stuck" list: the list runs, then the step is tried ag
   const stood = runUntil(w, () => ws.list[i] === LIST_MAIN);
   assert.ok(stood >= 29 && stood <= 31, `the "when stuck" list ran (${stood} ticks)`);
   assert.equal(ws.step[i], 0, 'back to the step it was on');
-  runUntil(w, () => ws.list[i] === LIST_STUCK, 10);
-  assert.equal(ws.x[i], 14, 'tried again, blocked again');
+  // 0.1.01: "when stuck" must not spin: the step failing again on the same tile (the list achieved
+  // nothing) gives the round up, as with no "when stuck" list.
+  runUntil(w, () => ws.homeWhy[i] === HOME_GAVE_UP || ws.homeWhy[i] === HOME_RETRY, 10);
+  assert.equal(ws.x[i], 14, 'tried again, blocked again on the same tile');
+  assert.ok(ws.stuckTimer[i] > 0, 'marked stuck');
   assert.equal(ws.pacing[i], 0, 'a worker with a "when stuck" list does not pace');
+});
+
+test('"when stuck" does not spin: the benchmark\'s fencer at the map edge gives its round up instead of retrying every tick', () => {
+  const w = flatWorld();
+  // A palisade builder by the map's west edge: its "when stuck" list moves it one tile west, which
+  // the edge blocks (a blocked Move simply ends), so Build defence fails again on the same tile.
+  const i = spawnWorker(w, 0, 0, 8, DIR_W);
+  w.workers.loadRes[i] = 0; w.workers.loadAmount[i] = 5; // wood
+  addObject(w, OBJ_PINE, 1, 8, 5);                      // the tile behind it is taken
+  give(w, i, [[D_DEFEND, 0, 0, 0, 0, 0], wait(5000)], [move(DIR_W, 0, LIMIT_TILES, 1)]);
+  let stuckRuns = 0, last = -1;
+  for (let t = 0; t < 400; t++) {
+    stepWorld(w);
+    if (w.workers.list[i] === LIST_STUCK && last !== LIST_STUCK) stuckRuns++;
+    last = w.workers.list[i];
+  }
+  assert.ok(stuckRuns >= 1, 'its "when stuck" list ran');
+  assert.ok(stuckRuns <= 400 / ROUND_RETRY_TICKS + 1, `"when stuck" ran ${stuckRuns} times in 400 ticks: once a round, not every tick`);
+  assert.ok(w.workers.stuckTimer[i] > 0, 'marked stuck');
 });
 
 // Jobs and rounds (2026-12-04) changed the next three: trouble with no "when stuck" list no longer

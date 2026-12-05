@@ -107,7 +107,8 @@ test('preview: the real world is unchanged (same checksum), also with workers an
   const w = flatWorld();
   addObject(w, OBJ_PINE, 30, 12, 30);
   const a = spawnWorker(w, 0, 8, 12, DIR_E), b = spawnWorker(w, 0, 9, 13, DIR_E);
-  const main = [move(DIR_E, 1), [D_COLLECT, RES_WOOD, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]];
+  // (Since 0.1.01 Collect no longer walks on looking: the Move must end within 6 tiles of the tree.)
+  const main = [[D_MOVE, DIR_E, 1, 0, LIMIT_TILES, 18], [D_COLLECT, RES_WOOD, 0, 0, 0, 0], [D_HOME, 0, 0, 0, 0, 0], [D_DROP, 0, 0, 0, 0, 0], [D_REPEAT, 0, 0, 0, 0, 0]];
   assert.ok(applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'Wood', colour: 0, main } }));
   assert.ok(applyCommand(w, { t: 'assign', p: 0, workers: [workerHandle(w, a), workerHandle(w, b)], id: w.lastScrollId }));
   w.recording = true;

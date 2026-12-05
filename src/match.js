@@ -44,7 +44,7 @@ import { compassDir } from './sim/directives.js';
 import { rebuildSight } from './sim/sight.js';
 import {
   D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_REPEAT, D_BUILD, D_SMELT,
-  D_REBUILD, D_MOAT, D_MAKE_WEAPON, D_GUARD, D_FIRE, D_MAKE_AMMO, D_SUPPLY,
+  D_REBUILD, D_MOAT, D_MAKE_WEAPON, D_GUARD, D_FIRE, D_MAKE_AMMO, D_SUPPLY, D_KEEP_ARCHER,
 } from './sim/directive-table.js';
 
 export const DEFAULT_WORKERS_PER_CASTLE = 100;
@@ -273,6 +273,9 @@ export function scrollTemplates(world, castle) {
       tiles(out, GUARD_OUT),
       step(D_GUARD, 0, 0, 0, ...timed(GUARD_TICKS)),
     ]),
+    t('archer', 'Keep archer', 'Goes into the keep and shoots at enemies within 10 tiles (room for 6; every 5 arrows cost 1 wood). While one is inside, the keep cannot be taken.', 1, [
+      step(D_KEEP_ARCHER),
+    ]),
     t('crew', 'Siege crew', 'Makes plain shot at the door (2 stone each), supplies a siege weapon within 6 tiles of the door and fires it until the shot is gone. For a weapon further out, select it and use its "Crew" button.', 3, [
       step(D_MAKE_AMMO, AMMO_SHOT),
       step(D_SUPPLY),
@@ -299,6 +302,7 @@ export function buildMatchWorld({ seed = 1, size = MAP_MATCH_SIZE, workers = nul
     world.rules.workerFood = ECONOMY.workerFood;
     world.rules.workerFoodStep = ECONOMY.workerFoodStep;
     world.rules.startStock = ECONOMY.startStock.slice();
+    world.rules.paceSpread = 1; // 0.1.01: every worker its own walking pace (jobs walk in tiles)
   }
   // The ready-made jobs, tried on a copy of the world before anyone is in it.
   const planned = planReadyJobs(world);

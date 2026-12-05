@@ -12,12 +12,17 @@
 // the bot's status, and what the fog lets the player see (the castle line's enemy keep, enemy
 // workers in sight, any enemy dot on the minimap where none may be).
 // Then the end panel: its words, "Look around", and "New match" (back to the start screen).
-// Env: MAXMIN (game minutes before giving up, default 32), PLAN (win: 'rush' default).
+// Env: MAXMIN (game minutes before giving up; default 3 for idle, 32 otherwise), PLAN (win: 'rush').
+// 0.1.01: idle gives a few orders (shares), then checks the Log panel and "Save match record": the
+// record is replayed in Node by tools/replay.mjs and must reach the same checksum. The bot of 0.1.01
+// defends and does not attack yet, so an idle match has no winner: the script does not wait for one.
+// The win mode's plan used the old bot's road measure; it stops with a line saying so until the
+// winning plan is rewritten for the new map and bot.
 
 export default async function play(page) {
   const { js, shot, press, log, sleep, touch, W, H } = page;
   const mode = process.env.MODE || 'idle';
-  const maxMin = Number(process.env.MAXMIN || 32);
+  const maxMin = Number(process.env.MAXMIN || (mode === 'idle' ? 3 : 32));
   const tag = `${mode}${touch ? '-phone' : ''}`;
   const MIN = 1200;
   const t0 = Date.now();
@@ -113,7 +118,7 @@ export default async function play(page) {
   log(`After Play: held ${await js('__tt.held')}, start screen open ${await js('__tt.start.open')}`);
 
   const fpsLog = [];
-  let lastMin = 0, launched = false, rushId = -1, shotFight = false;
+  let lastMin = 0, launched = false, rushId = -1, shotFight = false, stopped = false, ordered = false;
   const line = async () => {
     const s = await state(), f = await js('__play.fog()');
     const m = (s.t / MIN).toFixed(0);
@@ -125,7 +130,11 @@ export default async function play(page) {
 
   // --- the player's plan ---
   async function decide(t) {
-    if (mode === 'idle') return;
+    if (mode === 'idle') {
+      // A few orders through the cards, so the record holds the player's commands too.
+      if (!ordered) { ordered = true; await share('Farmer', 2); await share('Woodcutter', 1); await share('Stone miner', 1); }
+      return;
+    }
     const n = await js('__tt.list().length');
     if (t < 6.5 * MIN || mode === 'bad') {
       // The economy: food first, then wood and stone; a little iron.
@@ -133,12 +142,16 @@ export default async function play(page) {
       const f = Math.max(2, Math.round(free * 0.45)), w = Math.max(1, Math.round(free * 0.2));
       const st = Math.max(1, free - f - w);
       await share('Farmer', f); await share('Woodcutter', w);
-      await share('Stone miner', Math.ceil(st / 2)); await share('Stone miner 2', Math.floor(st / 2));
+      await share('Stone miner', st);
       if (n >= 10) await share('Iron miner', 1);
       return;
     }
     if (mode !== 'win') return;
     if (!launched) {
+      // (0.1.01: the bot was rewritten and no longer measures the road; the winning plan below waits
+      // for its rewrite for the new map and bot.)
+      const hasPlan = await js(`(async () => { const b = await import('/src/bots/bot.js'); const p = b.createBot(0, { world: __tt.world }).plan; return !!(p && p.legs); })()`);
+      if (!hasPlan) { log('  The winning plan is being rewritten for the new map and bot: the win mode stops here.'); stopped = true; return; }
       // The armed party: spears, the road to a few tiles short of the enemy's gate guards, a fight
       // there all together, the rest of the road, the door, in to the keep, and wait there. The
       // road's legs are measured as the bot measures them (a person finds them with the preview).
@@ -161,7 +174,7 @@ export default async function play(page) {
       await press(`.card[data-id="${rushId}"] .hand`);
       await js('__tt.select([])'); await js('__tt.frames(3)'); // (the share controls show again once nobody is selected)
       // New workers go after them: the Assault's share is far above the others'.
-      await share('Woodcutter', 0); await share('Stone miner', 0); await share('Stone miner 2', 0); await share('Iron miner', 0);
+      await share('Woodcutter', 0); await share('Stone miner', 0); await share('Iron miner', 0);
       await share('Farmer', 1); await share('Assault', 12);
       launched = true;
       log(`  min ${(t / MIN).toFixed(1)}: Assault written (${plan.roadTiles} tiles of road), handed to ${sel} workers; shares Farmer 1, Assault 12`);
@@ -174,6 +187,7 @@ export default async function play(page) {
     if (s.over || s.t >= maxMin * MIN) break;
     const m = Math.floor(s.t / MIN);
     await decide(s.t);
+    if (stopped) break;
     if (m > lastMin) { lastMin = m; await line(); }
     if (m % 2 === 0 && !fpsLog.some((x) => x.m === m)) {
       const f = await js('__play.fps(3000)');
@@ -194,6 +208,16 @@ export default async function play(page) {
     await run(mode === 'idle' ? 600 : 200);
   }
   const end = await line();
+  // The Log panel and the match record (0.1.01).
+  await js('__tt.logPanel.setOpen(true)'); await sleep(500);
+  const logLines = await js('__tt.logPanel.shown.length'), troubles = await js('__tt.logBook.lines.filter((l) => l.trouble).length');
+  log(`Log: ${logLines} lines shown, ${troubles} troubles; newest: ${JSON.stringify(await js('__tt.logPanel.shown.slice(0, 3)'))}`);
+  await shot(`game-${tag}-log`);
+  await js('__tt.logPanel.setOpen(false)');
+  const rec = await js('JSON.parse(JSON.stringify(__tt.matchRecord()))');
+  const { replayRecord } = await import('../replay.mjs');
+  const rr = replayRecord(rec);
+  log(`Match record: ${rec.commands.length} commands, tick ${rec.ticks}, checksum ${rec.checksum}; replayed in Node: ${rr.checksum} (${rr.matches ? 'THE SAME' : 'DIFFERENT'})`);
   log(`Match over: ${JSON.stringify(end.over)} at ${(end.t / MIN).toFixed(1)} min; bot commands refused ${end.refused}`);
   log(`Frame rate (real-time windows): ${fpsLog.map((f) => `${f.m}: ${f.fps} fps, ${f.slow} slow, longest slow run ${f.longestSlowMs} ms, worst ${f.worstMs} ms`).join(' | ')}`);
   await js('__tt.frames(10)');

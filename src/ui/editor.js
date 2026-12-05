@@ -58,6 +58,19 @@ const PREVIEW_BUDGET_MS = 4;       // main-program time per frame for a preview 
 const START_CHECK_MS = 400;        // how often the starting worker's place is looked at
 const ARROWS_MAX = 24;             // direction arrows drawn at most (one per selected worker)
 const DRAG_PX = 7;
+// A short note under a step's options: how the step behaves under the rules of 0.1.01, in plain
+// words (keyed by the directive's key, so a step added later simply has none).
+const STEP_NOTES = {
+  move: 'A wall, a cliff or the map\'s edge ends the walk there, and the next step goes on.',
+  collect: 'Fills the load, then the next step. With nothing of it left within 6 tiles it comes home at once.',
+  guard: 'Strikes enemy workers within 6 tiles of where it stands, and enemy siege weapons when no worker is near. It never chases further. With a time limit it walks home afterward and comes out again.',
+  fight: 'Strikes the enemy workers near it, and enemy siege weapons when no worker is near.',
+  keeparcher: 'Walks home and goes into the keep (room for 6). From there it shoots the nearest enemy within 10 tiles; every 5 arrows cost 1 wood from the stock. While an archer is inside, the keep cannot be taken; every direct siege hit on the keep fells one.',
+  weapon: 'Skipped when the worker already holds one as good.',
+  tool: 'Skipped when the worker already holds one.',
+  ammo: 'Skipped when the worker already holds some and the stock cannot pay for more.',
+  reinforce: 'Stone to the keep adds to its health. It no longer makes room for more workers: every castle has room for 100.',
+};
 const KIND_RGB = [[255, 255, 255], [96, 214, 96], [222, 140, 58], [255, 208, 64]]; // walk, gather, dig, stand
 const BACK_RGB = [110, 185, 255];  // the way home: light blue, beside the way out
 const ACCENT = [240, 166, 58];
@@ -468,7 +481,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
           break;
         case 'target':
           html += `<div class="choices col">${ATTACK_TARGETS.map((t, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(TARGET_ICONS[i] || 'attack', 16)}<span><b>${esc(t[0].toUpperCase() + t.slice(1))}</b></span></button>`).join('')}</div>`;
-          html += `<small>the nearest enemy one within ${SENSE_RADIUS} tiles; the step ends when there is none. Spears, swords and bare hands harm only wooden pieces (doors, palisades); stone needs siege weapons</small>`;
+          html += `<small>the nearest enemy one within ${SENSE_RADIUS} tiles; the step ends when there is none. Spears, swords and bare hands harm only wooden pieces (doors, palisades), and slowly: a door takes ten swordsmen minutes. Stone needs siege weapons</small>`;
           break;
         case 'engine':
           html += `<div class="choices col">${ENGINES.map((e, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(ENGINE_ICONS[i] || 'catapult', 16)}<span><b>${esc(e.name[0].toUpperCase() + e.name.slice(1))}</b><small>${esc(costWords(e.cost))} · crew of ${e.crew}</small></span></button>`).join('')}</div>`;
@@ -511,6 +524,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       html += '</div>';
     }
     if (row.key === 'home') html += `<div class="opt"><small>${esc(GO_HOME_HINT[0].toUpperCase() + GO_HOME_HINT.slice(1))}.</small></div>`;
+    else if (STEP_NOTES[row.key]) html += `<div class="opt step-note"><small>${esc(STEP_NOTES[row.key])}</small></div>`;
     if (check.steps[focus.list][k]) html += `<div class="opt-problem">${esc(check.steps[focus.list][k])}</div>`;
     optionsEl.innerHTML = html;
     const rose = optionsEl.querySelector('.rose');

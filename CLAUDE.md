@@ -32,24 +32,28 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
-The first playable version, 0.1.00, is built (2026-12-05): one player against the bot on the
-small two-castle map, from a start screen to a won or lost match, on a desktop and at phone
-size. The player gives jobs done in rounds from the castle door, sets each job's share of the
-crowd, runs an economy, arms workers, posts guards, sets up siege weapons and aims them by
-sending runners. Land never seen lies under cloud; there is a minimap. The red castle is
-played by the bot in `src/bots/bot.js`, through the same commands as a person.
-- Built: milestones 1 to 7 and the assembly (8) of `PLAN.md`'s build order, except a viewer
-  for replays (recorded commands replay exactly and are tested; nothing shows them yet).
-- Waiting for the owner: what he thinks of playing 0.1 (how hard the bot is, the length of a
-  match, the choices made for him while he was away: `PLAN.md` section 3).
-- Next: balance from the owner's play, then network play with chat (0.2).
+The first playable version (0.1.00, 2026-12-05) was played by the owner, who then changed the
+game a good deal: `PLAN.md` section 2, "After the first play of 0.1", lists his points.
+Release 0.1.01 carries the first part of them: a 256 map with a road network on which the
+enemy has to be found, small supplies at home and rich places further out, hand weapons too
+weak to win by, keep archers, free workers from the keep and a cap of 100, tile limits,
+animations, an event log with a match record that replays (`tools/replay.mjs`).
+- **The bot only defends in 0.1.01.** It was rewritten for the new game (`src/bots/bot.js`,
+  small) and is to be completed: it must explore under the fog (through one module,
+  `src/bots/view.js`), grow on rich places it found, and win by siege. Brief and state:
+  `.claude/briefs/m9-bot.md`, `m9-bot-handover.md`.
+- Also open from the owner's points: archers and arrows drawn at the keep, crowds drawn
+  apart, the cutaway's ghost row, the rest of the sound effects
+  (`.claude/briefs/m9-page2.md`, `m9-sound.md` and their hand-over notes).
+- The contracts of the rules and the map as they are now: `.claude/briefs/m2-contract.md`,
+  `m9-rules-contract.md`, `m9-map-contract.md`.
+- After that: whole matches played again through the page, then network play with chat (0.2).
 - `PLAN.md` has the build order and, in its "Status" table, how far it has got.
 - Tools for checking by play: `tools/controls.mjs` (every control); `tools/plays/game.mjs`
-  driven by `tools/drive.mjs` (whole matches against the bot through the page's own
-  controls: `MODE=idle`, `bad` or `win`, `--touch` for a phone); `tools/botmatch.mjs`
-  (whole matches without the page: bot, idle and a scripted early attack). The older
-  `tools/plays/match.mjs` and `siege.mjs` were written for the stand-in opponent and need
-  `play=1` and adapting before they run again.
+  driven by `tools/drive.mjs` (`MODE=idle` works; the winning plan is to be rewritten for the
+  new map and bot); `tools/botmatch.mjs` (whole matches without the page);
+  `tools/replay.mjs <record.json>` (replays a match record saved from the page's menu and
+  prints what every worker did and why: the way to reproduce a fault the owner reports).
 
 ## Stack and layout
 - Plain JavaScript ES modules. No build step, no packages, no framework. The world is drawn
@@ -91,10 +95,10 @@ the owner's and may be used here too.
   from a double-clicked file).
   Add `--lan` to let a phone on the same Wi-Fi open it; the server prints the address.
   Page options: `?seed=N`, `?size=512` (the stress map), `?debug=1` (statistics panel),
-  `?workers=N` (workers in all, half per castle; 60 by default), `?dev=1` (a Blast toggle),
+  `?workers=N` (workers in all, half per castle), `?dev=1` (a Blast toggle),
   `?view=cut` or `?view=xray`,
   `?known=all` (development: treat every cell as discovered), `?fog=0` (no fog of war),
-  `?play=1` (skip the start screen; the checking tools use it). If `localhost:5173` shows
+  `?play=1` (skip the start screen; the checking tools use it), `?sound=0` (start muted). If `localhost:5173` shows
   something else, another program has that address: use `http://127.0.0.1:5173/`.
 - Screenshot a page: `node tools/realshot.mjs <url> <out.png> [waitMs] [width] [height] [--touch] [--dpr=N] [--gpu] [--eval=<js>]`
   (drives headless Edge; prints "No page errors." or the errors). Phone, landscape:
