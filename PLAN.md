@@ -94,6 +94,9 @@ The owner played 0.1.00 and decided:
   resource, and a "+5" rises at the castle when a worker unloads. (The owner's stone miners
   walked to the rocks and home and the stone count did not go up: the ready-made jobs must
   work on every map, not only on the seeds they were checked on.)
+- **The quick order "Go home" ends the round and nothing more:** the worker walks home,
+  unloads, may change job, and starts again by itself. It is not left halted; nobody has to
+  press "Resume" afterwards.
 - **The quick order "Turn around" is removed:** with rounds it does the same as "Go home".
 - Faults to fix: "Follow the diggers" followed the worker clicked earlier instead of the
   selected scroll's workers; the camera following a digger moves in jerks.
