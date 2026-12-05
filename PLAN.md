@@ -42,10 +42,10 @@ first thing to read and the first thing to update when something is decided.
 | 2026-12-01 | 0.0.05 | **Milestone 5, drawing and interface, mostly built; stopped and pushed at the owner's request.** On screen and working: icons and editor choosers for every new step, with Fight and Siege groups; the Carry orders chooser (compass, degrees dial, strength slider) with an "as ordered" line that shows only what the orders say; spears and swords in the hand, strikes, health bars, deaths; a countdown ring at a keep being held; catapult and trebuchet models, shots with shadow and trail, hits, rings where each weapon's last shot landed; reinforced ground as fitted stones; a selectable weapon with its own line; a Siege part in the roster; messages; the end-of-match panel; two more starter scrolls (Gate guard, Siege crew); a stand-in opponent that posts three gate guards after four minutes and raids with three spearmen after eight (an untouched player 0 ends ten minutes with 28, 18 and 27 workers on seeds 1 to 3, and loses its door on seed 2). 335 tests pass; controls 77 of 77 on desktop, 55 of 56 at phone size (the sword button of the Make weapon chooser was not found by the check; not yet looked into). **Still open:** most of the pictures of the new things (so they are built but not yet judged by eye), a siege played through by the page's own controls, the measurements on the graphics card; list in `.claude/briefs/m5-ui-handover.md` on the owner's machine. |
 | 2026-12-02 | 0.0.06 | **Milestone 5 complete.** The pictures of fighting and siege were looked at and improved (deaths, strikes at walls, crews beside their weapon, phone layouts). A fault on phones is fixed: a message lying over the editor took the tap meant for a chooser. A siege was played through the page's own controls (guards, a catapult beside the road, ammunition, a crew, three runners: 12 shots, the first already inside the enemy castle), and two whole matches, one won and one lost, with the end panel right both times. A selected weapon now has a "Crew's scroll" button that writes a scroll leading to that weapon and back. The starter Miner no longer digs its ramp along the road to the enemy. 336 tests; controls 78 of 78 on desktop and 57 of 57 at phone size. What playing showed about balance is under "Open questions" (23 to 27). |
 | 2026-12-04 | 0.0.07 | **The owner's vision of play, and corrections:** a scroll is a job done in rounds that start and end at the castle; the worker walks home by retracing its steps, unloads, and repeats by itself; a failed job sends it home; five workers at the start (four waiting, one farmer); a wanted number per job, with workers switching at the castle to the job shortest by percentage; roads end at the castle door; all five balance recommendations accepted. Recorded in section 2; the rework of the rules and the interface follows. |
-
-Next step: rework the rules and the interface to the owner's vision of jobs and rounds
-(section 2), with the balance changes; then milestone 6 (fog of war and the minimap), 7 (the
-bot and replays) and the first playable version.
+| 2026-12-04 | 0.0.07 | **The rules and the page reworked to jobs and rounds.** A round starts at the castle door, runs the list, and the worker retraces its remembered steps home, unloads and starts again; a failed step sends it home; Move has a ninth direction, "keep going"; a wanted number per job, with workers changing job as they come home; roads run to the tile outside each door, which is the castle's home tile. Balance: hands and hand weapons do nothing to stone pieces, the door has 1000 health, siege shots do several times more to the piece they hit, each weapon's own character is wider, and the ranges are gone from the aiming chooser. A match starts with five workers (four waiting, one farmer) and four ready-made jobs; the other starter scrolls became templates under "New scroll". The editor previews the whole round, out and home. |
+| 2026-12-04 | 0.0.07 | **Milestone 6 built: fog of war and a minimap.** Three states per tile and player (never seen, seen before, watched now), rebuilt every half second from workers, castle pieces, huts and weapons; land never seen lies under a bank of cloud, land seen before is greyed and shows the ground as it is now but none of the enemy's workers, weapons, shots or huts; the enemy keep's health is shown only while it is watched. A minimap at the top right (tap or drag moves the camera; folds away on a phone). `?fog=0` switches the fog off. |
+| 2026-12-05 | 0.0.07 | **Milestone 7 built: the bot.** A computer player that sends the same commands a person can: it writes its jobs from where the map put its wood, field, boulders and ore, sets wanted numbers, arms gate guards, mends its door, sends armed parties along the road to take the enemy keep, and assembles a catapult which it aims as a player must, by runners and by where its shots landed (it never reads a weapon's hidden numbers; a test guards that). It may see the whole map for now. `tools/botmatch.mjs` plays whole matches without the page. Replays of recorded commands are tested; a viewer for them is not built. |
+| 2026-12-05 | 0.0.07 | **An economy that lasts a match** (decided for the owner, section 3): crops and bushes grow back, boulders hold 120 stone, Collect no longer takes the floor beside the worker, and each further worker costs more food (10 plus 2 per live worker), so a castle reaches 30 workers after about 12 minutes instead of 6. The bot retuned to it: on seeds 1 to 5 it beats a player who does nothing at about minute 15, a scripted early attack beats it four times in five, and bot against bot ends with a winner every time (minute 15 to 33). 406 tests. |
 
 ---
 
@@ -276,6 +276,35 @@ earlier answers on what a finished or stuck worker does and on how Go home walks
 - **Selling the game later:** the licence lets only the copyright holder sell. If other people
   ever contribute code or art, the owner needs their written permission to sell their parts
   too. With a single developer this does not arise.
+
+**Made while the owner was away, for the first playable version (2026-12-04 and 05).** Each
+can be changed back cheaply; say so if any is wrong.
+
+- **Wanted numbers work as shares.** A worker with no job joins the job with the smallest
+  share even when every job already has its number, so the crowd is always divided in
+  proportion to the numbers and nobody idles once any job has one. The page therefore calls
+  the number a job's "share". Workers wait at the door only while no job has a share.
+- **Spears do 2 and swords 4 against wooden pieces** (the accepted recommendation said 1 and
+  2): a spear wears out after 40 blows, so at 1 a party of spearmen could not break a door of
+  1000 health before their spears were gone.
+- **The owner's example times are shorter on the small map** (north-east 2 seconds, north 3,
+  keep going 4, east 1): his own times walk off the edge of a 160-tile map.
+- **An economy that lasts 20 to 30 minutes:** crops and bushes grow back; boulders hold three
+  times the stone; each further worker costs more food (10 plus 2 per live worker).
+- **Collect no longer takes the floor of the tile beside the worker.** It dug pits that
+  trapped workers.
+- **A start screen** with "Play" and a short "How to play".
+- **The underground views respect the fog:** in land never seen the cutaway and the X-ray
+  show nothing.
+- **The fog's look** follows the mockup's low-poly bank of cloud; land seen before shows the
+  ground as it is now, greyed (a true last-seen memory may come later).
+- **The bot sees the whole map** for now, but never a siege weapon's hidden numbers.
+- Smaller ones: a worker handed a new job in the field walks home first; "home" is within 2
+  tiles of the home tile; a runner carries the same orders again each round until its job is
+  changed (the page offers "Send runners back to waiting"); the aiming chooser's "as ordered"
+  line shows only what the orders say; packed rock can still be dug, slowly; the bot's
+  menders mend only the door; food per worker and the start stock (wood 20, stone 20, food
+  10) were tuned so one farmer brings a new worker about every 80 seconds at the start.
 
 ---
 
@@ -896,7 +925,8 @@ None of these blocks milestone 1. Each is answered by the milestone it belongs t
     if" condition (for example "if stock of wood is below 50").
 
 **What playing milestone 5 showed** (2026-12-02). The owner accepted all five recommendations
-on 2026-12-04; they are being built with the rework to jobs and rounds.
+on 2026-12-04; they were built with the rework to jobs and rounds (0.0.07), and the real bot
+settled number 26. Kept here as the record of why.
 
 23. **Aiming was too easy in the first played siege.** Orders worked out from the range
     printed in the chooser put the first shot inside the enemy castle, and two corrections
