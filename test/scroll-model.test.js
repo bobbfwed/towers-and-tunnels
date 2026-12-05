@@ -54,6 +54,8 @@ test('model: a new step has every option in range, and a required limit', () => 
         assert.ok(s[1 + k] >= arg.min && s[1 + k] <= max, `${row.name} ${arg.name}`);
       });
       if (row.limitRequired) assert.notEqual(s[4], LIMIT_NONE, `${row.name} gets a limit`);
+      // Jobs and rounds: a new Move walks for a time ("move NE for 4 seconds"); the rest none.
+      else if (row.id === D_MOVE) assert.equal(s[4], LIMIT_TICKS, 'Move gets a time');
       else assert.equal(s[4], LIMIT_NONE);
       if (at > 0 || row.id !== D_REPEAT) assert.equal(DIRECTIVES[s[0]].id, row.id);
     }
@@ -99,7 +101,9 @@ test('model: moving a step keeps every Repeat on the same step', () => {
 test('model: options and limits stay in range', () => {
   const m = createModel({ name: 'Range' });
   addStep(m, 0, D_MOVE); addStep(m, 0, D_DIG); addStep(m, 0, D_REPEAT);
-  assert.equal(setArg(m, 0, 0, 0, 12), 7, 'direction at most 7');
+  assert.equal(setArg(m, 0, 0, 0, 12), 8, "Move's direction at most 8, keep going");
+  assert.equal(setArg(m, 0, 1, 0, 12), 7, "Dig's direction at most 7");
+  setArg(m, 0, 0, 0, 3);
   assert.equal(setArg(m, 0, 0, 1, 5), 1, 'flag at most 1');
   assert.equal(setArg(m, 0, 1, 1, 0), DIG_DOWN, 'slope at least down');
   assert.equal(setArg(m, 0, 1, 2, IRON_ORE), IRON_ORE);
@@ -201,6 +205,8 @@ test('seconds and ticks', () => {
 test('a step in short words', () => {
   assert.equal(stepWords([D_MOVE, DIR_NE, 1, 0, 0, 0]), 'Move NE, follow path');
   assert.equal(stepWords([D_MOVE, DIR_W, 0, 0, LIMIT_TILES, 12]), 'Move W, 12 tiles');
+  assert.equal(stepWords([D_MOVE, 8, 1, 0, LIMIT_TICKS, 160]), 'Move, keep going, follow path, 8 s', 'keep going (jobs and rounds)');
+  assert.equal(stepWords([D_MOVE, DIR_NE, 0, 0, LIMIT_TICKS, 80]), 'Move NE, 4 s');
   assert.equal(stepWords([D_COLLECT, RES_WOOD, 0, 0, 0, 0]), 'Collect wood');
   assert.equal(stepWords([D_DIG, DIR_E, DIG_DOWN, IRON_ORE, LIMIT_TILES, 12]), 'Dig E down, until iron ore, 12 tiles');
   assert.equal(stepWords([D_DIG, DIR_N, DIG_LEVEL, 0, 0, 0]), 'Dig N level');
@@ -290,4 +296,37 @@ test('the castle option kinds (defence, repair): defaults, limits, words, the ar
   assert.equal(stepLooks([D_REBUILD, 0, 0, 0, 0, 0]), true);
   assert.equal(stepLooks([D_DEFEND, 0, 0, 0, 0, 0]), false);
   assert.equal(stepLooks([D_MOAT, 0, 0, 0, 0, 0]), false);
+});
+
+test('jobs and rounds: keep going, the note on an unneeded last step, a round that never ends, short texts', async () => {
+  const { roundNotes, NOT_NEEDED, NEVER_HOME, ROUND_WORDS, LIST_NAMES, KEEP_GOING, GO_HOME_HINT } = await import('../src/ui/scroll-model.js');
+  const { DIR_KEEP } = await import('../src/sim/constants.js');
+  const m = createModel({ name: 'Woodchopper' });
+  // The owner's example: four timed Moves, one of them "keep going, follow path", then Collect.
+  addStep(m, 0, D_MOVE, 0, { up: DIR_NE });
+  addStep(m, 0, D_MOVE, 1, { up: DIR_N });
+  addStep(m, 0, D_MOVE, 2, { up: DIR_N });
+  setArg(m, 0, 2, 0, DIR_KEEP); setArg(m, 0, 2, 1, 1);
+  addStep(m, 0, D_MOVE, 3, { up: DIR_E });
+  addStep(m, 0, D_COLLECT);
+  assert.equal(checkModel(m).ok, true);
+  assert.equal(stepWords(m.lists[0][2]), `Move, ${KEEP_GOING}, follow path, 4 s`);
+  assert.deepEqual(roundNotes(m), [null, null, null, null, null], 'the way out and the work: nothing to say');
+  // A last Go home, or a Repeat back to the first step, is not needed.
+  addStep(m, 0, D_HOME);
+  assert.equal(roundNotes(m)[5], NOT_NEEDED);
+  removeStep(m, 0, 5);
+  addStep(m, 0, D_REPEAT); setArg(m, 0, 5, 0, 0); setArg(m, 0, 5, 1, 3);
+  assert.equal(roundNotes(m)[5], NOT_NEEDED);
+  setArg(m, 0, 5, 1, 0);
+  assert.ok(roundNotes(m)[5].startsWith(NOT_NEEDED) && roundNotes(m)[5].includes('never'), 'for ever: it never comes home');
+  // A last Move with no limit walks for ever: the round never ends.
+  const w = createModel({ name: 'Away' });
+  addStep(w, 0, D_MOVE); setLimit(w, 0, 0, LIMIT_NONE);
+  assert.equal(roundNotes(w)[0], NEVER_HOME);
+  addStep(w, 2, D_WAIT);
+  assert.equal(roundNotes(w)[0], null, 'with a "when complete" list it ends at once');
+  // Short, plain texts.
+  for (const t of [NOT_NEEDED, NEVER_HOME, ROUND_WORDS, GO_HOME_HINT, LIST_NAMES[0]]) assert.ok(t.length < 80, t);
+  assert.equal(ROUND_WORDS, 'then walks home the way it came, unloads, and starts again');
 });

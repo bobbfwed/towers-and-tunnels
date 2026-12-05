@@ -3,7 +3,9 @@
 //     icon, and "workers n / cap"; a resource at 0 shows as a warning; on a phone only icons
 //     and numbers;
 //   - the selection line (bottom left, above the strip kept free for the scroll shelf): how many
-//     are selected, their scroll, the step they are on when they agree, the scroll's steps in
+//     are selected, their scroll, what they are doing in the round when they agree ("on the way
+//     out, step 2 of 5", "at work", "walking home", "walking home: gave up at step 3", "waiting at
+//     the castle": roundWords below), the scroll's steps in
 //     short form with the current one marked, what they carry, and the quick orders Halt (or
 //     Resume when every selected worker is halted), Turn around and Go home (keys H, T, G). Its
 //     right end (`.sel-extra`) holds the page's "Edit scroll" and "Custom orders" (main.js);
@@ -13,7 +15,10 @@
 
 import { RESOURCES, W_NONE } from '../sim/constants.js';
 import { DIRECTIVES, D_MOVE, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT, DROP_HERE } from '../sim/directive-table.js';
-import { MATERIALS, LIMIT_TICKS, LIMIT_TILES, TICKS_PER_SECOND, STEP_SIZE, TOOL_NONE, TOOL_TIERS, TOOLS } from '../sim/constants.js';
+import { MATERIALS, LIMIT_TICKS, LIMIT_TILES, TICKS_PER_SECOND, STEP_SIZE, TOOL_NONE, TOOL_TIERS, TOOLS, DIR_KEEP, LIST_MAIN, LIST_STUCK } from '../sim/constants.js';
+import {
+  HOME_NONE, HOME_ROUND, HOME_GAVE_UP, HOME_ORDERED, HOME_NEW_JOB, HOME_GO_STEP, HOME_JOBLESS, HOME_RETRY, SCROLL_RAW,
+} from '../sim/workers.js';
 import { stepBase } from '../sim/scrolls.js';
 import { stepIcon, RESOURCE_ICONS, TOOL_ICONS } from '../render/markers.js';
 import { stepWords } from './scroll-model.js';
@@ -34,7 +39,7 @@ export function stepText(world, st, b) {
   const d = st[b], a = st[b + 1], bb = st[b + 2], c = st[b + 3], kind = st[b + 4], limit = st[b + 5];
   let text;
   switch (d) {
-    case D_MOVE: text = `Move ${DIR_NAMES[a]}${bb ? ', path' : ''}`; break;
+    case D_MOVE: text = `${a === DIR_KEEP ? 'Keep going' : `Move ${DIR_NAMES[a]}`}${bb ? ', path' : ''}`; break;
     case D_WAIT: text = 'Wait'; break;
     case D_COLLECT: text = `Collect ${RESOURCES[a].name}`; break;
     case D_DIG: text = `Dig ${DIR_NAMES[a]} ${SLOPE_NAMES[bb]}${c ? ` to ${MATERIALS[c].name}` : ''}`; break;
@@ -51,6 +56,40 @@ export function stepText(world, st, b) {
 }
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+/**
+ * What worker i is doing in its round, in a few plain words (jobs and rounds, PLAN section 2):
+ * "on the way out, step 2 of 5", "at work, step 3 of 4", "walking home", "walking home: gave up at
+ * step 3", "stuck on the way home", "waiting at the castle", "trying again soon", "halted"...
+ * '' for a worker with no brain. Pure, for the tests.
+ */
+export function roundWords(world, i) {
+  const ws = world.workers;
+  if (ws.halted[i]) return 'halted';
+  const why = ws.homeWhy[i], s = ws.scroll[i];
+  if (s === SCROLL_RAW) return '';
+  if (ws.idle[i]) return 'waiting at the castle';
+  if (why === HOME_RETRY) return 'gave up; tries again soon';
+  if (why !== HOME_NONE && ws.pacing[i]) return 'stuck on the way home';
+  const sc = s >= 0 ? world.scrolls[s] : null;
+  const n = sc ? sc.len[LIST_MAIN] : 0, k = ws.step[i];
+  switch (why) {
+    case HOME_ROUND: return 'walking home';
+    case HOME_GAVE_UP: return `walking home: gave up at step ${k + 1}${ws.list[i] === LIST_STUCK ? ' of "when stuck"' : ''}`;
+    case HOME_ORDERED: return 'walking home (ordered)';
+    case HOME_NEW_JOB: return 'walking home for its new job';
+    case HOME_GO_STEP: return `walking home, step ${k + 1} of ${n}`;
+    case HOME_JOBLESS: return 'walking home, no job';
+    default: break;
+  }
+  if (!sc) return 'no job';
+  const list = ws.list[i];
+  if (list !== LIST_MAIN) return `${list === LIST_STUCK ? 'when stuck' : 'when complete'}, step ${k + 1}`;
+  if (k >= n) return 'walking home';
+  const d = sc.steps[stepBase(LIST_MAIN, k)];
+  const row = DIRECTIVES[d];
+  return row && row.category === 'move' && row.key !== 'wait' ? `on the way out, step ${k + 1} of ${n}` : `at work, step ${k + 1} of ${n}`;
+}
 
 /**
  * root: the HUD element. world, player, selection (ui/select.js), issue(command), ticker,
@@ -210,12 +249,19 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
     selScroll.classList.toggle('none', !sc);
     let current = -1;
     if (sc) {
-      const at = (i) => (ws.idle[i] || ws.homeward[i] ? -2 : ws.list[i] * 100 + ws.step[i]);
+      // (Walking home, waiting or trying again soon: on no step.)
+      const at = (i) => (ws.idle[i] || ws.homeward[i] || (ws.homeWhy[i] !== HOME_NONE && ws.homeWhy[i] !== HOME_GO_STEP) ? -2 : ws.list[i] * 100 + ws.step[i]);
       const a0 = at(slots[0]);
       if (slots.every((i) => at(i) === a0) && a0 >= 0 && a0 < 100) current = a0;
     }
     const n = sc ? sc.len[0] : 0;
-    setHtml(selStep, current >= 0 && current < n ? `<span class="long">step ${current + 1} of ${n}</span><span class="short">${current + 1}/${n}</span>` : '');
+    // What they are doing in the round, when they agree.
+    const w0 = roundWords(world, slots[0]);
+    const words = slots.every((i) => roundWords(world, i) === w0) ? w0 : 'doing different things';
+    const short = words.replace(/^on the way out, step (\d+) of (\d+)$/, 'out $1/$2').replace(/^at work, step (\d+) of (\d+)$/, 'work $1/$2').replace(/^walking home: gave up.*/, 'gave up, home').replace(/^waiting at the castle$/, 'waiting');
+    setHtml(selStep, words ? `<span class="long">${esc(words)}</span><span class="short">${esc(short)}</span>` : '');
+    selStep.classList.toggle('gaveup', /gave up|stuck/.test(words));
+    selStep.classList.toggle('home', /^walking home/.test(words) && !/gave up/.test(words));
     // The steps of the main list, the current one marked.
     const key = sc ? `${s0}:${sc.id}:${current}:${Array.from(sc.steps.subarray(0, n * STEP_SIZE)).join(',')}` : '';
     if (key !== lastStepsKey) {

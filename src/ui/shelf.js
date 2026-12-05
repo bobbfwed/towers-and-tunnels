@@ -1,56 +1,78 @@
 // The scroll shelf (PLAN 4.4, the owner's mockup 3): the strip along the bottom of the screen with
-// one card per named scroll of the player, in the order they were made, a "Roster" button at the
-// start and a "New scroll" card at the end. A card shows the scroll's name, its main steps as
-// small squares in the colours of their categories, how many workers follow it, an orange badge
-// with how many of them are stuck, and a gate mark on the scroll new workers get.
-//   - tap the count: its followers become the selection;
-//   - tap the stuck badge: the stuck ones become the selection and the camera goes to them;
-//   - with workers selected, "Hand out" gives them the scroll;
+// one card per job (named scroll) of the player, in the order they were made, a "Roster" button
+// at the start, a line with the workers waiting at the castle, and a "New scroll" card at the end.
+// Jobs and rounds (PLAN section 2): a card shows the job's name, its steps as small squares in the
+// colours of their categories, "3 of 4" (workers on it and workers wanted), a small control for
+// the wanted number (minus, the number, plus; "not managed" below zero), an orange badge with how
+// many of its workers gave their round up or are pacing, and a gate mark on the job new workers
+// get when no wanted number places them.
+//   - tap the count: its workers become the selection;
+//   - tap the stuck badge: those workers become the selection and the camera goes to them;
+//   - minus and plus set the wanted number (the want command); the first time, a line of help;
+//   - with workers selected, "Hand out" gives them the job (they walk home first);
 //   - with a mouse, a card can be dragged onto the 3D view: onto a worker (that worker), onto the
-//     player's own keep or gate (new workers get it), anywhere else (the selection);
+//     player's own keep or door (new workers get it), anywhere else (the selection);
 //   - tap the card (or its menu button): Edit, Copy, New workers get this, Delete.
+//   - "4 waiting at the castle": tap it and those workers become the selection.
 // Every action is a command through orders.js; counts come from fillRoster, a few times a second.
 // Cards are kept by scroll id and only the parts that changed are rewritten, so a tap is never
 // lost to a refresh and nothing is written while nothing changes.
 
 import { DIRECTIVES } from '../sim/directive-table.js';
-import { STEP_SIZE } from '../sim/constants.js';
+import { STEP_SIZE, WANT_UNMANAGED } from '../sim/constants.js';
 import { stepBase } from '../sim/scrolls.js';
 import { createRoster, fillRoster } from '../sim/roster.js';
-import { shelfSlots, handOut, setGate, deleteScroll, copyScroll, workersWhere } from './orders.js';
+import { shelfSlots, handOut, setGate, setWant, deleteScroll, copyScroll, workersWhere } from './orders.js';
 import { stepWords } from './scroll-model.js';
 import { ask } from './ask.js';
 
 const REFRESH_MS = 250;
 const DRAG_START_PX = 6;
+const HELP_MS = 14000;            // the help about wanted numbers stays this long
+const HELP_KEY = 'tt.help.want';  // remembered once seen (localStorage)
+export const WANT_HELP = 'Workers change job when they come home. They go to the job that is shortest.';
 export const GATE_SVG = '<svg class="gate-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 14.5V3h2.2v1.8h1.8V3h5v1.8h1.8V3h2.2v11.5H10V11a2 2 0 0 0-4 0v3.5z"/></svg>';
 export const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+/**
+ * The count of a card in words: "3 of 4" (workers on the job, workers wanted), or "3" when the
+ * job is not managed. Pure, for the tests.
+ */
+export function countWords(followers, want) {
+  return want >= 0 ? `${followers} of ${want}` : String(followers);
+}
 
 /**
  * root: the HUD element. ctx: { world, player, issue }. selection (ui/select.js). pic(name, px):
  * an icon of the marker sheet as HTML. Callbacks to the page:
  *   edit({ mode: 'new' | 'edit', id })   open the editor
+ *   newScroll(anchor)                    "New scroll" pressed (the page offers the templates)
  *   roster()                             open or close the roster
  *   select(slots, focus)                 make these slots the selection (focus: move the camera)
  *   dropTarget(sx, sy, id)               while a card is dragged over the view: { kind, text } or null
  *   drop(sx, sy, id)                     a card was dropped on the view
  *   changed()                            a command was issued (the page refreshes what shows it)
  */
-export function createShelf(root, { ctx, selection, pic, edit, roster: openRoster, select, dropTarget, drop, changed = null }) {
+export function createShelf(root, { ctx, selection, pic, edit, newScroll = null, roster: openRoster, select, dropTarget, drop, changed = null }) {
   const { world, player } = ctx;
   const el = document.createElement('div');
   el.className = 'panel shelf';
   el.setAttribute('role', 'toolbar');
   el.setAttribute('aria-label', 'Scroll shelf');
   el.innerHTML = `
-    <button type="button" class="shelf-roster" title="Roster: every scroll and who is on each step">
+    <button type="button" class="shelf-roster" title="Roster: every job, who is on each step, who walks home">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2"/><path d="M2.5 8h15M2.5 12.5h15M8 3v14"/></svg>
       <span>Roster</span>
     </button>
+    <button type="button" class="shelf-waiting" hidden title="Workers waiting at the castle with no job: tap to select them">
+      <span class="sw-n">${pic('hood', 14)}<b>0</b></span><span class="sw-t"><span class="long">waiting at the castle</span><span class="short">waiting</span></span>
+    </button>
     <div class="shelf-cards"></div>
-    <button type="button" class="card card-new" title="Write a new scroll"><span class="plus">+</span><span>New scroll</span></button>`;
+    <button type="button" class="card card-new" title="Write a new job, from nothing or from a template"><span class="plus">+</span><span>New scroll</span></button>`;
   root.appendChild(el);
   const rosterBtn = el.querySelector('.shelf-roster');
+  const waitingBtn = el.querySelector('.shelf-waiting');
+  const waitingN = waitingBtn.querySelector('.sw-n b');
   const cardsEl = el.querySelector('.shelf-cards');
   const newCard = el.querySelector('.card-new');
 
@@ -59,6 +81,27 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
   menu.hidden = true;
   menu.setAttribute('role', 'menu');
   root.appendChild(menu);
+
+  // The help about wanted numbers, shown above the shelf the first time one is set.
+  const help = document.createElement('div');
+  help.className = 'panel want-help';
+  help.hidden = true;
+  help.setAttribute('role', 'note');
+  help.innerHTML = `<span>${esc(WANT_HELP)}</span><button type="button" class="want-help-x" aria-label="Close" title="Close">×</button>`;
+  root.appendChild(help);
+  let helpTimer = 0, helpSeen = false;
+  try { helpSeen = localStorage.getItem(HELP_KEY) === '1'; } catch { /* no storage */ }
+  /** Shows or hides the help (the page's own help line gives way to it). */
+  function setHelp(on) { help.hidden = !on; root.classList.toggle('want-help-on', on); }
+  function showHelp() {
+    if (helpSeen) return;
+    helpSeen = true;
+    try { localStorage.setItem(HELP_KEY, '1'); } catch { /* no storage */ }
+    setHelp(true);
+    clearTimeout(helpTimer);
+    helpTimer = setTimeout(() => setHelp(false), HELP_MS);
+  }
+  help.querySelector('.want-help-x').addEventListener('click', () => { setHelp(false); clearTimeout(helpTimer); });
 
   const ghost = document.createElement('div');
   ghost.className = 'card-ghost';
@@ -71,7 +114,7 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
 
   const counts = createRoster();
   const cards = new Map(); // id -> { el, parts..., shown: {} }
-  let lastRefresh = -1, lastVersion = -1, menuFor = -1;
+  let lastRefresh = -1, lastVersion = -1, menuFor = -1, waitingShown = -1;
 
   // --- building and refreshing cards ---
   function makeCard(id) {
@@ -79,18 +122,22 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
     c.className = 'card';
     c.dataset.id = String(id);
     c.innerHTML = `
-      <div class="card-top"><span class="squares"></span><span class="gate-mark" title="New workers get this scroll">${GATE_SVG}</span>
-        <button type="button" class="card-more" aria-label="Scroll menu" title="Edit, copy, gate, delete">⋯</button></div>
+      <div class="card-top"><span class="squares"></span><span class="gate-mark" title="New workers get this job when no wanted number places them">${GATE_SVG}</span>
+        <button type="button" class="stuck" title="Workers that gave their round up or are pacing: select them and go to them" hidden>▲ <b>0</b></button>
+        <button type="button" class="card-more" aria-label="Job menu" title="Edit, copy, new workers, delete">⋯</button></div>
       <div class="card-name"></div>
       <div class="card-foot">
-        <button type="button" class="count" title="Select the workers on this scroll">${pic('hood', 13)}<b>0</b></button>
-        <button type="button" class="stuck" title="Select the stuck ones and go to them" hidden>▲ <b>0</b><span class="long"> stuck</span></button>
-        <button type="button" class="hand" title="Give this scroll to the selected workers">Hand out</button>
+        <button type="button" class="count" title="Select the workers on this job">${pic('hood', 12)}<b>0</b></button>
+        <span class="want" title="How many workers this job wants">
+          <button type="button" class="want-minus" aria-label="Fewer wanted">−</button><span class="want-v"></span><button type="button" class="want-plus" aria-label="More wanted">+</button>
+        </span>
+        <button type="button" class="hand" title="Give this job to the selected workers: they walk home first, then start it">Hand out</button>
       </div>`;
     const rec = {
       el: c, squares: c.querySelector('.squares'), name: c.querySelector('.card-name'),
       count: c.querySelector('.count b'), stuck: c.querySelector('.stuck'), stuckN: c.querySelector('.stuck b'),
-      shown: { steps: null, name: null, count: null, stuck: null, gate: null, sel: null, colour: null },
+      wantV: c.querySelector('.want-v'), want: c.querySelector('.want'),
+      shown: { steps: null, name: null, count: null, stuck: null, gate: null, sel: null, colour: null, want: null },
     };
     cards.set(id, rec);
     return rec;
@@ -136,8 +183,21 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
       }
       if (sh.name !== sc.name) { sh.name = sc.name; c.name.textContent = sc.name; c.el.title = sc.name; }
       if (sh.colour !== sc.colour) { sh.colour = sc.colour; c.el.style.setProperty('--sc', `var(--scroll-${sc.colour})`); }
-      const n = counts.followers[s], st = counts.stuck[s];
-      if (sh.count !== n) { sh.count = n; c.count.textContent = String(n); c.el.classList.toggle('unfollowed', n === 0); }
+      const n = counts.followers[s], st = counts.stuck[s], w = sc.want;
+      const countText = countWords(n, w);
+      if (sh.count !== countText) {
+        sh.count = countText;
+        c.count.innerHTML = w >= 0 ? `${n}<span class="of"> of ${w}</span>` : String(n);
+        c.count.parentElement.dataset.of = w >= 0 ? `/${w}` : '';
+        c.el.classList.toggle('unfollowed', n === 0);
+        c.el.classList.toggle('short', w > 0 && n < w);
+      }
+      if (sh.want !== w) {
+        sh.want = w;
+        c.wantV.innerHTML = w >= 0 ? `<b>${w}</b><small>wanted</small>` : '<small class="off">not managed</small>';
+        c.want.classList.toggle('off', w < 0);
+        c.want.title = w >= 0 ? `${w} wanted: workers coming home change to the job that is shortest` : 'Not managed: its workers stay on it, and no others come to it';
+      }
       if (sh.stuck !== st) { sh.stuck = st; c.stuckN.textContent = String(st); c.stuck.hidden = st === 0; }
       const gate = world.gateScroll[player] === sc.id;
       if (sh.gate !== gate) { sh.gate = gate; c.el.classList.toggle('gate', gate); }
@@ -146,6 +206,12 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
     }
     for (const [id, c] of cards) if (!seen.has(id)) { c.el.remove(); cards.delete(id); }
     el.classList.toggle('has-sel', selection.size > 0);
+    if (waitingShown !== counts.idle) {
+      waitingShown = counts.idle;
+      waitingN.textContent = String(counts.idle);
+      waitingBtn.hidden = counts.idle === 0;
+      waitingBtn.title = `${counts.idle} waiting at the castle with no job: tap to select them`;
+    }
     if (menuFor >= 0 && !cards.has(menuFor)) closeMenu();
   }
 
@@ -170,10 +236,35 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
     return list;
   }
 
+  /** The workers waiting at the castle with no job become the selection. */
+  function selectWaiting() {
+    const list = workersWhere(world, player, (i, ws) => ws.idle[i] !== 0);
+    select(list, false);
+    return list;
+  }
+
   function giveToSelection(id) {
     const ok = handOut(ctx, id, selection.handles());
     soon();
     return ok;
+  }
+
+  /** Sets job `id`'s wanted number to n (below 0: not managed). */
+  function wantFor(id, n) {
+    const ok = setWant(ctx, id, n);
+    if (ok) showHelp();
+    soon();
+    return ok;
+  }
+  /** One more (+1) or one fewer (-1) wanted; one fewer than 0 is "not managed". */
+  function stepWant(id, d) {
+    const s = slotOfId(id);
+    if (s < 0) return false;
+    const w = world.scrolls[s].want;
+    // From "not managed" a plus starts at the workers it has now (at least one).
+    const next = w < 0 ? (d > 0 ? Math.max(1, counts.followers[s] || 0) : WANT_UNMANAGED) : w + d;
+    if (next === w) return false;
+    return wantFor(id, next);
   }
 
   async function confirmDelete(id) {
@@ -182,8 +273,8 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
     const sc = world.scrolls[s], n = counts.followers[s];
     const gate = world.gateScroll[player] === id;
     const parts = [];
-    parts.push(n === 0 ? 'No worker follows it.' : n === 1 ? 'The worker on it will go home and wait.' : `The ${n} workers on it will go home and wait.`);
-    if (gate) parts.push('New workers will go home too, until another scroll is put on the gate.');
+    parts.push(n === 0 ? 'No worker is on it.' : n === 1 ? 'The worker on it will walk home and wait there.' : `The ${n} workers on it will walk home and wait there.`);
+    if (gate) parts.push('New workers will wait at the castle too, until another job wants them.');
     const v = await ask(root, { title: `Delete "${sc.name}"?`, text: parts.join(' '), buttons: [{ label: 'Delete', value: 'yes', kind: 'danger' }] });
     if (v !== 'yes') return false;
     const ok = deleteScroll(ctx, id);
@@ -201,9 +292,9 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
       <div class="menu-title"></div>
       <button type="button" data-do="edit">Edit</button>
       <button type="button" data-do="copy">Copy</button>
-      <button type="button" data-do="gate">${GATE_SVG}${gate ? 'New workers go home instead' : 'New workers get this'}</button>
-      ${selection.size ? `<button type="button" data-do="hand">Hand out to ${selection.size} selected</button>` : ''}
+      ${selection.size ? `<button type="button" data-do="hand">Hand out to ${selection.size} selected <small>they walk home first</small></button>` : ''}
       <button type="button" data-do="followers">Select its workers</button>
+      <button type="button" data-do="gate" title="For new workers no wanted number places">${GATE_SVG}${gate ? 'New workers: wait at the castle' : 'New workers get this'}</button>
       <button type="button" data-do="delete" class="danger">Delete…</button>`;
     menu.querySelector('.menu-title').textContent = world.scrolls[s].name;
     menu.hidden = false;
@@ -238,7 +329,8 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
   window.addEventListener('keydown', (e) => { if (e.code === 'Escape' && !menu.hidden) { e.stopPropagation(); closeMenu(); } }, true);
 
   rosterBtn.addEventListener('click', () => { openRoster(); rosterBtn.blur(); });
-  newCard.addEventListener('click', () => { edit({ mode: 'new' }); newCard.blur(); });
+  waitingBtn.addEventListener('click', () => { selectWaiting(); waitingBtn.blur(); });
+  newCard.addEventListener('click', () => { if (newScroll) newScroll(newCard); else edit({ mode: 'new' }); newCard.blur(); });
 
   cardsEl.addEventListener('click', (e) => {
     if (suppressClick) { suppressClick = false; return; }
@@ -249,6 +341,9 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
     if (b && b.classList.contains('count')) selectFollowers(id, false);
     else if (b && b.classList.contains('stuck')) selectFollowers(id, true);
     else if (b && b.classList.contains('hand')) giveToSelection(id);
+    else if (b && b.classList.contains('want-minus')) stepWant(id, -1);
+    else if (b && b.classList.contains('want-plus')) stepWant(id, 1);
+    else if (e.target.closest('.want')) { /* between the buttons: nothing */ }
     else if (menuFor === id) closeMenu();
     else openMenu(id, cardEl);
     if (b) b.blur();
@@ -259,7 +354,7 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
   cardsEl.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'mouse' || e.button !== 0) return;
     const cardEl = e.target.closest('.card');
-    if (!cardEl || cardEl === newCard || e.target.closest('.card-more')) return;
+    if (!cardEl || cardEl === newCard || e.target.closest('.card-more') || e.target.closest('.want')) return;
     press = { id: Number(cardEl.dataset.id), x: e.clientX, y: e.clientY, el: cardEl, pointerId: e.pointerId };
   });
   window.addEventListener('pointermove', (e) => {
@@ -305,8 +400,10 @@ export function createShelf(root, { ctx, selection, pic, edit, roster: openRoste
   return {
     update, element: el, refreshSoon: soon,
     /** For automated checks: the shelf's own actions, by scroll id. */
-    selectFollowers, giveToSelection, confirmDelete, runMenu, openMenu: (id) => { const c = cards.get(id); if (c) openMenu(id, c.el); }, closeMenu,
+    selectFollowers, selectWaiting, giveToSelection, confirmDelete, runMenu, setWant: wantFor, stepWant,
+    openMenu: (id) => { const c = cards.get(id); if (c) openMenu(id, c.el); }, closeMenu,
     cardOf: (id) => (cards.get(id) ? cards.get(id).el : null),
     get counts() { return counts; },
+    get helpShown() { return !help.hidden; },
   };
 }

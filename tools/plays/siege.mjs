@@ -4,8 +4,11 @@
 // east of the ravine; gives it a crew (the weapon line's "Crew's scroll"), which makes and brings
 // the shot; sends a runner with orders; watches the shots land and corrects the orders with new
 // runners, reading only what the page shows: the orders it sent and where each shot landed.
-// Every action is the page's own: the editor's actions, the shelf's Hand out, selecting workers,
-// clicks on the weapon and its buttons. The clock is run forward a few ticks a frame.
+// Every action is the page's own: the editor's actions, the shelf's Hand out and wanted numbers,
+// selecting workers, clicks on the weapon and its buttons. The clock is run forward a few ticks a
+// frame. Jobs and rounds (PLAN section 2): every job repeats by itself, so the builders get another
+// job once the catapult stands, and an old runner is sent back to waiting before a new one goes
+// (a runner carries the same orders every round).
 
 export default async function play(page) {
   const { js, shot, press, click, log } = page;
@@ -18,14 +21,15 @@ export default async function play(page) {
   /** Writes a scroll in the editor: name, steps [[d, a, b, c, limitKind, limit]...]; saves it. Returns its id. */
   async function writeScroll(name, steps) {
     await press('.card-new');
-    await js(`(() => { const e = __tt.editor; e.setName(${JSON.stringify(name)}); for (const s of ${JSON.stringify(steps)}) { const k = e.add(s[0]); for (let a = 0; a < 3; a++) if (s[1 + a]) e.setOption(0, k, a, s[1 + a]); if (s[4]) e.setLimit(0, k, s[4], s[5]); } })()`);
+    await press('.tpl-pop [data-k="-1"]'); // "New scroll": start from an empty list
+    await js(`(() => { const e = __tt.editor; e.setName(${JSON.stringify(name)}); for (const s of ${JSON.stringify(steps)}) { const k = e.add(s[0]); for (let a = 0; a < 3; a++) if (s[1 + a]) e.setOption(0, k, a, s[1 + a]); if (s[4]) e.setLimit(0, k, s[4], s[5]); else if (e.model.lists[0][k][4]) e.setLimit(0, k, 0, 0); } })()`);
     await press('.ed-save');
     return js(`__tt.scrollId(${JSON.stringify(name)})`);
   }
   /** Selects the n workers nearest the gate (as a box drawn round them would) and hands scroll `id` out with its card's button. */
   async function handOut(id, n) {
-    // Workers on the everyday jobs only (not guards, builders, crews or runners), nearest the gate.
-    await js(`(() => { const jobs = ['Woodcutter', 'Food gatherer', 'Stone hauler']; const all = __tt.list().filter((w) => jobs.includes(w.scroll) && !w.under).sort((a, b) => Math.hypot(a.x - ${gate[0]}, a.y - ${gate[1]}) - Math.hypot(b.x - ${gate[0]}, b.y - ${gate[1]})); return __tt.select(all.slice(0, ${n}).map((w) => w.slot)); })()`);
+    // Workers on the everyday jobs only (not guards, builders, crews or runners), nearest the door.
+    await js(`(() => { const jobs = ['Woodcutter', 'Farmer', 'Stone miner']; const all = __tt.list().filter((w) => jobs.includes(w.scroll) && !w.under).sort((a, b) => Math.hypot(a.x - ${gate[0]}, a.y - ${gate[1]}) - Math.hypot(b.x - ${gate[0]}, b.y - ${gate[1]})); return __tt.select(all.slice(0, ${n}).map((w) => w.slot)); })()`);
     await js('__tt.frames(3)');
     const got = await js('__tt.selected.length');
     if (got < n) log(`   (only ${got} of ${n} workers to hand it to; jobs now: ${await js('JSON.stringify(__tt.list().reduce((m, w) => { m[w.scroll] = (m[w.scroll] || 0) + 1; return m; }, {}))')})`);
@@ -33,7 +37,9 @@ export default async function play(page) {
     await js('__tt.select([])');
   }
 
-  // 0. The castle grows for five minutes first (workers cost food: the gatherers must stay on).
+  // 0. The castle grows for five minutes first: wanted numbers on the shelf put the waiting workers
+  //    and every new one to work (workers cost food: the farmers must stay on).
+  for (const [job, n] of [['Farmer', 3], ['Woodcutter', 3], ['Stone miner', 2]]) await js(`__tt.setWant(${JSON.stringify(job)}, ${n})`);
   await run(6000, 20);
   log(`0. After five minutes: ${await js('__tt.list().length')} workers, stock ${JSON.stringify(await stock())}`);
 
@@ -47,24 +53,15 @@ export default async function play(page) {
   await js(`__tt.setCamera({ x: ${gate[0] + 4}, y: ${gate[1] + 2}, distance: 20, turn: 10, tilt: 42 })`); await js('__tt.frames(6)');
   await shot('play-1-guards');
 
-  // 2. The catapult: 30 wood. Wood is spent as fast as it comes in (huts, axes, smelting), so the
-  //    hut builders and the smelter crew are put on Woodcutter (their cards' counts select them,
-  //    the Woodcutter card's Hand out gives it), then wait for the wood.
-  for (const job of ['Hut builder', 'Smelter crew']) {
-    await js(`__tt.shelf.selectFollowers(__tt.scrollId(${JSON.stringify(job)}), false)`);
-    await js('__tt.frames(3)');
-    if (await js('__tt.selected.length')) await press(`.card[data-id="${await js('__tt.scrollId("Woodcutter")')}"] .hand`);
-  }
-  await js('__tt.select([])');
+  // 2. The catapult: 30 wood. Wait for the wood.
   for (let k = 0; k < 40 && (await stock()).wood < 32; k++) await run(200, 10);
   log(`2. Stock for the catapult at tick ${await js('__tt.world.tick')}: ${JSON.stringify(await stock())}`);
+  // A round: wood from the castle, along the road, beside it, Assemble; then home and again.
   const builders = await writeScroll('Catapult builders', [
-    [1, 0, 0, 0, 0, 0],               // Go home (Take walks on until it is at a store)
-    [5, 0, 0, 0, 0, 0],               // Take wood
-    [0, 2, 1, 0, 2, 37],              // Move E along the road, 37 tiles
+    [5, 0, 0, 0, 0, 0],               // Take wood (every round starts at the castle)
+    [0, 2, 1, 0, 2, 40],              // Move E along the road, 40 tiles
     [0, 0, 0, 0, 2, 3],               // Move N 3 tiles: beside the road, not on it
     [19, 0, 0, 0, 0, 0],              // Assemble catapult
-    [7, 0, 1, 0, 0, 0],               // Repeat from 1, once more
   ]);
   await handOut(builders, 3);
   let ready = false;
@@ -75,6 +72,11 @@ export default async function play(page) {
   const eng = await js('__tt.siege.list[0] && { slot: __tt.siege.list[0].slot, x: __tt.siege.list[0].x, y: __tt.siege.list[0].y, ready: __tt.siege.list[0].ready }');
   log(`   catapult ${JSON.stringify(eng)} at tick ${await js('__tt.world.tick')}; messages: ${await say()}`);
   if (!ready) { log('   the catapult was not finished'); return; }
+  // The builders' job would go on for ever: they become woodcutters (their card's count selects
+  // them, the Woodcutter card's Hand out gives it; they walk home first).
+  await js('__tt.shelf.selectFollowers(__tt.scrollId("Catapult builders"), false)'); await js('__tt.frames(3)');
+  await press(`.card[data-id="${await js('__tt.scrollId("Woodcutter")')}"] .hand`);
+  await js('__tt.select([])');
 
   // 3. Its crew: the weapon's line, "Crew's scroll", saved and handed to two workers.
   await js(`__tt.setCamera({ x: ${eng.x + 0.5}, y: ${eng.y + 2}, distance: 24, turn: 0, tilt: 45 })`); await js('__tt.frames(6)');
@@ -102,6 +104,8 @@ export default async function play(page) {
   let order = plan(keep[0], keep[1]);
   const sendRunner = async (o, n) => {
     await js(`__tt.selectEngine(${eng.slot})`); await js('__tt.frames(3)');
+    // The runner before carries its orders every round: back to waiting first.
+    if (n > 1 && await js('!document.querySelector(".en-back").hidden')) { await press('.en-back'); log(`   the old runner sent back to waiting`); }
     await press('.en-runner');
     await js(`(() => { const e = __tt.editor, k = e.model.lists[0].findIndex((s) => s[0] === 22); e.setOption(0, k, 0, ${o.dir}); e.setOption(0, k, 1, ${o.deg}); e.setOption(0, k, 2, ${o.strength}); e.setName('Runner ${n}'); })()`);
     if (n === 1) { await js('__tt.frames(10)'); await shot('play-3-runner-orders'); }

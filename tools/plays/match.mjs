@@ -1,9 +1,11 @@
 // A whole short match to its end, by the page's own controls (milestone 5), for tools/drive.mjs:
 //   MODE=win  node tools/drive.mjs tools/plays/match.mjs "http://127.0.0.1:5174/?seed=1"
 //   MODE=lose node tools/drive.mjs tools/plays/match.mjs "http://127.0.0.1:5174/?seed=1"
-// win: after five minutes of economy, an assault party of spearmen walks the road, fights the
-//   enemy's gate guards, breaks the enemy door, walks in and strikes the keep: standing there 30
-//   seconds with no enemy fighter left takes the keep.
+// win: after five minutes of economy (wanted numbers set on the shelf), an assault party of
+//   spearmen walks the road, fights the enemy's gate guards, breaks the enemy door, walks in and
+//   stands guard by the keep: standing there 30 seconds with no enemy fighter left takes it.
+//   (Jobs and rounds: hand weapons do nothing to the stone keep, so the party guards it instead of
+//   striking it; Guard here holds its place for good, so that round never ends.)
 // lose: the stand-in opponent only raids the door, so the player loses his own way: a catapult set
 //   up outside his own gate and aimed back at his own keep (a player may do that; nothing in the
 //   rules stops it) until the keep falls.
@@ -21,12 +23,13 @@ export default async function play(page) {
 
   async function writeScroll(name, steps) {
     await press('.card-new');
-    await js(`(() => { const e = __tt.editor; e.setName(${JSON.stringify(name)}); for (const s of ${JSON.stringify(steps)}) { const k = e.add(s[0]); for (let a = 0; a < 3; a++) if (s[1 + a]) e.setOption(0, k, a, s[1 + a]); if (s[4]) e.setLimit(0, k, s[4], s[5]); } })()`);
+    await press('.tpl-pop [data-k="-1"]'); // "New scroll": start from an empty list
+    await js(`(() => { const e = __tt.editor; e.setName(${JSON.stringify(name)}); for (const s of ${JSON.stringify(steps)}) { const k = e.add(s[0]); for (let a = 0; a < 3; a++) if (s[1 + a]) e.setOption(0, k, a, s[1 + a]); if (s[4]) e.setLimit(0, k, s[4], s[5]); else if (e.model.lists[0][k][4]) e.setLimit(0, k, 0, 0); } })()`);
     await press('.ed-save');
     return js(`__tt.scrollId(${JSON.stringify(name)})`);
   }
   async function handOut(id, n) {
-    await js(`(() => { const jobs = ['Woodcutter', 'Food gatherer', 'Stone hauler', 'Hut builder']; const all = __tt.list().filter((w) => jobs.includes(w.scroll) && !w.under).sort((a, b) => Math.hypot(a.x - ${gate[0]}, a.y - ${gate[1]}) - Math.hypot(b.x - ${gate[0]}, b.y - ${gate[1]})); return __tt.select(all.slice(0, ${n}).map((w) => w.slot)); })()`);
+    await js(`(() => { const jobs = ['Woodcutter', 'Farmer', 'Stone miner']; const all = __tt.list().filter((w) => jobs.includes(w.scroll) && !w.under).sort((a, b) => Math.hypot(a.x - ${gate[0]}, a.y - ${gate[1]}) - Math.hypot(b.x - ${gate[0]}, b.y - ${gate[1]})); return __tt.select(all.slice(0, ${n}).map((w) => w.slot)); })()`);
     await js('__tt.frames(3)');
     const got = await js('__tt.selected.length');
     await press(`.card[data-id="${id}"] .hand`);
@@ -34,6 +37,7 @@ export default async function play(page) {
     return got;
   }
 
+  for (const [job, n] of [['Farmer', 4], ['Woodcutter', 3], ['Stone miner', 2]]) await js(`__tt.setWant(${JSON.stringify(job)}, ${n})`);
   await run(6000, 20);
   log(`After five minutes (tick ${await js('__tt.world.tick')}): ${await js('__tt.list().length')} workers, stock ${JSON.stringify(await stock())}`);
 
@@ -41,15 +45,17 @@ export default async function play(page) {
     const e = await js('(() => { const c = __tt.world.castles[1]; return [c.gateX, c.gateY, c.x, c.y]; })()');
     const along = e[0] - gate[0] - 1;
     const id = await writeScroll('Assault', [
-      [1, 0, 0, 0, 0, 0],               // Go home (the walk starts at the gate)
-      [15, 1, 0, 0, 1, 120],            // Make spear, 6 s
-      [0, 2, 1, 0, 2, along],           // Move E along the road to the enemy gate
+      [15, 1, 0, 0, 1, 120],            // Make spear, 6 s (at the castle, where every round starts)
+      [0, 2, 1, 0, 2, along],           // Move E along the road to the enemy door
       [16, 0, 0, 0, 1, 200],            // Fight, 10 s
       [18, 0, 0, 0, 0, 0],              // Attack door
       [0, 2, 0, 0, 2, 4],               // Move E 4 tiles: through the broken door
-      [18, 2, 0, 0, 0, 0],              // Attack keep (they stand by it: holding it)
+      [17, 0, 0, 0, 0, 0],              // Guard here, by the keep: holding it
     ]);
-    const n = await handOut(id, 12);
+    const n = await handOut(id, 16);
+    // Jobs and rounds: the assault is a job like any other. Wanting 20 on it, workers coming home
+    // from the other jobs join it, and survivors go again, round after round.
+    await js('__tt.setWant("Assault", 20)');
     log(`Assault: ${n} workers; enemy gate at ${e[0]},${e[1]}, keep ${e[2]},${e[3]}`);
     let shown = false;
     for (let k = 0; k < 120 && !(await js('!!__tt.world.over')); k++) {

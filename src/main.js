@@ -19,7 +19,7 @@ import { applyCommand } from './sim/commands.js';
 import { W_NONE, W_DIG, DIG_NONE, BLAST_RADIUS_MAX } from './sim/constants.js';
 import { workerHandle, workerFromHandle } from './sim/workers.js';
 import { createTicker } from './ticker.js';
-import { createMatch } from './match.js';
+import { createMatch, scrollTemplates } from './match.js';
 import { createDemoBot } from './bots/demo.js';
 import { createRenderer, VIEW_CUT } from './render/renderer.js';
 import { createCamera, placeCamera, updateCamera, screenRay } from './render/camera.js';
@@ -38,11 +38,13 @@ import { createSiteLabels } from './ui/sites.js';
 import { createCastlePanels } from './ui/castle.js';
 import { createSiegePanel } from './ui/siege.js';
 import { createEndPanel } from './ui/endpanel.js';
+import { createTemplateChooser } from './ui/templates.js';
 import { groundTop } from './render/ground.js';
 import { handOut, setGate, shelfSlots } from './ui/orders.js';
 import { runPreview, workerStart, gateStart } from './ui/preview.js';
 import { toDef } from './ui/scroll-model.js';
 import { findScroll } from './sim/scrolls.js';
+import { createRoster, fillRoster } from './sim/roster.js';
 import { versionText } from './version.js';
 
 const BLAST_RADIUS = Math.min(4, BLAST_RADIUS_MAX);
@@ -143,14 +145,20 @@ const roster = createRosterPanel(hudRoot, {
 const castlePanels = createCastlePanels(hudRoot, panels.bar, { world, player: PLAYER, pic, focus: focusAt, cam, renderer });
 // The player's siege weapons: selecting one, its line, landing rings, messages (milestone 5).
 const siege = createSiegePanel(hudRoot, {
-  world, player: PLAYER, cam, renderer, pic, touch, selection,
+  world, player: PLAYER, cam, renderer, pic, touch, selection, issue,
   say: (text, x, y) => castlePanels.say(text, x, y),
   focus: focusAt,
   openRunner: ({ steps, name }) => openEditor({ mode: 'new', steps, name }),
 });
+// "New scroll": start from nothing or from a template worked out for this castle.
+const chooser = createTemplateChooser(hudRoot, {
+  templates: () => { const c = world.castles.find((k) => k.owner === PLAYER); return c ? scrollTemplates(world, c) : []; },
+  open: ({ steps, name, colour }) => openEditor({ mode: 'new', steps, name, colour }),
+});
 const shelf = createShelf(hudRoot, {
   ctx, selection, pic,
   edit: (o) => openEditor(o),
+  newScroll: (anchor) => { if (chooser.isOpen) chooser.close(); else chooser.show(anchor); },
   roster: () => { if (editor.isOpen) editor.close(); roster.toggle(); },
   select: selectSlots,
   dropTarget: cardTarget,
@@ -203,23 +211,34 @@ const endPanel = createEndPanel(hudRoot, {
 const area = createAreaView({ world, selection, renderer });
 const siteLabels = createSiteLabels(hudRoot, { world, player: PLAYER, cam });
 
-// The label over player 0's gate: the scroll new workers get.
+// The label over player 0's door (its home tile, where workers come out, unload and wait): how
+// many wait there with no job; with nobody waiting, the job new workers get if one is set on the
+// gate; else nothing. Counted a few times a second; written only when the words change.
 const myCastle = world.castles.find((c) => c.owner === PLAYER) || null;
 const gateLabel = createWorldLabel(hudRoot, 'gate-label');
-gateLabel.show(!!myCastle);
-let gateShown = null;
-function updateGateLabel(cssW, cssH) {
+const gateCounts = createRoster();
+let gateShown = null, gateCounted = -1e9;
+function updateGateLabel(now, cssW, cssH) {
   if (!myCastle) return;
-  const id = world.gateScroll[PLAYER];
-  const slot = id >= 0 ? findScroll(world, PLAYER, id) : -1;
-  const name = slot >= 0 ? world.scrolls[slot].name : null;
-  if (name !== gateShown) {
-    gateShown = name;
-    gateLabel.html(`${GATE_SVG}<span>new workers: <b>${name === null ? 'go home' : esc(name)}</b></span>`);
-    gateLabel.el.classList.toggle('none', name === null);
+  if (now - gateCounted > 250) {
+    gateCounted = now;
+    fillRoster(world, PLAYER, gateCounts);
+    const id = world.gateScroll[PLAYER];
+    const slot = id >= 0 ? findScroll(world, PLAYER, id) : -1;
+    const name = slot >= 0 ? world.scrolls[slot].name : null;
+    const n = gateCounts.idle;
+    const text = n > 0 ? `${n} waiting` : name !== null ? `new workers: ${name}` : '';
+    if (text !== gateShown) {
+      gateShown = text;
+      if (n > 0) gateLabel.html(`${pic('hood', 13)}<span><b>${n}</b> waiting</span>`);
+      else if (text) gateLabel.html(`${GATE_SVG}<span>new workers: <b>${esc(name)}</b></span>`);
+      gateLabel.el.classList.toggle('waiting', n > 0);
+      gateLabel.show(!!text);
+    }
   }
+  if (!gateShown) return;
   const gx = myCastle.gateX, gy = myCastle.gateY;
-  gateLabel.place(cam, gx + 0.5, gy + 0.5, world.top[gy * world.width + gx] + 4.2, cssW, cssH);
+  gateLabel.place(cam, gx + 0.5, gy + 0.5, world.top[gy * world.width + gx] + 3.2, cssW, cssH);
 }
 
 /** Is tile (x, y) the player's own keep or gate (for dropping a card on it)? */
@@ -247,7 +266,7 @@ function cardTarget(sx, sy, id) {
     return { kind: 'gate', text: `New workers get "${name}"` };
   }
   if (selection.size) return { kind: 'sel', text: `Give "${name}" to the ${selection.size} selected` };
-  return { kind: 'none', text: 'Drop it on a worker or on the gate, or select workers first' };
+  return { kind: 'none', text: 'Drop it on a worker or on the castle, or select workers first' };
 }
 
 /** A card dropped on the view: to the worker under it, the gate, or the selection. */
@@ -367,7 +386,8 @@ window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') && e.target.type !== 'range') return;
   if (e.code === 'Escape') {
     // The topmost thing goes first: the editor, then the roster, then the selection.
-    if (editor.isOpen) editor.close();
+    if (chooser.isOpen) chooser.close();
+    else if (editor.isOpen) editor.close();
     else if (roster.isOpen) roster.setOpen(false);
     else if (siege.selected >= 0) siege.select(-1);
     else selection.clear();
@@ -407,7 +427,7 @@ function frame(now) {
   castlePanels.update(now, cssW, cssH, renderer.pieces.takeEvents());
   siege.update(now, cssW, cssH);
   endPanel.update();
-  updateGateLabel(cssW, cssH);
+  updateGateLabel(now, cssW, cssH);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
 }
@@ -522,14 +542,21 @@ const api = {
     if (e < 0 || e >= en.count || !en.state[e]) return null;
     return projectPoint(cam.viewProj, en.x[e] + 0.5, en.y[e] + 0.5, world.top[en.y[e] * world.width + en.x[e]] + 1.9, r.width, r.height, P) ? [P[0], P[1]] : null;
   },
-  /** Player 0's named scrolls: [{ id, name, followers, stuck, gate }]. */
+  /** Player 0's named scrolls: [{ id, name, followers, stuck, want, gate }]. */
   get scrolls() {
     const c = shelf.counts;
     return shelfSlots(world, PLAYER).map((s) => ({
       id: world.scrolls[s].id, name: world.scrolls[s].name, followers: c.followers[s] || 0,
-      stuck: c.stuck[s] || 0, gate: world.gateScroll[PLAYER] === world.scrolls[s].id,
+      stuck: c.stuck[s] || 0, want: world.scrolls[s].want, gate: world.gateScroll[PLAYER] === world.scrolls[s].id,
     }));
   },
+  /** Sets how many workers job `name` wants (-1: not managed), as the card's control does. */
+  setWant(name, n) { return shelf.setWant(api.scrollId(name), n); },
+  /** "New scroll" from a template (its name; '' for an empty one), as the chooser does. */
+  newScroll(template = '') { chooser.show(shelf.element.querySelector('.card-new')); const k = chooser.names.indexOf(template); return chooser.choose(k); },
+  chooser,
+  /** The words on the label over the door. */
+  get doorLabel() { return gateShown; },
   /** The id of player 0's named scroll called `name`, or -1. */
   scrollId(name) {
     const s = shelfSlots(world, PLAYER).find((k) => world.scrolls[k].name === name);
@@ -551,7 +578,7 @@ const api = {
   /** Works out n previews of the editor's list at once: { ms (each, average), result }. */
   timePreview(n = 5) {
     const slots = selection.liveSlots();
-    const start = slots.length ? workerStart(world, slots[0]) : gateStart(world, PLAYER);
+    const start = gateStart(world, PLAYER); void slots;
     const def = toDef(editor.model);
     let r = null;
     const t0 = performance.now();

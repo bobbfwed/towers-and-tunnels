@@ -37,7 +37,7 @@ import {
 import { onFightStep } from '../sim/directives.js';
 import { DIRECTIVES } from '../sim/directive-table.js';
 import { stepBase, findScroll } from '../sim/scrolls.js';
-import { HOME_ORDER, SCROLL_RAW, FIGHT_NONE } from '../sim/workers.js';
+import { HOME_ORDER, SCROLL_RAW, FIGHT_NONE, HOME_NONE, HOME_RETRY, HOME_GAVE_UP } from '../sim/workers.js';
 import { createProgram, createBuffer, uniformLocations } from './gl.js';
 import { standHeight } from './standing.js';
 import { groundTop } from './ground.js';
@@ -123,16 +123,19 @@ const ICON_INDEX = Object.fromEntries(BADGE_ICONS.map((n, k) => [n, k]));
 const NO_ICON = -1;
 
 /**
- * The badge icon of worker i (an index in BADGE_ICONS), or NO_ICON: waiting at the gate, or a
- * worker with no brain. Halted beats everything; a worker walking home (the quick order, Go home,
- * an empty "when complete", or no scroll while the gate has none) shows the house. A worker with
- * no scroll while the gate has one takes that scroll on its next tick (the rules of milestone
- * 3), so it already shows the gate scroll's first step.
+ * The badge icon of worker i (an index in BADGE_ICONS), or NO_ICON: waiting at the castle with no
+ * job, or a worker with no brain. Halted beats everything. Jobs and rounds (PLAN section 2): a
+ * worker walking home for any reason (the end of its round, giving its round up, the quick order,
+ * a Go home step, a new job, no job) shows the house; one at home waiting to try its round again
+ * the hourglass. A worker with no scroll at home takes the gate's scroll on its next tick, so it
+ * already shows that scroll's first step.
  */
 export function workerIcon(world, i) {
   const ws = world.workers;
   if (ws.halted[i] !== 0) return ICON_INDEX.pause;
-  if (ws.homing[i] === HOME_ORDER || ws.homeward[i] !== 0) return ICON_INDEX.house;
+  const why = ws.homeWhy[i];
+  if (why === HOME_RETRY) return ICON_INDEX.hourglass;
+  if (why !== HOME_NONE || ws.homing[i] === HOME_ORDER || ws.homeward[i] !== 0) return ICON_INDEX.house;
   if (ws.idle[i] !== 0) return NO_ICON;
   let slot = ws.scroll[i];
   if (slot === SCROLL_RAW) return NO_ICON;
@@ -944,9 +947,11 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
       const stuck = !danger && ws.stuckTimer[i] > 0;
       const figurePx = FIGURE_HEIGHT * pxUnit / depth;
       const sel = selected !== null && i < selected.length && selected[i] !== 0;
-      // Close up everyone gets a badge, except a worker already showing "?" or "!".
+      // Close up everyone gets a badge, except a worker already showing "?" or "!"; one walking
+      // home after giving its round up shows the house beside its "?" (jobs and rounds).
       let icon = NO_ICON;
-      if (sel || i === hover || (figurePx > BADGE_ALL_PX && !danger && !stuck)) {
+      const gaveUp = stuck && ws.homeWhy[i] === HOME_GAVE_UP;
+      if (sel || i === hover || gaveUp || (figurePx > BADGE_ALL_PX && !danger && !stuck)) {
         // Defending itself (fighting, not on a Fight or Guard step): crossed blades.
         icon = ws.fight[i] !== FIGHT_NONE && !onFightStep(world, i) ? ICON_INDEX.blades : workerIcon(world, i);
       }

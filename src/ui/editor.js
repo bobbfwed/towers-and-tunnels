@@ -4,16 +4,21 @@
 //   - the main list as rows: a grip to drag the row elsewhere (and up and down buttons for
 //     fingers), the directive's icon and name, its options as chips, a remove button; a Repeat
 //     shows as a bracket down the side of the rows it covers, whose top end can be dragged;
-//   - the "when stuck" and "when complete" lists below (an empty "when complete" reads "go home");
+//   - jobs and rounds (PLAN section 2): the main list is "the way out and the work"; under it, in
+//     grey, what the rules do next (walks home the way it came, unloads, starts again); a gentle
+//     note on a last step that is not needed (Go home, a Repeat back to the first step) and on a
+//     round that never ends (a last Move with no limit);
+//   - the "when stuck" and "when complete" lists below;
 //   - at the side, two tabs: the palette of directives by category (tap adds to the list that
 //     has the focus, drag puts it at a place) and the options of the focused step (a compass
 //     turned with the camera for a direction, the resources, on or off, a number in seconds or
 //     tiles, "for ever" or a count for Repeat);
 //   - every step the rules would refuse is marked with a sentence; Save waits until the scroll is
 //     valid (checkModel, which is the rules' own checkScrollDef);
-//   - while it is open, the path preview: a dotted line on the ground where one worker following
-//     the list as it stands would walk in the next 30 seconds (preview.js, on a copy of the
-//     world), and an arrow on the ground for a focused direction.
+//   - while it is open, the path preview of one whole round: a dotted line on the ground where a
+//     worker following the list as it stands walks out from the door and works, then the way home
+//     in a lighter colour, and how the round ends (preview.js, on a copy of the world, up to 90
+//     seconds of the worker's time), and an arrow on the ground for a focused direction.
 // Everything the editor shows about a directive comes from the DIRECTIVES table. Saving goes
 // through orders.js (commands), after the "all followers or only the selected" question.
 
@@ -21,7 +26,7 @@ import { DIRECTIVES } from '../sim/directive-table.js';
 import {
   RESOURCES, MATERIALS, DIG_NEVER, DIR_DX, DIR_DY, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, BUILDINGS, TOOLS,
   TOOL_TIERS, SENSE_RADIUS, PIECES, DEFENCES, REPAIR_GROUPS,
-  SCROLL_COLOURS, NAME_MAX, MAX_SCROLLS, TICKS_PER_SECOND,
+  SCROLL_COLOURS, NAME_MAX, MAX_SCROLLS, TICKS_PER_SECOND, DIR_KEEP,
   HAND_WEAPONS, ATTACK_TARGETS, ENGINES, AMMUNITION, REINFORCE_WHAT, AIM_DEGREES_MAX, STRENGTH_MIN, STRENGTH_MAX,
 } from '../sim/constants.js';
 import { listEngines } from '../sim/roster.js';
@@ -36,12 +41,13 @@ import {
   createModel, modelFromRecord, toDef, addStep, removeStep, moveStep, setArg, setLimit,
   checkModel, argMax, argWords, limitWords, stepWords, secondsText, secondsToTicks, ticksToSeconds,
   screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, newName, copyName, stepLooks,
-  defenceName, defenceCost, repairName, degreesText, reinforceName,
+  defenceName, defenceCost, repairName, degreesText, reinforceName, roundNotes, ROUND_WORDS, KEEP_GOING,
+  GO_HOME_HINT, LIST_NAMES,
 } from './scroll-model.js';
 import { createAimView } from './aimview.js';
 import { projectPoint } from './labels.js';
 import { saveScroll, shelfNames } from './orders.js';
-import { createPreviewRun, workerStart, gateStart, sameStart, PV_WALK, PV_GATHER, PV_DIG, PV_STAND, END_WORDS } from './preview.js';
+import { createPreviewRun, gateStart, sameStart, PV_WALK, PV_GATHER, PV_DIG, PV_STAND, END_WORDS, PREVIEW_TICKS } from './preview.js';
 import { createWorldLabel } from './labels.js';
 import { ask } from './ask.js';
 import { esc } from './shelf.js';
@@ -53,6 +59,7 @@ const START_CHECK_MS = 400;        // how often the starting worker's place is l
 const ARROWS_MAX = 24;             // direction arrows drawn at most (one per selected worker)
 const DRAG_PX = 7;
 const KIND_RGB = [[255, 255, 255], [96, 214, 96], [222, 140, 58], [255, 208, 64]]; // walk, gather, dig, stand
+const BACK_RGB = [110, 185, 255];  // the way home: light blue, beside the way out
 const ACCENT = [240, 166, 58];
 const ARROW_SVG = '<svg class="arr" viewBox="-8 -8 16 16" aria-hidden="true"><path d="M0 -6.5 L5 -1 L1.8 -1 L1.8 6 L-1.8 6 L-1.8 -1 L-5 -1 Z"/></svg>';
 
@@ -110,7 +117,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
         <div class="ed-options" hidden></div>
       </div>
       <div class="ed-lists">
-        <div class="ed-list main" data-list="0"><h3>Steps <small class="ed-hint">drag the grip to reorder · × removes</small></h3><div class="rows"></div></div>
+        <div class="ed-list main" data-list="0"><h3>The way out and the work <small class="ed-hint">drag the grip to reorder · × removes</small></h3><div class="rows"></div><p class="ed-round"></p></div>
         <div class="ed-subs">
           <div class="ed-list stuck" data-list="1"><h3><span class="tri">▲</span> When stuck</h3><div class="rows"></div></div>
           <div class="ed-list done" data-list="2"><h3><span class="flag">⚑</span> When complete</h3><div class="rows"></div></div>
@@ -129,6 +136,9 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
   const listEls = [...el.querySelectorAll('.ed-list')];
   const rowsEls = listEls.map((l) => l.querySelector('.rows'));
   const listsBox = q('.ed-lists');
+  // (The words above come from scroll-model.js; set here, since the template was written first.)
+  q('.ed-list.main h3').firstChild.textContent = `${LIST_NAMES[0]} `;
+  q('.ed-round').textContent = ROUND_WORDS;
 
   const endLabel = createWorldLabel(root, 'pv-end');
   const marks = createMarkList(256), arrows = createMarkList(32);
@@ -145,7 +155,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
   paletteEl.innerHTML = '<p class="ed-tip">Tap to add to the focused list, or drag into place.</p>' + CATEGORIES.map((cat) => {
     const rows = DIRECTIVES.filter((r) => r.category === cat);
     if (!rows.length) return '';
-    return `<div class="pal-group cat-${cat}"><b>${CATEGORY_NAMES[cat] || cat}</b>${rows.map((r) => `<button type="button" class="pal cat-${r.category}" data-d="${r.id}" title="Add ${esc(r.name)}"><span class="ico">${pic(stepIcon(r.id, r.args[0] && r.args[0].kind === 'resource' ? 0 : 0, 2), 14)}</span>${esc(r.name)}</button>`).join('')}</div>`;
+    return `<div class="pal-group cat-${cat}"><b>${CATEGORY_NAMES[cat] || cat}</b>${rows.map((r) => `<button type="button" class="pal cat-${r.category}" data-d="${r.id}" title="${esc(r.key === 'home' ? `${r.name}: ${GO_HOME_HINT}` : `Add ${r.name}`)}"><span class="ico">${pic(stepIcon(r.id, r.args[0] && r.args[0].kind === 'resource' ? 0 : 0, 2), 14)}</span>${esc(r.name)}</button>`).join('')}</div>`;
   }).join('');
   // Directives in the table but in a category the palette does not know still appear.
   const unknown = DIRECTIVES.filter((r) => !CATEGORIES.includes(r.category));
@@ -156,7 +166,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
    * Opens the editor. mode 'new' (a new scroll on the shelf), 'edit' (scroll `id`), 'custom'
    * (one-off orders for the selection, starting from `id`'s steps if given).
    */
-  function openEditor({ mode: m = 'new', id = -1, steps = null, name = null } = {}) {
+  function openEditor({ mode: m = 'new', id = -1, steps = null, name = null, colour = null } = {}) {
     mode = m;
     editId = id;
     const slot = id >= 0 ? findScroll(world, player, id) : -1;
@@ -171,6 +181,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     if (steps) {
       model.lists[0] = steps.map((st) => st.slice());
       if (name) { const taken = shelfNames(world, player); model.name = taken.includes(name) ? copyName(name, taken) : name; }
+      if (colour !== null && colour >= 0 && colour < SCROLL_COLOURS) model.colour = colour;
     }
     original = JSON.stringify(model);
     focus = { list: 0, k: model.lists[0].length ? 0 : -1, arg: -1 };
@@ -237,6 +248,9 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     const cls = `chip kind-${arg.kind}${focus.k === k && focus.arg === a ? ' focus' : ''}`;
     switch (arg.kind) {
       case 'direction': return `<button type="button" class="${cls}" data-arg="${a}" data-dir="${v}" title="Direction">${ARROW_SVG}${DIR_NAMES[v]}</button>`;
+      case 'heading': return v === DIR_KEEP
+        ? `<button type="button" class="${cls} keep" data-arg="${a}" title="Keeps the way it faces">${KEEP_GOING}</button>`
+        : `<button type="button" class="${cls}" data-arg="${a}" data-dir="${v}" title="Direction">${ARROW_SVG}${DIR_NAMES[v]}</button>`;
       case 'flag': return `<button type="button" class="${cls}${v ? ' on' : ' off'}" data-arg="${a}" title="${esc(arg.name)}: ${v ? 'on' : 'off'}">${esc(v ? arg.name : `no ${arg.name}`)}</button>`;
       case 'resource': return `<button type="button" class="${cls}" data-arg="${a}" title="${esc(arg.name)}"><i class="dot res-${v}"></i>${esc(RESOURCES[v] ? RESOURCES[v].name : '?')}</button>`;
       case 'step': return `<button type="button" class="${cls} loop" data-arg="${a}" title="Go back to this step">from ${v + 1}</button>`;
@@ -260,7 +274,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     }
   }
 
-  function rowHtml(l, step, k, problem) {
+  function rowHtml(l, step, k, problem, roundNote = null) {
     const row = DIRECTIVES[step[0]];
     if (!row) return `<div class="row bad" data-k="${k}"><span class="grip">⋮⋮</span><span class="num">${k + 1}</span><span class="dname">?</span><span class="row-btns"><button type="button" class="rm" title="Remove">×</button></span><div class="problem">${esc(problem || '')}</div></div>`;
     const focused = focus.list === l && focus.k === k;
@@ -276,16 +290,18 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       <span class="chips">${chips}</span>
       <span class="row-btns"><button type="button" class="mv up" title="Move up" aria-label="Move up"${k === 0 ? ' disabled' : ''}>▲</button><button type="button" class="mv down" title="Move down" aria-label="Move down">▼</button><button type="button" class="rm" title="Remove" aria-label="Remove">×</button></span>
       ${stepLooks(step) ? `<div class="note">notices one within ${SENSE_RADIUS} tiles</div>` : ''}
+      ${roundNote ? `<div class="note round-note">${esc(roundNote)}</div>` : ''}
       ${problem ? `<div class="problem">${esc(problem)}</div>` : ''}</div>`;
   }
 
   function renderLists() {
     check = checkModel(model);
+    const notes = roundNotes(model);
     for (let l = 0; l < 3; l++) {
       const list = model.lists[l];
-      let html = list.map((s, k) => rowHtml(l, s, k, check.steps[l][k])).join('');
+      let html = list.map((s, k) => rowHtml(l, s, k, check.steps[l][k], l === 0 ? notes[k] : null)).join('');
       if (check.lists[l]) html += `<div class="list-problem">${esc(check.lists[l])}</div>`;
-      if (!list.length) html += `<div class="empty">${l === 2 ? 'go home, then the gate\'s scroll' : l === 1 ? 'nothing: turns round and paces' : 'no steps yet: the gate\'s scroll'}</div>`;
+      if (!list.length) html += `<div class="empty">${l === 2 ? 'nothing more: it walks home' : l === 1 ? 'walks home and starts the round again' : 'no steps yet: add the way out, then the work'}</div>`;
       html += `<div class="add-here${focus.list === l ? ' focus' : ''}">+ ${focus.list === l ? 'tap a directive to add it here' : 'add here'}</div>`;
       rowsEls[l].innerHTML = html;
       listEls[l].classList.toggle('focus', focus.list === l);
@@ -389,9 +405,13 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
         case 'direction':
           html += `<div class="rose" data-arg="${a}"><span class="rose-me">${pic('hood', 18)}</span>${DIR_NAMES.map((n, d) => `<button type="button" class="rose-dir${d === v ? ' on' : ''}" data-v="${d}" data-dir="${d}" title="${n}">${ARROW_SVG}<b>${n}</b></button>`).join('')}</div><small class="rose-up"></small>`;
           break;
+        case 'heading':
+          // The eight directions round a centre choice, "keep going": the worker does not turn.
+          html += `<div class="rose" data-arg="${a}"><button type="button" class="rose-keep${v === DIR_KEEP ? ' on' : ''}" data-v="${DIR_KEEP}" title="Keep going: it does not turn">${pic('hood', 16)}<b>keep<br>going</b></button>${DIR_NAMES.map((n, d) => `<button type="button" class="rose-dir${d === v ? ' on' : ''}" data-v="${d}" data-dir="${d}" title="${n}">${ARROW_SVG}<b>${n}</b></button>`).join('')}</div><small class="rose-up"></small>`;
+          break;
         case 'flag':
           html += `<button type="button" class="toggle${v ? ' on' : ''}" data-v="${v ? 0 : 1}"><span class="knob"></span>${v ? 'On' : 'Off'}</button>`;
-          if (arg.name === 'follow path') html += '<small>keeps to roads where one goes the way it faces</small>';
+          if (arg.name === 'follow path') html += '<small>keeps to roads where one goes the way it faces; with "keep going", along the road it is on</small>';
           break;
         case 'resource':
           html += `<div class="choices">${RESOURCES.map((r, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(RES_ICONS[i] || 'basket', 14)}${esc(r.name)}</button>`).join('')}</div>`;
@@ -437,10 +457,10 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
           break;
         case 'target':
           html += `<div class="choices col">${ATTACK_TARGETS.map((t, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(TARGET_ICONS[i] || 'attack', 16)}<span><b>${esc(t[0].toUpperCase() + t.slice(1))}</b></span></button>`).join('')}</div>`;
-          html += `<small>the nearest enemy one within ${SENSE_RADIUS} tiles; the step ends when there is none</small>`;
+          html += `<small>the nearest enemy one within ${SENSE_RADIUS} tiles; the step ends when there is none. Spears, swords and bare hands harm only wooden pieces (doors, palisades); stone needs siege weapons</small>`;
           break;
         case 'engine':
-          html += `<div class="choices col">${ENGINES.map((e, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(ENGINE_ICONS[i] || 'catapult', 16)}<span><b>${esc(e.name[0].toUpperCase() + e.name.slice(1))}</b><small>${esc(costWords(e.cost))} · throws ${e.rangeMin} to ${e.rangeMax} tiles · crew of ${e.crew}</small></span></button>`).join('')}</div>`;
+          html += `<div class="choices col">${ENGINES.map((e, i) => `<button type="button" class="${i === v ? 'on' : ''}" data-v="${i}">${pic(ENGINE_ICONS[i] || 'catapult', 16)}<span><b>${esc(e.name[0].toUpperCase() + e.name.slice(1))}</b><small>${esc(costWords(e.cost))} · crew of ${e.crew}</small></span></button>`).join('')}</div>`;
           html += '<small>it goes where the worker stands; others carrying what it needs join it</small>';
           break;
         case 'ammo':
@@ -464,13 +484,14 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       html += `<div class="opt lim${f}" data-arg="3"><h4>Limit</h4><div class="choices">${row.limits.map((kd) => `<button type="button" class="${kd === kind ? 'on' : ''}" data-limit="${kd}">${kd === LIMIT_NONE ? 'none' : kd === LIMIT_TICKS ? 'time' : 'distance'}</button>`).join('')}</div>`;
       if (kind === LIMIT_TICKS) {
         html += `<div class="num-row"><button type="button" class="nb" data-step="-1">−</button><input type="number" class="num-in" data-num="limit" min="0.05" step="0.5" value="${ticksToSeconds(step[5])}"><button type="button" class="nb" data-step="1">+</button><span>seconds</span></div>
-          <div class="choices presets">${[5, 10, 30, 60].map((s) => `<button type="button" data-preset="${s * TICKS_PER_SECOND}">${s} s</button>`).join('')}</div>`;
+          <div class="choices presets">${[2, 4, 6, 10, 30].map((s) => `<button type="button" data-preset="${s * TICKS_PER_SECOND}">${s} s</button>`).join('')}</div>`;
       } else if (kind === LIMIT_TILES) {
         html += `<div class="num-row"><button type="button" class="nb" data-step="-1">−</button><input type="number" class="num-in" data-num="limit" min="1" step="1" value="${step[5]}"><button type="button" class="nb" data-step="1">+</button><span>tiles</span></div>
           <div class="choices presets">${[3, 5, 10, 20].map((s) => `<button type="button" data-preset="${s}">${s}</button>`).join('')}</div>`;
-      } else html += `<small>${row.category === 'move' && row.args.some((x) => x.kind === 'direction') ? 'no limit: turns that way and the next step walks on' : 'ends by itself'}</small>`;
+      } else html += `<small>${row.key === 'move' ? 'no limit: turns that way and the next step walks on; as the last step it walks on for ever' : row.key === 'home' ? 'ends at home' : 'ends by itself'}</small>`;
       html += '</div>';
     }
+    if (row.key === 'home') html += `<div class="opt"><small>${esc(GO_HOME_HINT[0].toUpperCase() + GO_HOME_HINT.slice(1))}.</small></div>`;
     if (check.steps[focus.list][k]) html += `<div class="opt-problem">${esc(check.steps[focus.list][k])}</div>`;
     optionsEl.innerHTML = html;
     const rose = optionsEl.querySelector('.rose');
@@ -498,7 +519,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       <div class="opt aim-str${f(2)}" data-arg="2"><h4>Strength <b class="aim-val">${str}</b></h4>
         <input type="range" class="aim-range" min="${STRENGTH_MIN}" max="${STRENGTH_MAX}" step="1" value="${str}" aria-label="Strength">
         <div class="num-row aim-steps"><button type="button" class="nb" data-step="-10" title="10 weaker">−10</button><button type="button" class="nb" data-step="-1" title="1 weaker">−1</button><button type="button" class="nb" data-step="1" title="1 stronger">+1</button><button type="button" class="nb" data-step="10" title="10 stronger">+10</button></div>
-        <small>${ENGINES.map((e) => `${e.name} ${e.rangeMin} to ${e.rangeMax} tiles`).join(' · ')}, as ordered. Each weapon throws a little differently: watch where its shots land.</small></div>`;
+        <small>Each weapon throws a little differently: watch where its shots land, and send new orders.</small></div>`;
   }
 
   /** The degrees dial: a fan from 22° left to 22° right (drawn three times as wide) and a needle. */
@@ -900,9 +921,10 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     preview = null;
   }
 
+  // Every round starts at the door, so the preview does too (a worker given the list elsewhere
+  // first walks home).
   function currentStart() {
-    const slots = selection.liveSlots();
-    return slots.length ? workerStart(world, slots[0]) : gateStart(world, player);
+    return gateStart(world, player);
   }
 
   function updatePreview(now) {
@@ -932,7 +954,11 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     }
   }
 
-  /** Builds the dotted line from a preview result and hands it to the trail layer (null: none). */
+  /**
+   * Builds the dotted line of a preview round from its result and hands it to the trail layer
+   * (null: none): the way out in white (gathering green, digging brown, standing yellow), the way
+   * home lighter and thinner, a ring where it started, and a mark where it ended.
+   */
   function showPreview(r) {
     previewResult = r;
     marks.clear();
@@ -947,41 +973,55 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     const hs = new Float32Array(r.n);
     for (let k = 0; k < r.n; k++) hs[k] = at(k);
     marks.push(r.x[0] + 0.5, r.y[0] + 0.5, hs[0], 1, 0, 1.1, 1.1, SHAPE_RING, [255, 255, 255], 0.95);
-    for (let k = 1; k < r.n; k++) {
-      const dx = r.x[k] - r.x[k - 1], dy = r.y[k] - r.y[k - 1];
-      if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && (dx || dy)) {
-        const kind = r.kind[k] === PV_DIG ? PV_DIG : PV_WALK;
-        marks.push(r.x[k - 1] + 0.5 + dx / 2, r.y[k - 1] + 0.5 + dy / 2, (hs[k] + hs[k - 1]) / 2, 1, 0, 0.24, 0.24, SHAPE_DOT, KIND_RGB[kind], 0.9);
+    // The way home first, so the way out is drawn over it where they share tiles.
+    for (let pass = 1; pass >= 0; pass--) {
+      for (let k = 1; k < r.n; k++) {
+        if (r.back[k] !== pass) continue;
+        const dx = r.x[k] - r.x[k - 1], dy = r.y[k] - r.y[k - 1];
+        const side = pass ? 0.3 : 0; // the way home a little to the side, so both show
+        if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && (dx || dy)) {
+          const kind = r.kind[k] === PV_DIG ? PV_DIG : PV_WALK;
+          marks.push(r.x[k - 1] + 0.5 + dx / 2 - dy * side, r.y[k - 1] + 0.5 + dy / 2 + dx * side, (hs[k] + hs[k - 1]) / 2, 1, 0, pass ? 0.18 : 0.24, pass ? 0.18 : 0.24, SHAPE_DOT, pass ? BACK_RGB : KIND_RGB[kind], pass ? 0.75 : 0.9);
+        }
+        const kind = r.kind[k];
+        const size = pass ? 0.26 : kind === PV_WALK ? 0.36 : 0.46 + Math.min(0.42, r.stood[k] / 240);
+        marks.push(r.x[k] + 0.5 - dy * side, r.y[k] + 0.5 + dx * side, hs[k], 1, 0, size, size, SHAPE_DOT, pass && kind === PV_WALK ? BACK_RGB : KIND_RGB[kind], pass ? 0.8 : 1);
       }
     }
-    for (let k = 1; k < r.n; k++) {
-      const kind = r.kind[k];
-      const size = kind === PV_WALK ? 0.36 : 0.46 + Math.min(0.42, r.stood[k] / 240);
-      marks.push(r.x[k] + 0.5, r.y[k] + 0.5, hs[k], 1, 0, size, size, SHAPE_DOT, KIND_RGB[kind], 1);
-    }
     const e = r.n - 1, ex = r.x[e] + 0.5, ey = r.y[e] + 0.5, ez = hs[e];
+    if (r.gaveAt >= 0) marks.push(r.x[r.gaveAt] + 0.5, r.y[r.gaveAt] + 0.5, hs[r.gaveAt], 1, 0, 1.3, 1.3, SHAPE_RING, [255, 136, 48]);
     if (r.end === 'walking') marks.push(ex + DIR_DX[r.endDir] * 0.6, ey + DIR_DY[r.endDir] * 0.6, ez, DIR_DX[r.endDir], DIR_DY[r.endDir], 1.3, 1.0, SHAPE_ARROW, [255, 255, 255]);
     else if (r.end === 'stuck') marks.push(ex, ey, ez, 1, 0, 1.3, 1.3, SHAPE_RING, [255, 136, 48]);
-    else if (r.end === 'home' || r.end === 'working') marks.push(ex, ey, ez, 1, 0, 1.0, 1.0, SHAPE_SQUARE, r.end === 'home' ? [96, 200, 255] : [255, 208, 64]);
+    else if (r.end === 'home' || r.end === 'working' || r.end === 'gaveup') marks.push(ex, ey, ez, 1, 0, 1.0, 1.0, SHAPE_SQUARE, r.end === 'working' ? [255, 208, 64] : r.end === 'gaveup' ? [255, 136, 48] : [96, 200, 255]);
     else marks.push(ex, ey, ez, 1, 0, 1.3, 1.3, SHAPE_CROSS, [240, 64, 52]);
     renderer.trail.setFixed(marks);
     previewShown = true;
-    endLabel.html(`<span class="pv-${r.end}">${esc(END_WORDS[r.end])}</span>`);
+    const secs = secondsText(r.ticks || PREVIEW_TICKS);
+    const gave = r.gaveStep >= 0 ? `step ${r.gaveStep + 1}${r.gaveList ? (r.gaveList === 1 ? ' of "when stuck"' : ' of "when complete"') : ''}` : '';
+    const endWords = {
+      home: r.carried > 0 ? `home, unloads ${r.carried} ${RESOURCES[r.carriedRes] ? RESOURCES[r.carriedRes].name : ''}` : 'home, nothing to unload',
+      gaveup: `gave up at ${gave}, home`,
+      stuck: 'stuck on the way home',
+      working: `still at work after ${secs} s`, walking: `still walking after ${secs} s`,
+      fell: 'falls to its death', drowned: 'drowns', lost: 'is lost',
+    }[r.end] || END_WORDS[r.end];
+    endLabel.html(`<span class="pv-${r.end}">${esc(r.end === 'home' ? END_WORDS.home : r.end === 'gaveup' ? 'gave up' : endWords)}</span>`);
     endLabel.show(true);
     endLabel.anchor = [ex, ey, ez + 0.9];
-    // A line in the panel: how far, how long at work, how it ends.
+    // A line in the panel: the way out, the work, the way home, how the round ends.
     let gather = 0, dig = 0, stand = 0;
     for (let k = 0; k < r.n; k++) {
       if (r.kind[k] === PV_GATHER) gather += r.stood[k];
       else if (r.kind[k] === PV_DIG) dig += r.stood[k];
       else if (r.kind[k] === PV_STAND) stand += r.stood[k];
     }
-    const parts = [`${r.n - 1} tiles`];
+    const parts = [`${r.outTiles} tiles out`];
     if (gather) parts.push(`gathers ${secondsText(gather)} s`);
     if (dig) parts.push(`digs ${secondsText(dig)} s`);
     if (stand > 40) parts.push(`stands ${secondsText(stand)} s`);
-    const ends = { walking: 'still walking', working: 'still at work', stuck: 'ends stuck', fell: 'falls to its death', drowned: 'drowns', home: 'comes home', lost: 'is lost' }[r.end];
-    noteEl.innerHTML = `<b>Next 30 s</b> ${previewStart && selection.size ? 'for the first selected' : 'for a new worker'}: ${esc(parts.join(' · '))} · <span class="pv-${r.end}">${ends}</span>`;
+    if (r.homeTiles) parts.push(`${r.homeTiles} tiles home`);
+    const round = r.end === 'home' || r.end === 'gaveup' ? ` · about ${Math.round(r.ticks / TICKS_PER_SECOND)} s a round` : '';
+    noteEl.innerHTML = `<b>One round</b> from the door: ${esc(parts.join(' · '))} · <span class="pv-${r.end}">${esc(endWords)}</span>${round}`;
   }
 
   /** The direction arrow(s) on the ground for the focused step's direction (moving part). */
@@ -990,10 +1030,10 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     let dirArg = -1;
     if (step && DIRECTIVES[step[0]]) {
       const args = DIRECTIVES[step[0]].args;
-      dirArg = args.findIndex((a) => a.kind === 'direction');
+      dirArg = args.findIndex((a) => a.kind === 'direction' || a.kind === 'heading');
       // The arrow shows while the direction chooser is open, or a row with a direction has the focus.
     }
-    const want = dirArg >= 0;
+    const want = dirArg >= 0 && step[1 + dirArg] < 8;
     if (!want) { if (arrowsOn) { renderer.trail.setMoving(null); arrowsOn = false; } return; }
     const d = step[1 + dirArg];
     arrows.clear();

@@ -147,12 +147,12 @@ test('where a shot landed, in words: the eight directions and in between', () =>
   assert.equal(durationWords(15000), '12 min 30 s');
 });
 
-test('a runner\'s scroll: two legs from the gate toward the weapon, its present orders, home; valid', () => {
+test('a runner\'s job (jobs and rounds): two legs from the door toward the weapon, then its present orders; valid', () => {
   const e = { kind: 0, x: 80, y: 70, dir: 2, degrees: -3, strength: 72 };
   const steps = runnerSteps(e, 51, 80);
   assert.ok(checkScrollDef({ name: 'Runner', colour: 0, custom: false, main: steps, stuck: [], done: [] }));
-  assert.deepEqual(steps.at(-2).slice(0, 4), [D_ORDERS, 2, -3, 72]);
-  assert.equal(DIRECTIVES[steps.at(-1)[0]].key, 'home');
+  assert.ok(steps.slice(0, -1).every((st) => DIRECTIVES[st[0]].key === 'move'), 'the way out');
+  assert.deepEqual(steps.at(-1).slice(0, 4), [D_ORDERS, 2, -3, 72], 'and the work: no Go home at the end');
   assert.equal(weaponName(1, 2), 'Trebuchet 2');
 });
 
@@ -165,18 +165,16 @@ test('the end of a match in words', () => {
   assert.equal(endWords({ over: null, castles: [] }, 0), null);
 });
 
-test('a crew\'s scroll for a weapon in the field: home, the walk to it, fire, fetch shot, back, supply, again; valid', async () => {
-  const { crewSteps } = await import('../src/ui/siege.js');
-  const { D_HOME, D_FIRE, D_SUPPLY, D_REPEAT, D_MAKE_AMMO, D_MOVE } = await import('../src/sim/directive-table.js');
+test('a crew\'s job for a weapon in the field (jobs and rounds): shot made at the castle, the walk to it, supply, fire; valid', async () => {
+  const { crewSteps, runnerSlots } = await import('../src/ui/siege.js');
+  const { D_FIRE, D_SUPPLY, D_MAKE_AMMO, D_MOVE, D_HOME, D_REPEAT } = await import('../src/sim/directive-table.js');
   const e = { kind: 0, x: 72, y: 77, dir: 2, degrees: 0, strength: 50 };
   const steps = crewSteps(e, 51, 80);
   assert.ok(checkScrollDef({ name: 'Crew', colour: 0, custom: false, main: steps, stuck: [], done: [] }));
-  assert.equal(steps[0][0], D_HOME);
-  const fire = steps.findIndex((s) => s[0] === D_FIRE);
-  assert.ok(steps.slice(1, fire).every((s) => s[0] === D_MOVE) && fire > 1, 'the walk comes before Fire');
-  assert.deepEqual(steps.slice(fire + 1, fire + 3).map((s) => s[0]), [D_HOME, D_MAKE_AMMO]);
-  assert.equal(steps.at(-2)[0], D_SUPPLY);
-  assert.deepEqual(steps.at(-1).slice(0, 2), [D_REPEAT, fire], 'the loop goes back to Fire');
-  // The runner's scroll starts at home too.
-  assert.equal(runnerSteps(e, 51, 80)[0][0], D_HOME);
+  assert.equal(steps[0][0], D_MAKE_AMMO, 'shot made at the castle, where every round starts');
+  const supply = steps.findIndex((st) => st[0] === D_SUPPLY);
+  assert.ok(steps.slice(1, supply).every((st) => st[0] === D_MOVE) && supply > 1, 'the walk comes before Supply');
+  assert.equal(steps.at(-1)[0], D_FIRE, 'Fire until the ammunition is gone, last');
+  assert.ok(!steps.some((st) => st[0] === D_HOME || st[0] === D_REPEAT), 'no Go home, no Repeat: the rounds do that');
+  assert.equal(typeof runnerSlots, 'function');
 });

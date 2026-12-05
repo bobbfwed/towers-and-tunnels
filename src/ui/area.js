@@ -5,10 +5,13 @@
 // with a thin line from the worker to what it walks toward (sensedTarget). Both go into the
 // trail layer's area part: no draw call of their own. They are rebuilt only when the worker's
 // tile, its step or its target changes.
+// Jobs and rounds (PLAN section 2): for that one selected worker, also its way home: the steps it
+// remembers since it left the castle (trailTiles), as light dots, the way it will walk back.
 
-import { SENSE_RADIUS, W_NONE } from '../sim/constants.js';
+import { SENSE_RADIUS, W_NONE, TRAIL_MAX } from '../sim/constants.js';
 import { stepBase } from '../sim/scrolls.js';
-import { sensedTarget } from '../sim/roster.js';
+import { sensedTarget, trailTiles } from '../sim/roster.js';
+import { HOME_GO_STEP } from '../sim/workers.js';
 import { STEP_SIZE } from '../sim/constants.js';
 import { standHeight } from '../render/standing.js';
 import { createMarkList, SHAPE_DOT, SHAPE_RING } from '../render/trail.js';
@@ -16,14 +19,16 @@ import { stepLooks } from './scroll-model.js';
 
 const EDGE_SPACING = 0.5;   // tiles between the dots of the outline
 const LINE_SPACING = 0.45;  // tiles between the dots of the line to the target
-const EDGE_RGB = [255, 255, 255], LINE_RGB = [255, 214, 90];
+const EDGE_RGB = [255, 255, 255], LINE_RGB = [255, 214, 90], HOME_RGB = [150, 205, 255];
+const TRAIL_SHOWN = 300;    // the last this many tiles of the way home are drawn
 
 /**
  * world, selection, renderer (its trail layer). Call update() once a frame; it writes to the
  * trail layer only when what it shows changes.
  */
 export function createAreaView({ world, selection, renderer }) {
-  const marks = createMarkList(160);
+  const marks = createMarkList(160 + TRAIL_SHOWN);
+  const tiles = new Int32Array(TRAIL_MAX + 1);
   const G = new Float64Array(3), target = { kind: 0, x: 0, y: 0, z: 0 };
   let shownKey = '', shown = false;
 
@@ -31,7 +36,8 @@ export function createAreaView({ world, selection, renderer }) {
   function lookingStep(i) {
     const ws = world.workers;
     const s = ws.scroll[i];
-    if (s < 0 || ws.idle[i] || ws.homeward[i] || ws.halted[i]) return null;
+    // (Walking home, or waiting to try again: on no step, whatever step number it keeps.)
+    if (s < 0 || ws.idle[i] || ws.homeward[i] || ws.halted[i] || (ws.homeWhy[i] !== 0 && ws.homeWhy[i] !== HOME_GO_STEP)) return null;
     const sc = world.scrolls[s], l = ws.list[i], k = ws.step[i];
     if (!sc || k >= sc.len[l]) return null;
     const b = stepBase(l, k);
@@ -55,12 +61,24 @@ export function createAreaView({ world, selection, renderer }) {
     if (selection.size !== 1) { clear(); return; }
     const i = selection.liveSlots()[0];
     const ws = world.workers;
-    if (i === undefined || ws.state[i] === W_NONE || !lookingStep(i)) { clear(); return; }
-    const t = sensedTarget(world, i, target);
-    const key = `${i}:${ws.x[i]},${ws.y[i]},${ws.z[i]}:${ws.list[i]}.${ws.step[i]}:${t ? `${t.kind}@${t.x},${t.y},${t.z}` : '-'}`;
+    if (i === undefined || ws.state[i] === W_NONE) { clear(); return; }
+    const looks = !!lookingStep(i), trail = ws.trailLen[i];
+    if (!looks && trail === 0) { clear(); return; }
+    const t = looks ? sensedTarget(world, i, target) : null;
+    const key = `${i}:${ws.x[i]},${ws.y[i]},${ws.z[i]}:${ws.list[i]}.${ws.step[i]}:${looks}:${trail}:${t ? `${t.kind}@${t.x},${t.y},${t.z}` : '-'}`;
     if (key === shownKey) return;
     shownKey = key;
     marks.clear();
+    // The way home: the remembered steps, from the worker back toward the castle (on the ground's
+    // top; a tunnel's way shows on the ground above it).
+    if (trail > 0) {
+      const n = trailTiles(world, i, tiles), W = world.width, top = world.top;
+      for (let k = n - 2; k >= Math.max(0, n - 1 - TRAIL_SHOWN); k--) {
+        const tx = tiles[k] % W, ty = (tiles[k] / W) | 0;
+        marks.push(tx + 0.5, ty + 0.5, heightAt(tx + 0.5, ty + 0.5, top[tiles[k]] + 1), 1, 0, 0.2, 0.2, SHAPE_DOT, HOME_RGB, 0.7);
+      }
+    }
+    if (!looks) { renderer.trail.setArea(marks); shown = true; return; }
     const x0 = ws.x[i] - SENSE_RADIUS, y0 = ws.y[i] - SENSE_RADIUS, side = 2 * SENSE_RADIUS + 1, z = ws.z[i];
     // The outline: the edge of the square of tiles the worker looks over.
     for (let d = 0; d <= side; d += EDGE_SPACING) {

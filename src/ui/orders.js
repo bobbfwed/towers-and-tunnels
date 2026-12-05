@@ -3,7 +3,7 @@
 // ctx.issue(command), the page's one door into the world; the world is only read (for names and
 // the id a new scroll got). Kept free of the DOM so the whole exchange can be tested in Node.
 
-import { W_NONE } from '../sim/constants.js';
+import { W_NONE, WANT_UNMANAGED, WANT_MAX } from '../sim/constants.js';
 import { findScroll } from '../sim/scrolls.js';
 import { workerHandle } from '../sim/workers.js';
 import { toDef, copyName, modelFromRecord } from './scroll-model.js';
@@ -33,7 +33,16 @@ export function setGate(ctx, id) {
   return ctx.issue({ t: 'gate', p: ctx.player, id });
 }
 
-/** Deletes scroll `id`; its followers go home. */
+/**
+ * Sets how many workers job `id` wants (jobs and rounds): n -1 (not managed) to WANT_MAX, kept in
+ * that range. Workers change job when they come home, to the job shortest of its wanted number.
+ */
+export function setWant(ctx, id, n) {
+  const v = Math.max(WANT_UNMANAGED, Math.min(WANT_MAX, Math.round(Number(n)) || 0));
+  return ctx.issue({ t: 'want', p: ctx.player, id, n: v });
+}
+
+/** Deletes scroll `id`; its followers walk home and wait there with no job. */
 export function deleteScroll(ctx, id) {
   return ctx.issue({ t: 'deleteScroll', p: ctx.player, id });
 }

@@ -167,6 +167,9 @@ test('a worker\'s badge: its step, the house going home, the pause sign when hal
   applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'Wood', colour: 0, main: [[D_COLLECT, 0, 0, 0, 0, 0]] } });
   const h = workerHandle(w, i);
   applyCommand(w, { t: 'assign', p: 0, id: w.lastScrollId, workers: [h] });
+  // Jobs and rounds: given a job away from home, it walks home first (the house), then starts.
+  assert.equal(BADGE_ICONS[workerIcon(w, i)], 'house', 'a new job away from home: walking home first');
+  w.workers.homeWhy[i] = 0; // (as the rules leave it once home and on its first step)
   assert.equal(BADGE_ICONS[workerIcon(w, i)], 'axe');
   applyCommand(w, { t: 'quick', p: 0, workers: [h], order: 'halt' });
   assert.equal(BADGE_ICONS[workerIcon(w, i)], 'pause');
@@ -174,7 +177,7 @@ test('a worker\'s badge: its step, the house going home, the pause sign when hal
   assert.equal(BADGE_ICONS[workerIcon(w, i)], 'house');
   applyCommand(w, { t: 'assign', p: 0, id: -1, workers: [h] });
   assert.equal(BADGE_ICONS[workerIcon(w, i)], 'house', 'no scroll: on its way home');
-  w.workers.homeward[i] = 0; w.workers.idle[i] = 1; // (as the rules leave it once home)
+  w.workers.homeward[i] = 0; w.workers.idle[i] = 1; w.workers.homeWhy[i] = 0; // (as the rules leave it once home)
   assert.equal(workerIcon(w, i), -1, 'idle at home: no badge');
 });
 
@@ -196,7 +199,7 @@ test('every resource, building and tool has a picture on the sheet', async () =>
   assert.equal(new Set(RESOURCE_ICONS).size, RESOURCES.length, 'each resource its own picture');
 });
 
-test('a worker\'s badge under the rules of milestone 3', () => {
+test('a worker\'s badge under the rules of milestone 3 and of jobs and rounds', async () => {
   const w = createWorld(32, 32);
   for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) for (let z = 1; z <= 10; z++) w.cells[(y * 32 + x) * 48 + z] = 2;
   finishBulk(w);
@@ -209,17 +212,32 @@ test('a worker\'s badge under the rules of milestone 3', () => {
   applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'Smelt', colour: 0, main: [[D_SMELT, 0, 0, 0, 0, 0], [D_MAKE_TOOL, 1, 0, 0, 0, 0]] } });
   const smelt = w.lastScrollId;
   applyCommand(w, { t: 'assign', p: 0, id: build, workers: [h] });
+  assert.equal(icon(), 'house', 'walking home to start it');
+  w.workers.homeWhy[i] = 0; // (as the rules leave it once home)
   assert.equal(icon(), 'hammer', 'Build');
   applyCommand(w, { t: 'assign', p: 0, id: smelt, workers: [h] });
+  w.workers.homeWhy[i] = 0;
   assert.equal(icon(), 'furnace', 'Smelt iron');
   w.workers.step[i] = 1;
   assert.equal(icon(), 'toolMake', 'Make tool');
   // No scroll and no gate scroll: on its way home.
   applyCommand(w, { t: 'assign', p: 0, id: -1, workers: [h] });
   assert.equal(icon(), 'house');
-  // No scroll but a gate scroll: it takes that on its next tick, so it shows its first step.
-  applyCommand(w, { t: 'gate', p: 0, id: build });
-  assert.equal(icon(), 'hammer');
+  // No scroll but a gate scroll (jobs and rounds): it walks home first, then takes that scroll
+  // and shows its first step.
+  applyCommand(w, { t: 'createScroll', p: 0, scroll: { name: 'Walk', colour: 0, main: [[D_MOVE, 0, 0, 0, LIMIT_TICKS, 80]] } });
+  applyCommand(w, { t: 'gate', p: 0, id: w.lastScrollId });
+  assert.equal(icon(), 'house', 'walking home first');
+  const { stepWorld } = await import('../src/sim/step.js');
+  const { HOME_RETRY, HOME_GAVE_UP } = await import('../src/sim/workers.js');
+  for (let t = 0; t < 1000 && w.workers.scroll[i] < 0; t++) stepWorld(w);
+  assert.equal(icon(), 'arrow', 'home, on the gate scroll: its first step');
+  // Walking home at the end of a round, or after giving up: the house; waiting to try again: the hourglass.
+  w.workers.homeWhy[i] = HOME_GAVE_UP;
+  assert.equal(icon(), 'house');
+  w.workers.homeWhy[i] = HOME_RETRY;
+  assert.equal(icon(), 'hourglass');
+  w.workers.homeWhy[i] = 0;
   // Walking home after an empty "when complete" (homeward), halted, waiting at the gate.
   w.workers.homeward[i] = 1;
   assert.equal(icon(), 'house');

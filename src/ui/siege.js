@@ -2,8 +2,12 @@
 //   - tapping one of the player's weapons selects it (and the workers are deselected): a ring on
 //     the ground round it, and a line at the bottom with its kind, its three settings and how long
 //     ago they arrived, its crew, its ammunition, its wear, where its last shot landed in plain
-//     words, and "Edit a runner's orders" (the editor, on a new scroll holding a walk from the gate
-//     toward it and a Carry orders step with its present settings);
+//     words, and its helper jobs (jobs and rounds: every job repeats by itself, round after round):
+//     "Edit a runner's orders" (the editor, on a new job holding the walk from the door toward it
+//     and a Carry orders step with its present settings: a runner carries the same orders again
+//     every round until its job is changed), "Crew's scroll" (Make ammunition at the castle, the
+//     walk to the weapon, Supply weapon, Fire until the ammunition is gone), and "Send back to
+//     waiting" for the workers carrying orders (they walk home and wait with no job);
 //   - while it is selected, the "as ordered" line of its settings (aimview.js);
 //   - for each of the player's weapons, a ring on the ground where its last shot landed, fading
 //     over about 20 seconds (always shown for the selected one); numbered, on the ring and on the
@@ -14,7 +18,9 @@
 
 import { ENGINES, AMMUNITION, RESOURCES, TICKS_PER_SECOND, AMMO_SHOT } from '../sim/constants.js';
 import { listEngines } from '../sim/roster.js';
-import { D_MOVE, D_ORDERS, D_HOME, D_FIRE, D_MAKE_AMMO, D_SUPPLY, D_REPEAT } from '../sim/directive-table.js';
+import { D_MOVE, D_ORDERS, D_FIRE, D_MAKE_AMMO, D_SUPPLY } from '../sim/directive-table.js';
+import { W_NONE } from '../sim/constants.js';
+import { stepBase } from '../sim/scrolls.js';
 import { LIMIT_NONE, LIMIT_TILES } from '../sim/constants.js';
 import { ENGINE_ICONS, AMMO_ICONS } from '../render/markers.js';
 import { FX_LANDING, FX_ARC } from '../render/effects.js';
@@ -38,9 +44,10 @@ export function weaponName(kind, number) {
 }
 
 /**
- * The walk from gate (gx, gy) toward weapon `e` (a listEngines record), worked out from where it
- * stands: two straight compass legs, the last one with no limit (the next step walks on that way
- * until the weapon is within the area round the worker, and then straight to it).
+ * The walk from the door (gx, gy: the home tile) toward weapon `e` (a listEngines record), worked
+ * out from where it stands: two straight compass legs, the last one with no limit (the next step
+ * walks on that way until the weapon is within the area round the worker, and then straight to
+ * it).
  */
 export function walkToward(e, gx, gy) {
   const dx = e.x - gx, dy = e.y - gy, steps = [];
@@ -52,35 +59,44 @@ export function walkToward(e, gx, gy) {
 }
 
 /**
- * A runner's scroll for weapon `e`: home first (the walk is measured from the gate), the walk to
- * it, Carry orders with its present settings (for the player to change), home again.
+ * A runner's job for weapon `e` (jobs and rounds): the walk to it from the door, Carry orders with
+ * its present settings (for the player to change). The rules bring it home and send it again, so
+ * it carries the same orders every round until its job is changed.
  */
 export function runnerSteps(e, gx, gy) {
-  return [[D_HOME, 0, 0, 0, LIMIT_NONE, 0], ...walkToward(e, gx, gy), [D_ORDERS, e.dir, e.degrees, e.strength, LIMIT_NONE, 0], [D_HOME, 0, 0, 0, LIMIT_NONE, 0]];
+  return [...walkToward(e, gx, gy), [D_ORDERS, e.dir, e.degrees, e.strength, LIMIT_NONE, 0]];
 }
 
 /**
- * A crew's scroll for weapon `e` (the starter "Siege crew" finds a weapon only within the area
- * round the worker, so it suits one near the castle; this one is worked out from where the weapon
- * stands): home, the walk to it, Fire for as long as it has ammunition, home, Make ammunition
- * (plain shot), the walk back, Supply weapon, Repeat from Fire.
+ * A crew's job for weapon `e` (the template "Siege crew" finds a weapon only within the area round
+ * the worker, so it suits one near the castle; this one is worked out from where the weapon
+ * stands): Make ammunition (plain shot, at the castle, where every round starts), the walk to the
+ * weapon, Supply weapon, Fire for as long as it has ammunition. Then home, and again.
  */
 export function crewSteps(e, gx, gy) {
-  const walk = walkToward(e, gx, gy);
-  const fire = 1 + walk.length;
   return [
-    [D_HOME, 0, 0, 0, LIMIT_NONE, 0], ...walk, [D_FIRE, 0, 0, 0, LIMIT_NONE, 0],
-    [D_HOME, 0, 0, 0, LIMIT_NONE, 0], [D_MAKE_AMMO, AMMO_SHOT, 0, 0, LIMIT_NONE, 0], ...walk,
-    [D_SUPPLY, 0, 0, 0, LIMIT_NONE, 0], [D_REPEAT, fire, 0, 0, LIMIT_NONE, 0],
+    [D_MAKE_AMMO, AMMO_SHOT, 0, 0, LIMIT_NONE, 0], ...walkToward(e, gx, gy),
+    [D_SUPPLY, 0, 0, 0, LIMIT_NONE, 0], [D_FIRE, 0, 0, 0, LIMIT_NONE, 0],
   ];
+}
+
+/** The slots of player p's workers on a job that carries orders (a Carry orders step in its main list). */
+export function runnerSlots(world, p) {
+  const ws = world.workers, out = [];
+  for (let i = 0; i < ws.count; i++) {
+    if (ws.state[i] === W_NONE || ws.owner[i] !== p || ws.scroll[i] < 0) continue;
+    const sc = world.scrolls[ws.scroll[i]];
+    for (let k = 0; k < sc.len[0]; k++) if (sc.steps[stepBase(0, k)] === D_ORDERS) { out.push(i); break; }
+  }
+  return out;
 }
 
 /**
  * root: the HUD. world, player, cam, renderer, pic(name, px), say(text, x, y) (a message),
  * focus(x, y), openRunner({ steps, name }) (the editor), selection (the workers', to clear it),
- * touch.
+ * issue(command) (the page's one door into the world: "Send back to waiting"), touch.
  */
-export function createSiegePanel(root, { world, player, cam, renderer, pic, say, focus, openRunner, selection, touch = false }) {
+export function createSiegePanel(root, { world, player, cam, renderer, pic, say, focus, openRunner, selection, issue = () => false, touch = false }) {
   const list = [];
   let sel = -1, selGen = -1, selVersion = -1;
 
@@ -97,7 +113,7 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
       <div class="en-stats"></div>
       <div class="en-last"></div>
     </div>
-    <div class="sel-extra"><button type="button" class="en-runner" title="Write a runner's scroll: walk to this weapon and give it new orders"><span class="long">Edit a runner's orders</span><span class="short">Runner…</span></button><button type="button" class="en-crew-btn" title="Write a crew's scroll for this weapon: walk to it, fire, fetch shot, bring it, again"><span class="long">Crew's scroll</span><span class="short">Crew…</span></button></div>`;
+    <div class="sel-extra"><button type="button" class="en-runner" title="Write a runner's job: walk to this weapon and give it new orders. A runner carries the same orders again every round, until its job is changed."><span class="long">Edit a runner's orders</span><span class="short">Runner…</span></button><button type="button" class="en-crew-btn" title="Write a crew's job for this weapon: shot made at the castle, the walk to it, supply it, fire until the shot is gone; then again"><span class="long">Crew's scroll</span><span class="short">Crew…</span></button><button type="button" class="en-back" title="The workers carrying orders walk home and wait there with no job" hidden><span class="long">Send runners back to waiting</span><span class="short">Runners back</span> <b class="en-back-n"></b></button></div>`;
   root.appendChild(line);
   const q = (s) => line.querySelector(s);
   const parts = { pic: q('.en-pic'), name: q('.en-name'), state: q('.en-state'), orders: q('.en-orders'), stats: q('.en-stats'), last: q('.en-last') };
@@ -105,6 +121,17 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
   const put = (el, html) => { if (shown.get(el) !== html) { shown.set(el, html); el.innerHTML = html; } };
   q('.en-runner').addEventListener('click', (e) => { runner(); e.currentTarget.blur(); });
   q('.en-crew-btn').addEventListener('click', (e) => { crew(); e.currentTarget.blur(); });
+  const backBtn = q('.en-back'), backN = q('.en-back-n');
+  backBtn.addEventListener('click', (e) => { sendBack(); e.currentTarget.blur(); });
+
+  /** The workers carrying orders get no job: they walk home and wait there. */
+  function sendBack() {
+    const slots = runnerSlots(world, player);
+    if (!slots.length) return false;
+    const ok = issue({ t: 'assign', p: player, workers: slots.map((i) => world.workers.gen[i] * 65536 + i), id: -1 });
+    last = -1;
+    return ok;
+  }
 
   const aimView = createAimView({ world, renderer, part: 4, root, cam });
   const numbers = [];     // labels with weapon numbers: { label, x, y, z }
@@ -187,6 +214,9 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
       return;
     }
     q('.en-runner').disabled = false; q('.en-crew-btn').disabled = false;
+    const runners = runnerSlots(world, player).length;
+    if (backBtn.hidden !== (runners === 0)) backBtn.hidden = runners === 0;
+    put(backN, runners ? String(runners) : '');
     put(parts.state, e.fired ? `fired ${e.fired} ${e.fired === 1 ? 'shot' : 'shots'}` : 'ready');
     const ago = agoWords(world.tick - e.settingsTick);
     put(parts.orders, `<span class="en-k">Orders</span> <b>${esc(settingsWords(e.dir, e.degrees, e.strength))}</b> <small class="en-ago">${e.fired || e.settingsTick > 0 ? `arrived ${ago}` : ''}</small>`);
@@ -315,7 +345,7 @@ export function createSiegePanel(root, { world, player, cam, renderer, pic, say,
   }
 
   return {
-    update, pick, select, runner, crew, element: line,
+    update, pick, select, runner, crew, sendBack, element: line,
     get selected() { const e = selected(); return e ? e.slot : -1; },
     /** For the automated checks: the words on the line now. */
     get lineText() { return line.hidden ? '' : line.textContent.replace(/\s+/g, ' ').trim(); },

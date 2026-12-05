@@ -134,7 +134,44 @@ async function main() {
   await send('Page.navigate', { url });
   for (let i = 0; i < 120; i++) { await sleep(250); try { if (await js('!!(window.__tt && __tt.ready)')) break; } catch { /* loading */ } }
   await check('page ready', () => js('__tt.ready'));
-  await js('__tt.runTicks(600)'); // the first workers spread out over their jobs
+  // Jobs and rounds: four wait at the door and one farmer walks out; the door's label says so.
+  await check('the start: four waiting at the castle, the door label says so', async () => {
+    await frames(8);
+    const label = await js('__tt.doorLabel'), waiting = await js('document.querySelector(".shelf-waiting b").textContent');
+    return { ok: label === '4 waiting' && waiting === '4', note: `${label} / ${waiting}` };
+  });
+  await check('the waiting line selects the workers waiting at the castle', async () => {
+    await js('__tt.select([])'); await frames(3);
+    await press('.shelf-waiting');
+    const n = await js('__tt.selected.length'), idle = await js('__tt.list().filter((w) => w.idle).length');
+    return { ok: n === 4 && idle === 4, note: `${n} selected, ${idle} waiting` };
+  });
+  await check('a card\'s plus and minus set the wanted number (want command), with the help line', async () => {
+    await js('__tt.select([])'); await frames(3);
+    const id = await js('__tt.scrollId("Woodcutter")');
+    await press(`.card[data-id="${id}"] .want-plus`);
+    const a = await js('__tt.scrolls.find((s) => s.name === "Woodcutter").want');
+    await press(`.card[data-id="${id}"] .want-plus`);
+    await press(`.card[data-id="${id}"] .want-plus`);
+    const b = await js('__tt.scrolls.find((s) => s.name === "Woodcutter").want');
+    await press(`.card[data-id="${id}"] .want-minus`);
+    const c = await js('__tt.scrolls.find((s) => s.name === "Woodcutter").want');
+    const help = await js('__tt.shelf.helpShown');
+    const text = await js(`document.querySelector('.card[data-id="${id}"] .count').textContent.trim()`);
+    return { ok: a === 1 && b === 3 && c === 2 && help, note: `${a}, ${b}, ${c}; help ${help}; card "${text}"` };
+  });
+  await check('the help line closes with its ×', async () => { await press('.want-help-x'); return !(await js('__tt.shelf.helpShown')); });
+  await check('minus below 0 is "not managed"', async () => {
+    const id = await js('__tt.scrollId("Iron miner")');
+    await press(`.card[data-id="${id}"] .want-plus`);
+    const a = await js('__tt.scrolls.find((s) => s.name === "Iron miner").want');
+    await press(`.card[data-id="${id}"] .want-minus`); await press(`.card[data-id="${id}"] .want-minus`);
+    const b = await js('__tt.scrolls.find((s) => s.name === "Iron miner").want');
+    const words = await js(`document.querySelector('.card[data-id="${id}"] .want').textContent.trim()`);
+    return { ok: a === 1 && b === -1 && words.includes('not managed'), note: `${a} then ${b}: "${words}"` };
+  });
+  await js('__tt.setWant("Farmer", 2); __tt.setWant("Woodcutter", 2); __tt.setWant("Stone miner", 1)');
+  await js('__tt.runTicks(1200)'); // the workers spread out over their jobs
   await js('__tt.pause(true)'); // a still world: workers stay where they were found
   const mx = W * 0.45, my = H * 0.45;
 
@@ -157,7 +194,7 @@ async function main() {
   const w = await workerOnScreen();
   await check('a tap on a worker selects it', async () => { if (!w) throw new Error('no worker on screen'); await js('__tt.select([])'); const under = await js(`(() => { const e = document.elementFromPoint(${w[1]}, ${w[2]}); return e ? e.tagName + '.' + e.className : ''; })()`); await click(w[1], w[2]); return { ok: await js(`__tt.selected.includes(${w[0]})`), note: `at ${w.map(Math.round)}, under the point: ${under}` }; });
   if (!touch) {
-    await check('Shift-click adds and takes out', async () => { await js('__tt.select([])'); await click(w[1], w[2], { modifiers: 8 }); const a = await js('__tt.selected.length'); await sleep(450); await click(w[1], w[2], { modifiers: 8 }); return a === 1 && (await js('__tt.selected.length')) === 0; });
+    await check('Shift-click adds and takes out', async () => { await js('__tt.select([])'); await sleep(450); /* (out of the double-click time of the tap before) */ await click(w[1], w[2], { modifiers: 8 }); const a = await js('__tt.selected.length'); await sleep(450); await click(w[1], w[2], { modifiers: 8 }); const b = await js('__tt.selected.length'); return { ok: a === 1 && b === 0, note: `after the first ${a}, after the second ${b}; worker ${w[0]} at ${w.slice(1).map(Math.round)}` }; });
     await check('Shift-drag draws a selection box', async () => { await js('__tt.select([])'); await drag(w[1] - 60, w[2] - 60, w[1] + 60, w[2] + 60, { modifiers: 8 }); return js(`__tt.selected.includes(${w[0]})`); });
     await check('double-click selects the same scroll', async () => {
       await js('__tt.select([])');
@@ -189,7 +226,14 @@ async function main() {
     const ok = !(await js('__tt.selected.includes(window.__wallWorker)'));
     return { ok, note: hidden ? 'worker not drawn on screen at all' : '' };
   }));
-  await check('a tap on empty ground clears the selection', async () => { await workerOnScreen(); await js(`__tt.select([${w ? w[0] : 0}])`); const p = [W * 0.5, H * 0.3]; const under = await js(`document.elementFromPoint(${p[0]}, ${p[1]}).tagName`); await click(p[0], p[1]); return { ok: (await js('__tt.selected.length')) === 0, note: under }; });
+  await check('a tap on empty ground clears the selection', async () => {
+    await workerOnScreen(); await js(`__tt.select([${w ? w[0] : 0}])`);
+    // A point of open ground: no worker drawn within 70 pixels of it (more workers walk about now).
+    const p = await js(`(() => { const all = __tt.list().map((x) => __tt.screenOf(x.slot)).filter(Boolean); for (const fy of [0.3, 0.25, 0.4, 0.2, 0.5]) for (const fx of [0.5, 0.4, 0.6, 0.3, 0.7]) { const x = ${W} * fx, y = ${H} * fy; if (all.every((s) => Math.hypot(s.fx - x, s.fy - y) > 70 && Math.hypot(s.hx - x, s.hy - y) > 70)) return [x, y]; } return [${W} * 0.5, ${H} * 0.3]; })()`);
+    const under = await js(`document.elementFromPoint(${p[0]}, ${p[1]}).tagName`);
+    await click(p[0], p[1]);
+    return { ok: (await js('__tt.selected.length')) === 0, note: `${under} at ${p.map(Math.round)}` };
+  });
   if (!touch) await check('Escape clears the selection', async () => { await js(`__tt.select([${w[0]}])`); await key('Escape', 'Escape'); return (await js('__tt.selected.length')) === 0; });
 
   // --- quick orders ---
@@ -229,7 +273,12 @@ async function main() {
   });
 
   // --- the editor with the castle choosers ---
-  await check('New scroll opens the editor', async () => { await key('Escape', 'Escape'); await press('.card-new'); return js('__tt.editor.isOpen'); });
+  await check('New scroll offers the templates; "Empty" opens the editor', async () => {
+    await key('Escape', 'Escape'); await press('.card-new');
+    const names = await js('[...document.querySelectorAll(".tpl-pop button b")].map((b) => b.textContent)');
+    await press('.tpl-pop [data-k="-1"]');
+    return { ok: (await js('__tt.editor.isOpen')) && names.length === 7 && names[0] === 'Empty', note: names.join(', ') };
+  });
   await check('the palette adds Build defence; its chooser picks a stone wall', async () => {
     await press('.pal[data-d="11"]');
     await press('.ed-list.main .row:nth-last-child(1 of .row) .chip[data-arg="0"]');
@@ -262,10 +311,35 @@ async function main() {
   });
   await check('Save keeps the scroll on the shelf', async () => {
     await press('.ed-save');
-    const ok = !(await js('__tt.editor.isOpen')) && (await js('__tt.scrolls.length')) === 11;
-    return ok;
+    const ok = !(await js('__tt.editor.isOpen')) && (await js('__tt.scrolls.length')) === 5;
+    return { ok, note: `${await js('__tt.scrolls.length')} jobs` };
   });
-  await check('Cancel and Escape close the editor', async () => { await press('.card-new'); await press('.ed-cancel'); const a = !(await js('__tt.editor.isOpen')); await press('.card-new'); await key('Escape', 'Escape'); return a && !(await js('__tt.editor.isOpen')); });
+  await check('a template fills the editor (Hut builder); Cancel closes it unsaved', async () => {
+    await press('.card-new'); await press('.tpl-pop [data-k="0"]');
+    const m = await js('__tt.editor.isOpen && __tt.editor.model.name + ":" + __tt.editor.model.lists[0].map((st) => st[0]).join(",")');
+    await press('.ed-cancel');
+    return { ok: !!m && m.startsWith('Hut builder:5,') && (await js('__tt.scrolls.length')) === 5, note: m };
+  });
+  await check('Move\'s compass: "keep going" in the middle, a direction around it', async () => {
+    await press('.card-new'); await press('.tpl-pop [data-k="-1"]');
+    await press('.pal[data-d="0"]');
+    await press(`.ed-list.main .row:nth-last-child(1 of .row) .chip[data-arg="0"]`);
+    await press('.ed-options .rose-keep');
+    const a = await js('__tt.editor.model.lists[0].at(-1)');
+    const chip = await js('(() => { const r = [...document.querySelectorAll(".ed-list.main .row")].at(-1); return r.querySelector(".chip.kind-heading").textContent.trim(); })()');
+    await press('.ed-options .rose-dir[data-v="2"]');
+    const b = await js('__tt.editor.model.lists[0].at(-1)');
+    return { ok: a[1] === 8 && chip === 'keep going' && b[1] === 2 && a[4] === 1, note: `${a} "${chip}" then ${b}` };
+  });
+  await check('a last Go home gets the gentle note; the grey line says what follows', async () => {
+    await press('.ed-tabs [data-tab="palette"]'); await press('.pal[data-d="1"]');
+    const note = await js('document.querySelector(".ed-list.main .row:nth-last-child(1 of .row) .round-note")?.textContent || ""');
+    const grey = await js('document.querySelector(".ed-round").textContent');
+    await press('.ed-cancel');
+    return { ok: note.startsWith('not needed') && grey.startsWith('then walks home'), note: `${note} / ${grey}` };
+  });
+  await check('Cancel and Escape close the editor', async () => { await press('.card-new'); await press('.tpl-pop [data-k="-1"]'); await press('.ed-cancel'); const a = !(await js('__tt.editor.isOpen')); await press('.card-new'); await press('.tpl-pop [data-k="-1"]'); await key('Escape', 'Escape'); return a && !(await js('__tt.editor.isOpen')); });
+  await check('Escape closes the template menu', async () => { await press('.card-new'); const a = await js('__tt.chooser.isOpen'); await key('Escape', 'Escape'); return a && !(await js('__tt.chooser.isOpen')); });
 
   // --- the castle: damage, the line, the roster, the message ---
   await check('blasting the door turns the castle line\'s door bar to a warning', async () => {
@@ -273,7 +347,8 @@ async function main() {
       const W = __tt.world, c = W.castles[0], pc = W.pieces, d = c.door;
       __tt.setCamera({ x: pc.x[d] + 3, y: pc.y[d] + 1, distance: 30, turn: -90, tilt: 45 });
       __tt.pause(false);
-      for (let k = 0; k < 6; k++) __tt.issue({ t: 'blast', x: pc.x[d] + 2, y: pc.y[d], z: W.top[pc.y[d] * W.width + pc.x[d]] - 1, radius: 2 });
+      // (The door has 1000 health since jobs and rounds: a dozen blasts to bring it below half.)
+      for (let k = 0; k < 14; k++) __tt.issue({ t: 'blast', x: pc.x[d] + 2, y: pc.y[d], z: W.top[pc.y[d] * W.width + pc.x[d]] - 1, radius: 2 });
       await __tt.frames(20);
     })()`);
     return js('(() => { const e = document.querySelector(".cl-item[data-part=door]"); return { ok: e.classList.contains("warn"), note: e.textContent.trim() }; })()');
@@ -315,6 +390,14 @@ async function main() {
     await press('.ro-close');
     return { ok: open && items > 0 && Math.hypot(c.x - 100, c.y - 100) > 10 && !(await js('__tt.roster.isOpen')), note: `${items} castle items` };
   });
+  await check('the roster\'s "Walking home" selects the workers walking home', async () => {
+    await press('.shelf-roster'); await js('__tt.select([])');
+    const b = await js('(() => { const e = document.querySelector(".ro-group[data-group=walking]"); return e ? Number(e.querySelector("b").textContent) : -1; })()');
+    await press('.ro-group[data-group="walking"]');
+    const n = await js('__tt.selected.length');
+    await press('.ro-close');
+    return { ok: b >= 0 && n === b, note: `${b} walking home, ${n} selected` };
+  });
   await check('the roster selects the workers on a scroll', async () => { await press('.shelf-roster'); await js('__tt.select([])'); await js('(() => { const b = [...document.querySelectorAll(".ro-count")].sort((x, y) => Number(y.textContent) - Number(x.textContent))[0]; b.dataset.pick = "1"; })()'); await press('.ro-count[data-pick]'); const n = await js('__tt.selected.length'); await press('.ro-close'); return n > 0; });
 
   // --- milestone 5: fighting and siege ---
@@ -333,7 +416,7 @@ async function main() {
   }
   const lastStep = () => js('__tt.editor.model.lists[0].at(-1)');
   await check('the palette has Fight and Siege groups', async () => {
-    await key('Escape', 'Escape'); await press('.card-new');
+    await key('Escape', 'Escape'); await press('.card-new'); await press('.tpl-pop [data-k="-1"]');
     const g = await js('[...document.querySelectorAll(".pal-group > b")].map((b) => b.textContent)');
     return { ok: g.includes('Fight') && g.includes('Siege') && !g.includes('More'), note: g.join(', ') };
   });
@@ -387,7 +470,20 @@ async function main() {
     await press('.en-crew-btn');
     const m = await js('__tt.editor.isOpen && JSON.stringify(__tt.editor.model.lists[0].map((s) => s[0]))');
     await press('.ed-cancel');
-    return { ok: !!m && m.includes('23') && m.includes('21') && m.startsWith('[1,0'), note: m };
+    return { ok: !!m && m.includes('23') && m.includes('21') && m.startsWith('[20,0'), note: m };
+  });
+  await check('"Send runners back to waiting" gives the workers carrying orders no job', async () => {
+    await js('__tt.selectEngine(window.__cat)'); await frames(3);
+    await press('.en-runner');
+    await js('__tt.editor.setName("Runner test")');
+    await press('.ed-save');
+    await js('__tt.select(__tt.list().filter((w) => w.scroll === "Farmer").slice(0, 2).map((w) => w.slot))'); await frames(2);
+    await js('__tt.handOut("Runner test")');
+    await js('__tt.select([]); __tt.selectEngine(window.__cat)'); await frames(8);
+    const before = await js('__tt.list().filter((w) => w.scroll === "Runner test").length');
+    await press('.en-back');
+    const after = await js('__tt.list().filter((w) => w.scroll === "Runner test").length');
+    return { ok: before === 2 && after === 0, note: `${before} runners, then ${after}` };
   });
   await check('Escape deselects the weapon', async () => {
     if (touch) { await js('__tt.selectEngine(window.__cat)'); await click(W * 0.5, H * 0.3); return (await js('__tt.siege.selected')) === -1; }

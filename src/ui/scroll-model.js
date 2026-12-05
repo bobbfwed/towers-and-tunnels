@@ -14,14 +14,22 @@
 import {
   RESOURCES, MATERIALS, BUILDINGS, TOOLS, PIECES, DEFENCES, REPAIR_GROUPS, LISTS, MAX_STEPS, NAME_MAX, SCROLL_COLOURS, TICKS_PER_SECOND,
   LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES, LIMIT_TICKS_MAX, LIMIT_TILES_MAX, DIG_LEVEL, STEP_SIZE,
-  HAND_WEAPONS, ATTACK_TARGETS, ENGINES, AMMUNITION, REINFORCE_WHAT, STRENGTH_START,
+  HAND_WEAPONS, ATTACK_TARGETS, ENGINES, AMMUNITION, REINFORCE_WHAT, STRENGTH_START, DIR_KEEP,
 } from '../sim/constants.js';
-import { DIRECTIVES, LIMIT_RANGES, DROP_HERE, DROP_AT_STORE } from '../sim/directive-table.js';
+import { DIRECTIVES, LIMIT_RANGES, DROP_HERE, DROP_AT_STORE, D_MOVE, D_HOME, D_REPEAT, D_ORDERS } from '../sim/directive-table.js';
 import { checkScrollDef, stepBase } from '../sim/scrolls.js';
 
 export const DIR_NAMES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 export const SLOPE_NAMES = ['', 'down', 'level', 'up'];
-export const LIST_NAMES = ['Steps', 'When stuck', 'When complete'];
+export const LIST_NAMES = ['The way out and the work', 'When stuck', 'When complete'];
+/** Move's "direction" DIR_KEEP (8): the worker keeps the way it faces. */
+export const KEEP_GOING = 'keep going';
+// Jobs and rounds (PLAN section 2): what the rules do at the end of every list, in plain words.
+export const ROUND_WORDS = 'then walks home the way it came, unloads, and starts again';
+export const NOT_NEEDED = 'not needed: the round ends at the castle and starts again by itself';
+export const NEVER_HOME = 'walks on for ever: this round never ends, so the worker never comes home';
+export const GO_HOME_HINT = 'walk home, unload, and carry on with the list';
+export const RUNNER_NOTE = 'carried again every round, until its job is changed';
 export const LIST_KEYS = ['main', 'stuck', 'done'];
 /** The categories of the table, in the order the palette shows them. */
 export const CATEGORIES = ['move', 'gather', 'dig', 'carry', 'build', 'craft', 'fight', 'siege', 'flow'];
@@ -32,12 +40,15 @@ export const EDIT_STEPS_MAX = MAX_STEPS + 4;
 // Starting values of a new step's options, by kind (the table gives the ranges). A direction
 // starts as the one pointing up the screen (ctx.up), so "Move" first means "away from me".
 const ARG_DEFAULTS = {
-  direction: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0, building: 0, tool: 0, defence: 0, repair: 0,
+  direction: 0, heading: 0, flag: 0, resource: 0, slope: DIG_LEVEL, material: 0, step: 0, count: 0, place: 0, building: 0, tool: 0, defence: 0, repair: 0,
   // Milestone 5: a spear, the door, a catapult, plain shot, straight on, half strength, the castle's pieces.
   weapon: 1, target: 0, engine: 0, ammo: 0, degrees: 0, strength: STRENGTH_START, reinforce: 0,
 };
 // Starting value of a limit when one is switched on: 10 seconds, 10 tiles.
 export const LIMIT_DEFAULTS = [0, 10 * TICKS_PER_SECOND, 10];
+// Jobs and rounds: a new Move walks for a time, as the owner writes a job ("move NE for 4
+// seconds"); without one it only turns, or as the last step walks for ever.
+export const MOVE_SECONDS = 4;
 
 // ---------------------------------------------------------------------------------------------
 // Seconds and ticks
@@ -73,6 +84,7 @@ export function secondsText(t) {
 export function argWords(arg, v) {
   switch (arg.kind) {
     case 'direction': return [DIR_NAMES[v] ?? '?', true];
+    case 'heading': return v === DIR_KEEP ? [KEEP_GOING, false] : [DIR_NAMES[v] ?? '?', true];
     case 'flag': return [v ? arg.name : '', false];
     case 'resource': return [RESOURCES[v] ? RESOURCES[v].name : '?', true];
     case 'slope': return [SLOPE_NAMES[v] || '?', true];
@@ -233,13 +245,15 @@ export function defaultStep(d, index = 0, ctx = {}) {
   const row = DIRECTIVES[d];
   const step = [d, 0, 0, 0, LIMIT_NONE, 0];
   row.args.forEach((arg, k) => {
-    let v = arg.kind === 'direction' && ctx.up !== undefined ? ctx.up : ARG_DEFAULTS[arg.kind] ?? arg.min;
+    let v = (arg.kind === 'direction' || arg.kind === 'heading') && ctx.up !== undefined ? ctx.up : ARG_DEFAULTS[arg.kind] ?? arg.min;
     v = Math.max(arg.min, Math.min(argMax(arg, index), v));
     step[1 + k] = v;
   });
   if (row.limitRequired) {
     const kind = row.limits.find((x) => x !== LIMIT_NONE);
     step[4] = kind; step[5] = LIMIT_DEFAULTS[kind];
+  } else if (d === D_MOVE) {
+    step[4] = LIMIT_TICKS; step[5] = MOVE_SECONDS * TICKS_PER_SECOND;
   }
   return step;
 }
@@ -385,6 +399,25 @@ export function checkModel(m) {
   if (!ok && count === 0) { other = 'This scroll cannot be saved.'; count = 1; }
   if (!Number.isInteger(m.colour) || m.colour < 0 || m.colour >= SCROLL_COLOURS) other = other || 'Pick a colour.';
   return { ok, steps, lists, name, other, count };
+}
+
+/**
+ * Gentle notes on a model's main list under jobs and rounds (they never stop a save): a last step
+ * that is not needed because the rules end every round at the castle (Go home, or a Repeat back to
+ * the first step), and a list whose round never ends (its last step a Move with no limit, or a
+ * Repeat for ever); and on Carry orders, that a runner carries the same orders every round.
+ * Returns [note or null per step of the main list].
+ */
+export function roundNotes(m) {
+  const list = m.lists[0], notes = list.map((st) => (st[0] === D_ORDERS ? RUNNER_NOTE : null));
+  const n = list.length;
+  if (!n) return notes;
+  const last = list[n - 1];
+  const done = m.lists[2] ? m.lists[2].length : 0;
+  if (last[0] === D_HOME) notes[n - 1] = NOT_NEEDED;
+  else if (last[0] === D_REPEAT && last[1] === 0) notes[n - 1] = last[2] === 0 ? `${NOT_NEEDED}; as it is, ${NEVER_HOME.replace(/^walks on for ever: /, '')}` : NOT_NEEDED;
+  else if (last[0] === D_MOVE && last[4] === LIMIT_NONE && !done) notes[n - 1] = NEVER_HOME;
+  return notes;
 }
 
 // ---------------------------------------------------------------------------------------------

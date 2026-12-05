@@ -475,6 +475,12 @@ const PIN_QUAD = new Float32Array([-0.5, 0, 0.5, 0, 0.5, 1, -0.5, 1]);
 const QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
 export function createFigureLayer(gl, world, look) {
+  /** Player p's castle (for drawing its waiting workers in front of the door), or null. */
+  const castleOfOwner = (p) => {
+    const cs = world.castles;
+    for (let k = 0; k < cs.length; k++) if (cs[k].owner === p) return cs[k];
+    return null;
+  };
   // Team colours as flat arrays for the uniforms.
   const tunic = new Float32Array(24), hood = new Float32Array(24), pinColours = new Float32Array(24);
   for (let t = 0; t < 8; t++) {
@@ -695,6 +701,17 @@ export function createFigureLayer(gl, world, look) {
         if (Math.abs(across) < half && along > -2.6 && along < 1.8) {
           const want = (across > 0.05 ? 1 : across < -0.05 ? -1 : i & 1 ? 1 : -1) * half;
           P[0] += sx * (want - across); P[1] += sy * (want - across);
+        }
+      }
+      // Waiting at the castle with no job (jobs and rounds), several stand on the one home tile:
+      // drawn spread out in front of the door instead, so they can be seen and counted. Drawing
+      // only; the worker stays on its tile.
+      if (ws.idle[i] !== 0 && ws.moveTicks[i] === 0) {
+        const c = castleOfOwner(ws.owner[i]);
+        if (c) {
+          const out = Math.atan2(c.gateY - c.y, c.gateX - c.x);
+          const a = out + ((i * 0.618034) % 1 - 0.5) * 2.4, r = 0.55 + (i % 3) * 0.32;
+          P[0] += Math.cos(a) * r; P[1] += Math.sin(a) * r;
         }
       }
       let target = TURN_OF_DIR[ws.dir[i]];

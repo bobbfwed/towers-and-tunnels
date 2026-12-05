@@ -1,7 +1,8 @@
-// The roster (PLAN 4.4, the owner's mockup 5): a panel over the game listing the player's
-// scrolls, each with how many workers follow it and how many are on each of its steps right now
-// (scrollStepCounts), its stuck workers, and an Edit button; below, how many workers are waiting
-// at home, going home, halted, on custom orders and stuck. Tapping a number selects those
+// The roster (PLAN 4.4, the owner's mockup 5): a panel over the game listing the player's jobs,
+// each with how many workers are on it and how many it wants, how many are on each of its steps
+// right now (scrollStepCounts), how many of them walk home (jobs and rounds: at the end of a round
+// or after giving it up), its stuck workers, and an Edit button; below, how many workers are
+// waiting at the castle with no job, walking home, halted, on custom orders and stuck. Tapping a number selects those
 // workers (the stuck ones also bring the camera to them). A Buildings part lists the player's
 // storage huts, smelters and building sites, a site with what has been delivered and what is
 // missing; tapping one brings the camera there. A Castle part (milestone 4) lists the player's
@@ -13,6 +14,7 @@
 
 import { DIRECTIVES } from '../sim/directive-table.js';
 import { LISTS, MAX_STEPS, STEP_SIZE, W_NONE, PIECES, RESOURCES } from '../sim/constants.js';
+import { HOME_NONE, HOME_RETRY, HOME_GO_STEP } from '../sim/workers.js';
 import { stepBase } from '../sim/scrolls.js';
 import { createRoster, fillRoster, scrollStepCounts, listBuildings, listRuins, listEngines } from '../sim/roster.js';
 import { ENGINES, AMMUNITION, WEAPON_HANDS } from '../sim/constants.js';
@@ -48,12 +50,15 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     <div class="ro-table"></div>
     <div class="ro-foot"></div>
     <div class="ro-blds"></div>
-    <p class="ro-tip">Tap a number to select those workers. ▲ = in "when stuck", ⚑ = in "when complete".</p>`;
+    <p class="ro-tip">Tap a number to select those workers. ▲ = in "when stuck", ⚑ = in "when complete", ↩ = walking home. Workers change job when they come home.</p>`;
   root.appendChild(el);
   const table = el.querySelector('.ro-table'), foot = el.querySelector('.ro-foot'), bldEl = el.querySelector('.ro-blds');
   const blds = [];
   const sum = el.querySelector('.ro-sum'), gateEl = el.querySelector('.ro-gate');
   const counts = createRoster(), perStep = new Int32Array(LISTS * MAX_STEPS);
+  let homeBy = new Int32Array(64);
+  // Walking home (any reason but its own Go home step, which is a step) or waiting to try again.
+  const walkingHome = (i, ws) => ws.homeWhy[i] !== HOME_NONE && ws.homeWhy[i] !== HOME_RETRY && ws.homeWhy[i] !== HOME_GO_STEP;
   let open = false, last = -1;
   // What each part shows now: a part is rewritten only when its own words change, so a tap on
   // one part is not lost to a rewrite caused by another.
@@ -75,6 +80,11 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     fillRoster(world, player, counts);
     const slots = shelfSlots(world, player);
     const gate = world.gateScroll[player];
+    // Per job, its workers walking home now.
+    if (homeBy.length < world.scrolls.length) homeBy = new Int32Array(world.scrolls.length * 2);
+    homeBy.fill(0);
+    const ws = world.workers;
+    for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === player && ws.scroll[i] >= 0 && walkingHome(i, ws)) homeBy[ws.scroll[i]]++;
     let html = '';
     for (const s of slots) {
       const sc = world.scrolls[s];
@@ -85,26 +95,27 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
         if (l > 0 && n === 0) continue; // the extra lists only when someone is in them
         cells += cell(l, k, sc, n);
       }
-      const stuck = counts.stuck[s];
+      const stuck = counts.stuck[s], home = homeBy[s];
+      if (home) cells += `<button type="button" class="ro-step ro-home" data-sel="home" title="Walking home: ${home} now">↩ <span class="w">walking home</span><b>${home}</b></button>`;
       html += `<div class="ro-row${sc.id === gate ? ' gate' : ''}" data-slot="${s}" data-id="${sc.id}" style="--sc: var(--scroll-${sc.colour})">
         <div class="ro-name"><b>${esc(sc.name)}</b>${sc.id === gate ? `<span class="gate-mark" title="New workers get this">${GATE_SVG}</span>` : ''}</div>
-        <button type="button" class="ro-count" data-sel="all" title="Select everyone on it">${pic('hood', 13)}<b>${counts.followers[s]}</b></button>
-        <div class="ro-steps">${cells || '<span class="ro-none">no steps: its workers go home</span>'}</div>
+        <button type="button" class="ro-count" data-sel="all" title="${sc.want >= 0 ? `${counts.followers[s]} on it, ${sc.want} wanted` : 'Not managed'}: select everyone on it">${pic('hood', 13)}<b>${counts.followers[s]}</b>${sc.want >= 0 ? `<small> of ${sc.want}</small>` : ''}</button>
+        <div class="ro-steps">${cells || '<span class="ro-none">no steps: its workers walk home and wait</span>'}</div>
         <div class="ro-end">${stuck ? `<button type="button" class="ro-stuck" data-sel="stuck" title="Select the stuck ones and go to them">▲ ${stuck} · go</button>` : ''}
         <button type="button" class="ro-edit" title="Edit this scroll">Edit</button></div>
       </div>`;
     }
-    if (!slots.length) html = '<p class="ro-none">No scrolls yet. "New scroll" on the shelf writes one.</p>';
+    if (!slots.length) html = '<p class="ro-none">No jobs yet. "New scroll" on the shelf writes one.</p>';
     const f = [
-      ['idle', 'Waiting at home', counts.idle], ['homeward', 'Going home', counts.homeward], ['halted', 'Halted', counts.halted],
+      ['idle', 'Waiting at the castle', counts.idle], ['walking', 'Walking home', counts.walkingHome], ['halted', 'Halted', counts.halted],
       ['custom', 'On custom orders', counts.onCustom], ['stuckAll', 'Stuck', counts.stuckTotal],
     ];
     if (counts.raw) f.push(['raw', 'Without orders', counts.raw]);
     f.push(['armed', 'Armed', counts.fighters], ['fighting', 'Fighting now', counts.fighting]);
     const footHtml = f.map(([key, label, n]) => `<button type="button" class="ro-group${key === 'stuckAll' && n ? ' warn' : ''}${n ? '' : ' zero'}" data-group="${key}">${label} <b>${n}</b></button>`).join('');
     const gateSc = slots.find((s) => world.scrolls[s].id === gate);
-    const gateHtml = `${GATE_SVG}new workers: <b>${gateSc !== undefined ? esc(world.scrolls[gateSc].name) : 'go home'}</b>`;
-    const sumText = `${counts.workers} workers · ${slots.length} ${slots.length === 1 ? 'scroll' : 'scrolls'}`;
+    const gateHtml = gateSc !== undefined ? `${GATE_SVG}new workers: <b>${esc(world.scrolls[gateSc].name)}</b>` : '';
+    const sumText = `${counts.workers} workers · ${slots.length} ${slots.length === 1 ? 'job' : 'jobs'}`;
     // Buildings: finished ones first, then sites.
     listBuildings(world, player, blds);
     const order = blds.slice().sort((a, b) => (b.finished - a.finished) || (a.kind - b.kind));
@@ -186,9 +197,10 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     const stuckOf = (i, ws) => ws.stuckTimer[i] > 0;
     if (kind === 'all') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === slot);
     else if (kind === 'stuck') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === slot && stuckOf(i, ws));
-    else if (kind === 'step') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === slot && ws.list[i] === l && ws.step[i] === k && !ws.idle[i] && !ws.homeward[i]);
+    else if (kind === 'step') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === slot && ws.list[i] === l && ws.step[i] === k && !ws.idle[i] && !ws.homeward[i] && !walkingHome(i, ws) && ws.homeWhy[i] !== HOME_RETRY);
+    else if (kind === 'home') list = workersWhere(world, player, (i, ws) => ws.scroll[i] === slot && walkingHome(i, ws));
     else if (kind === 'idle') list = workersWhere(world, player, (i, ws) => ws.idle[i] !== 0);
-    else if (kind === 'homeward') list = workersWhere(world, player, (i, ws) => ws.homeward[i] !== 0);
+    else if (kind === 'walking' || kind === 'homeward') list = workersWhere(world, player, (i, ws) => walkingHome(i, ws));
     else if (kind === 'halted') list = workersWhere(world, player, (i, ws) => ws.halted[i] !== 0);
     else if (kind === 'custom') list = workersWhere(world, player, (i, ws) => ws.scroll[i] >= 0 && world.scrolls[ws.scroll[i]].custom);
     else if (kind === 'stuckAll') list = workersWhere(world, player, stuckOf);
