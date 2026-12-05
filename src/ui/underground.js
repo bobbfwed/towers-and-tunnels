@@ -2,8 +2,10 @@
 // 3), and one slider under it whose meaning follows the mode:
 //   - Cutaway: where the cut is. Left is the camera's side of the map, right the far side, so
 //     the slider moves the cut away from or toward the camera whichever way it is turned. A
-//     button puts the cut through the nearest digging worker of the player and keeps it there
-//     as that worker moves (the camera goes along); moving the view by hand lets go.
+//     button, "Follow the diggers", puts the cut through a worker of the selection (the deepest
+//     digger among them, else the first; with nothing selected the nearest digger) and keeps it
+//     there as that worker moves, the camera gliding along (follow.js); a new selection, made in
+//     any way, changes who is followed; an emptied selection or moving the view by hand lets go.
 //   - X-ray: how deep to look ("show down to level N"); its track is the depth key, the colours
 //     of hollows from shallow to deep, with numbers under it.
 // Switching the X-ray on eases the camera to straight overhead and holds it there; switching it
@@ -14,18 +16,18 @@
 import { TILT_MIN, TILT_MAX, TILT_OVERHEAD } from '../render/camera.js';
 import { VIEW_SURFACE, VIEW_CUT, VIEW_XRAY } from '../render/renderer.js';
 import { sliderEnds, sliderToTile, tileToSlider } from '../render/cut.js';
-import { W_NONE } from '../sim/constants.js';
 import { LOOK } from '../render/palette.js';
+import { createFollower, createGlide, CAMERA_GLIDE, CAMERA_PACE_SECONDS, CAMERA_FAR, CUT_GLIDE } from './follow.js';
 
 const XRAY_DEEPEST = 30;            // the slider's deep end; there it shows every level
 const XRAY_TICKS = [0, 8, 16, 24, 30];
 const MODES = ['surface', 'cut', 'xray'];
 
 /**
- * root: the HUD element to add the panel to. cam, renderer, world: the page's. findDigger(x, y):
- * the slot of the digging worker to follow nearest to (x, y), or -1. touch: a phone or tablet.
+ * root: the HUD element to add the panel to. cam, renderer, world: the page's. selection: the
+ * player's selection (ui/select.js): following concerns it. player: whose workers are followed.
  */
-export function createUndergroundControl(root, { cam, renderer, world, findDigger, player = 0 }) {
+export function createUndergroundControl(root, { cam, renderer, world, selection, player = 0 }) {
   const el = document.createElement('div');
   el.className = 'panel underground';
   el.setAttribute('role', 'group');
@@ -50,7 +52,7 @@ export function createUndergroundControl(root, { cam, renderer, world, findDigge
       <div class="ug-ticks" hidden>${XRAY_TICKS.map((t) => `<span style="left:${(100 * t / XRAY_DEEPEST).toFixed(1)}%">${t ? `−${t}` : '0'}</span>`).join('')}</div>
       <div class="ug-row">
         <span class="ug-caption"></span>
-        <button type="button" class="ug-follow" aria-pressed="false" title="Put the cut through the nearest digging worker and follow it">Follow the diggers</button>
+        <button type="button" class="ug-follow" aria-pressed="false" title="Put the cut through the selected digger (with none selected, the nearest) and follow it">Follow the diggers</button>
       </div>
     </div>`;
   root.appendChild(el);
@@ -67,7 +69,9 @@ export function createUndergroundControl(root, { cam, renderer, world, findDigge
   let mode = VIEW_SURFACE;
   let cutX = Math.floor(cam.x), cutY = Math.floor(cam.y), cutSet = false;
   let depth = XRAY_DEEPEST;
-  let followSlot = -1, following = false;
+  let following = false;
+  const follower = createFollower(world, player, selection);
+  const camGlide = createGlide(CAMERA_GLIDE, CAMERA_PACE_SECONDS, CAMERA_FAR), cutGlide = createGlide(CUT_GLIDE);
   let savedTilt = cam.goal.tilt;
   let shownQuarter = -1;
 
@@ -99,11 +103,22 @@ export function createUndergroundControl(root, { cam, renderer, world, findDigge
   function depthLimit() { return depth >= XRAY_DEEPEST ? 255 : depth; }
 
   function setFollow(on) {
-    following = !!on;
-    followSlot = -1;
-    if (following) {
-      followSlot = findDigger(cam.goal.x, cam.goal.y);
-      if (followSlot < 0) following = false;
+    const was = following;
+    following = !!on && mode === VIEW_CUT && follower.start(cam.goal.x, cam.goal.y);
+    if (following && !was) {
+      // The camera glides from where it looks now; the cut goes through the worker at once.
+      camGlide.jump(cam.goal.x, cam.goal.y);
+      const p = drawnAt(follower.slot);
+      cutGlide.jump(p[0], p[1]);
+    }
+    if (!following) {
+      follower.stop();
+      if (was) {
+        // The cut stays on the row it glided to (the slider's whole rows from here on).
+        cutX = renderer.view.cutX; cutY = renderer.view.cutY;
+        renderer.setView({ cutFx: NaN, cutFy: NaN, cutX, cutY });
+        refreshCut();
+      }
     }
     follow.setAttribute('aria-pressed', following ? 'true' : 'false');
     follow.classList.toggle('on', following);
@@ -192,24 +207,35 @@ export function createUndergroundControl(root, { cam, renderer, world, findDigge
 
   refresh(); // show the starting state (Surface lit)
 
-  /** Every frame: follow the digger, keep the slider in step with the cut. */
-  function update() {
+  /**
+   * Where worker `slot`'s figure was drawn last frame (figures.js smooths it between ticks), or
+   * the middle of its tile if it has not been drawn yet. Returns a shared pair.
+   */
+  const at = [0, 0];
+  function drawnAt(slot) {
+    const f = renderer.figures, ws = world.workers;
+    const x = f.drawnX && slot < f.drawnX.length ? f.drawnX[slot] : NaN;
+    const y = f.drawnY && slot < f.drawnY.length ? f.drawnY[slot] : NaN;
+    const ok = x === x && y === y && Math.abs(x - ws.x[slot] - 0.5) < 2 && Math.abs(y - ws.y[slot] - 0.5) < 2;
+    at[0] = ok ? x : ws.x[slot] + 0.5; at[1] = ok ? y : ws.y[slot] + 0.5;
+    return at;
+  }
+
+  /** Every frame (dt in seconds): follow the worker, keep the slider in step with the cut. */
+  function update(dt = 1 / 60) {
     if (mode !== VIEW_CUT) return;
     if (following) {
-      const ws = world.workers;
-      if (followSlot < 0 || followSlot >= ws.count || ws.state[followSlot] === W_NONE || ws.owner[followSlot] !== player) {
-        followSlot = findDigger(cam.goal.x, cam.goal.y);
-        if (followSlot < 0) setFollow(false);
-      }
-      if (followSlot >= 0) {
-        const x = ws.x[followSlot], y = ws.y[followSlot];
-        if (x !== cutX || y !== cutY) {
-          cutX = x; cutY = y;
-          renderer.setView({ cutX, cutY });
-          refreshCaption();
-        }
-        // The camera goes along, easing as it does after any move.
-        cam.goal.x = x + 0.5; cam.goal.y = y + 0.5;
+      const slot = follower.update();
+      if (slot < 0) setFollow(false);
+      else {
+        const p = drawnAt(slot);
+        // The camera and the cut glide after the figure (follow.js), each at its own pace.
+        camGlide.to(p[0], p[1], dt);
+        cutGlide.to(p[0], p[1], dt);
+        cam.goal.x = camGlide.x; cam.goal.y = camGlide.y;
+        renderer.setView({ cutFx: cutGlide.x, cutFy: cutGlide.y });
+        // (The renderer works out the row from the gliding point; the caption shows it.)
+        cutX = renderer.view.cutX; cutY = renderer.view.cutY;
       }
     }
     refreshCut();
@@ -228,7 +254,9 @@ export function createUndergroundControl(root, { cam, renderer, world, findDigge
     userMoved() { if (following) setFollow(false); },
     get mode() { return MODES[mode]; },
     get following() { return following; },
-    get followSlot() { return followSlot; },
+    get followSlot() { return following ? follower.slot : -1; },
+    /** The gliding point the camera follows (for the checks): [x, y], or null. */
+    get followPoint() { return following ? [camGlide.x, camGlide.y] : null; },
     get cut() { return { x: cutX, y: cutY, set: cutSet }; },
   };
 }

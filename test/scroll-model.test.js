@@ -54,9 +54,11 @@ test('model: a new step has every option in range, and a required limit', () => 
         assert.ok(s[1 + k] >= arg.min && s[1 + k] <= max, `${row.name} ${arg.name}`);
       });
       if (row.limitRequired) assert.notEqual(s[4], LIMIT_NONE, `${row.name} gets a limit`);
-      // Jobs and rounds: a new Move walks for a time ("move NE for 4 seconds"); the rest none.
-      else if (row.id === D_MOVE) assert.equal(s[4], LIMIT_TICKS, 'Move gets a time');
-      else assert.equal(s[4], LIMIT_NONE);
+      // 0.1.01: a new step starts with the table's limitDefault (a new Move walks 10 tiles,
+      // Guard here stands a minute); the rest none.
+      else if (row.limitDefault && row.limitDefault.kind !== LIMIT_NONE) assert.deepEqual([s[4], s[5]], [row.limitDefault.kind, row.limitDefault.value], row.name);
+      else if (row.id === D_MOVE) assert.equal(s[4], LIMIT_TILES, 'Move goes a number of tiles');
+      else assert.equal(s[4], LIMIT_NONE, row.name);
       if (at > 0 || row.id !== D_REPEAT) assert.equal(DIRECTIVES[s[0]].id, row.id);
     }
   }
@@ -310,7 +312,7 @@ test('jobs and rounds: keep going, the note on an unneeded last step, a round th
   addStep(m, 0, D_MOVE, 3, { up: DIR_E });
   addStep(m, 0, D_COLLECT);
   assert.equal(checkModel(m).ok, true);
-  assert.equal(stepWords(m.lists[0][2]), `Move, ${KEEP_GOING}, follow path, 4 s`);
+  assert.equal(stepWords(m.lists[0][2]), `Move, ${KEEP_GOING}, follow path, 10 tiles`);
   assert.deepEqual(roundNotes(m), [null, null, null, null, null], 'the way out and the work: nothing to say');
   // A last Go home, or a Repeat back to the first step, is not needed.
   addStep(m, 0, D_HOME);

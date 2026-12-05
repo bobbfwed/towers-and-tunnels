@@ -113,11 +113,19 @@ export const ICON_BY_DIRECTIVE = {
 };
 if (COLLECT_ICONS.length !== RESOURCES.length) throw new Error('markers: a resource has no Collect icon');
 
+// A directive the table above does not know yet (the rules may add one before its picture is
+// painted): the plain icon of its category, so it shows and nothing throws.
+export const CATEGORY_ICONS = {
+  move: 'arrow', gather: 'basket', dig: 'pickLevel', carry: 'take', build: 'hammer', craft: 'toolMake',
+  fight: 'fight', siege: 'catapult', flow: 'loop',
+};
+
 /** The icon for a step [directive, a, b, ...]: a name from BADGE_ICONS. */
 export function stepIcon(directive, a = 0, b = 0) {
   const row = DIRECTIVES[directive];
   const v = row ? ICON_BY_DIRECTIVE[row.key] : null;
-  return typeof v === 'function' ? v(a, b) : v || 'loop';
+  const icon = typeof v === 'function' ? v(a, b) : v;
+  return icon || (row && CATEGORY_ICONS[row.category]) || 'loop';
 }
 
 const ICON_INDEX = Object.fromEntries(BADGE_ICONS.map((n, k) => [n, k]));
@@ -914,7 +922,8 @@ export function createMarkerLayer(gl, world, { scale = 1, fogView = null } = {})
     const hit = figures.hitFlash, health = ws.health;
     const px = o.px === undefined ? -1e9 : o.px, py = o.py === undefined ? -1e9 : o.py;
     const surface = view.mode === 0, cut = view.mode === 1;
-    const plane = view.plane, W = world.width;
+    // (The figures' plane: workers in the ghost row in front of the cut have markers too.)
+    const plane = view.figurePlane || view.plane, W = world.width;
     const pxUnit = figures.pxPerUnit;
     if (screen.slot.length < ws.count) growScreen(ws.count);
 
@@ -946,7 +955,9 @@ export function createMarkerLayer(gl, world, { scale = 1, fogView = null } = {})
       const st = ws.state[i];
       const struck = hit !== null && hit[i] > STRUCK;
       const danger = st === W_DROWN || struck || (st === W_FALL && fallsTooFar(world, ws, i));
-      const stuck = !danger && ws.stuckTimer[i] > 0;
+      // A worker walking home after giving its round up (Collect that found nothing too) keeps its
+      // "?" all the way home, not only for the few seconds of the rules' stuck timer (0.1.01).
+      const stuck = !danger && (ws.stuckTimer[i] > 0 || ws.homeWhy[i] === HOME_GAVE_UP);
       const figurePx = FIGURE_HEIGHT * pxUnit / depth;
       const sel = selected !== null && i < selected.length && selected[i] !== 0;
       // Close up everyone gets a badge, except a worker already showing "?" or "!"; one walking

@@ -11,7 +11,8 @@
 //
 // Whole numbers only.
 
-import { RESOURCES, ENGINES } from './constants.js';
+import { RESOURCES, ENGINES, EV_ENGINE_GONE, WHY_NONE, WHY_BLOWS } from './constants.js';
+import { logEvent } from './events.js';
 import { hash32 } from './rng.js';
 
 export const ENGINE_NONE = 0, ENGINE_SITE = 1, ENGINE_READY = 2;
@@ -168,9 +169,10 @@ export function engineHealth(world, e) {
  * Weapon e is gone (worn out, broken, blasted away): its tile is free, its crew stands down,
  * its slot is freed under a new generation. Returns true if there was one.
  */
-export function removeEngine(world, e) {
+export function removeEngine(world, e, why = WHY_NONE) {
   const en = world.engines;
   if (e < 0 || e >= en.count || en.state[e] === ENGINE_NONE) return false;
+  logEvent(world, EV_ENGINE_GONE, why, -1, en.owner[e], en.x[e], en.y[e], e, en.kind[e]);
   en.atTile[en.y[e] * world.width + en.x[e]] = -1;
   const ws = world.workers;
   // Its crew learn it is gone (CREW_GONE, -2): their Fire step ends.
@@ -187,11 +189,11 @@ export function removeEngine(world, e) {
 }
 
 /** Weapon e takes `amount` damage; at its kind's health it is removed. Returns true if removed. */
-export function damageEngine(world, e, amount) {
+export function damageEngine(world, e, amount, why = WHY_BLOWS) {
   const en = world.engines;
   if (e < 0 || e >= en.count || en.state[e] === ENGINE_NONE || amount <= 0) return false;
   const taken = en.damage[e] + amount;
-  if (taken >= ENGINE_HEALTH[en.kind[e]]) return removeEngine(world, e);
+  if (taken >= ENGINE_HEALTH[en.kind[e]]) return removeEngine(world, e, why);
   en.damage[e] = taken;
   return false;
 }

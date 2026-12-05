@@ -279,7 +279,7 @@ test('a ruin is not raised while the ground under it is missing, and is once the
   const k = castle(w, 0, 5, 10, 16, 10);
   const door = addPiece(w, PIECE_DOOR, 0, 10, 10, FEET, false, k);
   w.castles[k].door = door;
-  damagePiece(w, door, 1000);
+  damagePiece(w, door, PIECES[PIECE_DOOR].health);
   assert.equal(w.castles[k].door, -1);
   // The rubble and the ground under where it stood are dug away.
   for (const x of [10, 11]) for (let z = GROUND - 2; z <= FEET + 1; z++) setCell(w, x, 10, z, AIR);
@@ -376,10 +376,14 @@ test('the roster: a falling piece shows how far it dropped; castles and ruins ar
   assert.equal(ruins[0].z, FEET + 6, 'where it stood, before it fell');
   assert.equal(ruins[0].castle, k);
   assert.equal(listRuins(w, 1).length, 0);
-  const info = castleInfo(w, k, createCastleInfo());
-  assert.deepEqual({ ...info }, { owner: 0, keep: -1, door: -1, workerCap: 0, fallen: false, fallenTick: -1, keepStone: 0,
+  const { archerSlots, archerHandles, ...info } = castleInfo(w, k, createCastleInfo());
+  assert.deepEqual(info, { owner: 0, keep: -1, door: -1, workerCap: 0, fallen: false, fallenTick: -1, keepStone: 0,
     // Milestone 5a: the hold counter, taken and beaten.
-    hold: 0, holdTicks: 600, taken: false, takenTick: -1, takenBy: -1, beaten: false, beatenTick: -1, beatenHow: 0 });
+    hold: 0, holdTicks: 600, taken: false, takenTick: -1, takenBy: -1, beaten: false, beatenTick: -1, beatenHow: 0,
+    // 0.1.01: the keep archers inside (none; their slots and handles in the two arrays).
+    archers: 0, archersMax: 6 });
+  assert.equal(archerSlots.length, 6);
+  assert.equal(archerHandles.length, 6);
   assert.equal(castleInfo(w, 5, createCastleInfo()), null);
   assert.equal(P_STANDING, 1);
 });

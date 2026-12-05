@@ -21,7 +21,7 @@
 // tap blasts a crater). For automated checks it exposes window.__tt (see the end).
 
 import { applyCommand } from './sim/commands.js';
-import { W_NONE, W_DIG, DIG_NONE, BLAST_RADIUS_MAX } from './sim/constants.js';
+import { W_NONE, BLAST_RADIUS_MAX } from './sim/constants.js';
 import { workerHandle, workerFromHandle } from './sim/workers.js';
 import { createTicker } from './ticker.js';
 import { scrollTemplates } from './match.js';
@@ -48,6 +48,7 @@ import { createSiegePanel } from './ui/siege.js';
 import { createEndPanel } from './ui/endpanel.js';
 import { createTemplateChooser } from './ui/templates.js';
 import { createMinimap } from './ui/minimap.js';
+import { createStockEffects } from './ui/stockfx.js';
 import { visibleTo, SEE_WORKER } from './render/fog.js';
 import { groundTop } from './render/ground.js';
 import { handOut, setGate, shelfSlots } from './ui/orders.js';
@@ -126,7 +127,9 @@ const ctx = { world, player: PLAYER, issue };
 function selectSlots(slots, focus = false) {
   selection.set(slots);
   selection.refresh();
-  if (focus && slots.length) focusOn(slots);
+  // While the cutaway follows, it goes on following the new selection and glides there itself
+  // (moving the camera here would count as a move by hand and stop it).
+  if (focus && slots.length && !underground.following) focusOn(slots);
   panels.refreshSoon();
 }
 
@@ -156,6 +159,8 @@ const roster = createRosterPanel(hudRoot, {
   edit: (o) => openEditor(o),
   focus: focusAt,
   selectEngine: (slot) => { siege.select(slot); const en = world.engines; if (slot >= 0) focusAt(en.x[slot] + 0.5, en.y[slot] + 0.5); },
+  // A share changed in the roster shows on its card at once.
+  changed: () => shelf.refreshSoon(),
 });
 // The castle line beside the resource bar, messages when a piece falls, labels over ruins.
 const castlePanels = createCastlePanels(hudRoot, panels.bar, { world, player: PLAYER, pic, focus: focusAt, cam, renderer });
@@ -179,7 +184,8 @@ const shelf = createShelf(hudRoot, {
   select: selectSlots,
   dropTarget: cardTarget,
   drop: cardDrop,
-  changed: () => panels.refreshSoon(),
+  // A share changed on a card shows in the open roster at once.
+  changed: () => { panels.refreshSoon(); roster.refreshSoon(); },
 });
 
 function openEditor(o) {
@@ -191,13 +197,23 @@ function openEditor(o) {
 const scrollButtons = panels.extra;
 scrollButtons.innerHTML = `
   <button type="button" class="sel-edit" title="Edit the scroll these workers follow"><span class="long">Edit scroll</span><span class="short">Edit</span></button>
+  <button type="button" class="sel-name" hidden title="These workers follow one-off orders: give them a name, and they join the shelf as a scroll"><span class="long">Name this scroll</span><span class="short">Name it</span></button>
   <button type="button" class="sel-custom" title="A one-off list for the selection, not kept on the shelf"><span class="long">+ Custom orders</span><span class="short">+ Custom</span></button>`;
 const editBtn = scrollButtons.querySelector('.sel-edit');
+const nameBtn = scrollButtons.querySelector('.sel-name');
 let lineScroll = -1;
 function refreshScrollButtons(scrollSlot) {
   lineScroll = scrollSlot >= 0 && world.scrolls[scrollSlot] ? scrollSlot : -1;
   editBtn.hidden = lineScroll < 0;
+  const custom = lineScroll >= 0 && world.scrolls[lineScroll].custom;
+  if (nameBtn.hidden === custom) nameBtn.hidden = !custom;
 }
+// "Name this scroll": the editor on the selection's one-off orders, the cursor in its name field.
+nameBtn.addEventListener('click', () => {
+  const s = selectedScrollSlot();
+  if (s >= 0 && world.scrolls[s].custom && openEditor({ mode: 'edit', id: world.scrolls[s].id })) editor.focusKeep();
+  nameBtn.blur();
+});
 /** The scroll slot every selected worker follows now, or -1 (worked out when a button is pressed,
  * not taken from the line, which is rewritten only a few times a second). */
 function selectedScrollSlot() {
@@ -249,6 +265,8 @@ if (opts.startHeld) start.showStart();
 
 // The area around one selected worker, and the labels over unfinished building sites.
 const area = createAreaView({ world, selection, renderer });
+// '+5' over the door when a load goes into the stock, and the bar's number pulsing (0.1.01).
+const stockFx = createStockEffects(hudRoot, { world, player: PLAYER, cam, bar: panels.bar, pic });
 const siteLabels = createSiteLabels(hudRoot, { world, player: PLAYER, cam });
 
 // The label over player 0's door (its home tile, where workers come out, unload and wait): how
@@ -322,24 +340,8 @@ function cardDrop(sx, sy, id) {
   return ok;
 }
 
-/**
- * The worker of this player to put the cut through, nearest to (x, y): one of the selection if
- * any is digging or about to, else one digging now, else one with a digging mode, else none (-1).
- */
-function findDigger(x, y) {
-  const ws = world.workers;
-  let best = -1, bestD = Infinity, bestRank = 9;
-  for (let i = 0; i < ws.count; i++) {
-    if (ws.state[i] === W_NONE || ws.owner[i] !== PLAYER) continue;
-    let rank = ws.state[i] === W_DIG ? 0 : ws.dig[i] !== DIG_NONE ? 1 : 3;
-    if (rank > 1) continue;
-    if (!selection.has(i)) rank += 2;
-    const dx = ws.x[i] + 0.5 - x, dy = ws.y[i] + 0.5 - y, d = dx * dx + dy * dy;
-    if (rank < bestRank || (rank === bestRank && d < bestD)) { best = i; bestD = d; bestRank = rank; }
-  }
-  return best;
-}
-const underground = createUndergroundControl(hudRoot, { cam, renderer, world, findDigger, player: PLAYER });
+// "Follow the diggers" follows the current selection, however it was made (ui/follow.js).
+const underground = createUndergroundControl(hudRoot, { cam, renderer, world, selection, player: PLAYER });
 if (startView) underground.setMode(startView);
 
 // The minimap under the compass (milestone 6): a tap or a drag moves the camera there; its small
@@ -445,7 +447,6 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) panels.setPaused(!panels.paused); }
   else if (e.repeat) return;
   else if (e.code === 'KeyH') panels.quick('halt');
-  else if (e.code === 'KeyT') panels.quick('turn');
   else if (e.code === 'KeyG') panels.quick('home');
 });
 
@@ -456,7 +457,7 @@ function frame(now) {
   const dt = Math.min(0.1, ms / 1000);
   last = now;
   input.update(dt);
-  underground.update();
+  underground.update(dt);
   updateCamera(cam, dt);
   const alpha = ticker.frame(ms);
   selection.refresh();
@@ -478,6 +479,7 @@ function frame(now) {
   siege.update(now, cssW, cssH);
   endPanel.update();
   updateGateLabel(now, cssW, cssH);
+  stockFx.update(now, cssW, cssH);
   minimap.update(now);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
@@ -557,7 +559,7 @@ const api = {
     return api.select(all.slice(0, n).map((w) => w.slot));
   },
   get selected() { return selection.liveSlots(); },
-  /** A quick order to the selection, as the buttons give it ('halt', 'turn', 'home'). */
+  /** A quick order to the selection, as the buttons give it ('halt' or 'home'). */
   quick(order) { return panels.quick(order); },
   /** Where worker `slot` was drawn last frame: { fx, fy, hx, hy } in CSS pixels, or null. */
   screenOf(slot) {
@@ -588,11 +590,11 @@ const api = {
   setCut(x, y) { underground.setCut(x, y); return true; },
   /** Puts the cut through the nearest digging worker and follows it. Returns whether one was found. */
   followDiggers(on = true) { return underground.setFollow(on); },
-  get view() { return { mode: underground.mode, cut: underground.cut, following: underground.following, quarter: renderer.view.quarter }; },
+  get view() { return { mode: underground.mode, cut: underground.cut, following: underground.following, followSlot: underground.followSlot, followPoint: underground.followPoint, shift: renderer.view.cutShift, quarter: renderer.view.quarter }; },
   get undergroundStats() { return renderer.underground ? { ...renderer.underground.stats } : null; },
   // The order scrolls. These go through the interface's own functions (the ones its buttons
   // call), never the rules directly.
-  shelf, editor, roster, siege, castlePanels, endPanel, minimap,
+  shelf, editor, roster, siege, castlePanels, endPanel, minimap, stockFx,
   /** The fog of war: whether it is on, and how many tiles player 0 has seen, watches and has never seen. */
   get fog() {
     const bit = 1 << PLAYER, seen = world.seen, watch = world.watch;

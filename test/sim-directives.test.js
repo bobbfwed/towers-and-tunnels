@@ -11,7 +11,7 @@ import {
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
 import { createWorld, finishBulk, setCell, getCell, addObject, objectAt, addStore, removeObject } from '../src/sim/world.js';
-import { spawnWorker, workerHandle, HOME_RETRY, HOME_ROUND, HOME_NONE } from '../src/sim/workers.js';
+import { spawnWorker, workerHandle, HOME_RETRY, HOME_ROUND, HOME_NONE, ACT_GATHER_CELL } from '../src/sim/workers.js';
 import { stepWorld } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 
@@ -151,10 +151,12 @@ test('a time limit cuts a Collect short with what it has gathered so far', () =>
 // ---------------------------------------------------------------------------------------------
 
 test('Move west, Collect wood: walks to a tree, gathers, the tree becomes a stump, then on to the next', () => {
+  // (0.1.01: Collect looks only within its area, so the worker starts 6 tiles from the first tree
+  // and the second stands within 6 tiles of the first; they were 10 apart.)
   const w = flatWorld();
-  const i = spawnWorker(w, 0, 40, 8, DIR_N);
+  const i = spawnWorker(w, 0, 36, 8, DIR_N);
   const near = addObject(w, OBJ_PINE, 30, 8, 3);
-  const far = addObject(w, OBJ_LEAF_TREE, 20, 9, 30);
+  const far = addObject(w, OBJ_LEAF_TREE, 26, 9, 30);
   give(w, i, [move(DIR_W), collect(RES_WOOD), wait(5000)]);
   const ws = w.workers;
   runUntil(w, () => ws.action[i] !== 0);
@@ -169,7 +171,7 @@ test('Move west, Collect wood: walks to a tree, gathers, the tree becomes a stum
   assert.equal(w.objects.type[near], OBJ_STUMP, 'used up: a stump');
   runUntil(w, () => ws.step[i] === 2);
   assert.equal(ws.loadAmount[i], LOAD_MAX, 'a full load');
-  assert.equal(ws.x[i], 21, 'from the next tree');
+  assert.equal(ws.x[i], 27, 'from the next tree');
   assert.equal(w.objects.amount[far], 28);
 });
 
@@ -180,7 +182,9 @@ test('Collect from a stone cell in a tunnel wall removes the cell and fills the 
   setCell(w, 12, 9, 5, STONE);                      // in the south wall, beside the feet
   const i = spawnWorker(w, 0, 5, 8, DIR_N);
   assert.equal(w.workers.z[i], 5);
-  give(w, i, [move(DIR_E), collect(RES_STONE), wait(5000)]);
+  // (0.1.01: it walks 6 tiles first, to where the stone is within its area and known; Collect no
+  // longer walks on looking.)
+  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 6), collect(RES_STONE), wait(5000)]);
   const ws = w.workers;
   runUntil(w, () => ws.action[i] !== 0);
   assert.equal(ws.x[i], 12);
@@ -214,7 +218,8 @@ test('Collect reaches objects on ground one level up or down, cells above the he
   give(v, [k, m], [collect(RES_STONE), wait(1000)]);
   stepWorld(v);
   assert.notEqual(v.workers.action[j], 0, 'one level up: in reach');
-  assert.equal(v.workers.action[k], 0, 'never the cell it stands on');
+  assert.notEqual(v.workers.action[k], ACT_GATHER_CELL, 'never the cell it stands on');
+  assert.equal(getCell(v, 20, 8, GROUND), STONE);
   assert.notEqual(v.workers.action[m], 0, 'the cell above its head');
 });
 

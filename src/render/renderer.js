@@ -20,7 +20,7 @@ import { setAspect } from './camera.js';
 import { deviceName, VARIANT_PLAIN, VARIANT_CUT, VARIANT_GHOST, setShaderDefines } from './gl.js';
 import { createFogView } from './fog.js';
 import { createCloudLayer, fogDefines } from './cloud.js';
-import { quarterForTurn, cutFor, createCut } from './cut.js';
+import { quarterForTurn, cutFor, createCut, glidingCut } from './cut.js';
 import { LOOK } from './palette.js';
 
 // How the world is seen (setView): the surface, the cutaway, the overhead X-ray.
@@ -84,13 +84,23 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     depthLimit: 255,           // X-ray: show down to this many levels below the surface
     player: 0, allKnown: false,
     quarter: -1, cut: createCut(), plane: new Float32Array([0, 0, 0, 1]),
+    // While the cut follows a worker: the point it glides with (NaN when not following), and the
+    // shift of the plane from its slice's edge worked out from it (cut.js, glidingCut).
+    cutFx: NaN, cutFy: NaN, cutShift: 0,
+    // The ghost row (0.1.01): the row of tiles in front of the cut, drawn see-through. Workers in
+    // it are drawn (the figures, their pins and markers use this plane, one tile nearer the
+    // camera); the ground, objects and pieces keep the cut's own plane.
+    figurePlane: new Float32Array([0, 0, 0, 1]), ghostRow: false,
     ghost: new Float32Array(look.xray.ghost.map((v) => v / 255)), ghostMix: look.xray.ghostShare,
     xrayFresh: false,
   };
   const xrayBg = look.xray.background, cutBg = look.cut.background;
+  const glide = { tile: 0, shift: 0, axis: 1 }; // scratch for glidingCut
 
   /** Changes the view; fields left out stay as they are. */
-  function setView({ mode, cutX, cutY, depthLimit, player, allKnown } = {}) {
+  function setView({ mode, cutX, cutY, cutFx, cutFy, depthLimit, player, allKnown } = {}) {
+    if (cutFx !== undefined) view.cutFx = cutFx;
+    if (cutFy !== undefined) view.cutFy = cutFy;
     if (mode !== undefined && mode !== view.mode) {
       view.mode = mode;
       view.variant = mode === VIEW_CUT ? VARIANT_CUT : mode === VIEW_XRAY ? VARIANT_GHOST : VARIANT_PLAIN;
@@ -188,8 +198,24 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
       // The cut faces the camera: its direction follows the turn (with a little hysteresis), and
       // it stays through the same tile of the map.
       view.quarter = quarterForTurn(cam.turn, view.quarter);
+      let shift = 0;
+      if (view.cutFx === view.cutFx && view.cutFy === view.cutFy) {
+        // Following a worker: the plane glides with it; the slice is the row it runs through.
+        // (Quarters 0 and 2 cut along a row, so they move along y.)
+        const rows = view.quarter % 2 === 0 ? world.height : world.width;
+        glidingCut(view.quarter, view.cutFx, view.cutFy, rows, glide);
+        if (glide.axis === 1) view.cutY = glide.tile; else view.cutX = glide.tile;
+        shift = glide.shift;
+      }
       cutFor(view.quarter, view.cutX, view.cutY, world, view.cut);
       view.plane.set(view.cut.plane);
+      view.plane[3] += view.cut.side * shift;
+      view.cutShift = shift;
+      // The ghost row exists unless the cut's slice is the map's last row toward the camera.
+      const near = view.cut.slice + view.cut.side, rows = view.cut.axis === 1 ? world.height : world.width;
+      view.ghostRow = near >= 0 && near < rows;
+      view.figurePlane.set(view.plane);
+      if (view.ghostRow) view.figurePlane[3] += view.cut.side;
     }
     if (overlay) markers.update(cam, cssW, cssH, figures, overlay, view);
     stats.markerMs = overlay ? markers.stats.ms : 0;
@@ -250,6 +276,8 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     terrain.drawWater(cam, time, stats, view);
     gl.disable(gl.CULL_FACE);
     effects.draw(cam, alpha, stats, view);
+    // The ghost row in front of the cut face, see-through over everything behind it (one draw).
+    if (mode === VIEW_CUT && view.ghostRow) underground.drawGhostRow(cam, stats, view);
     if (mode === VIEW_XRAY) {
       // The plan of what is known underground, over the ghost; then the workers on top of
       // everything (bright underground, faint on the surface), so the depth starts afresh.

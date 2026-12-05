@@ -1,12 +1,13 @@
 // Milestone 4, the rules of pieces: what castles are built of. Pieces fill their cells and are
 // found by cell; the generated castle; doors only their owner passes; support, falling, landing
 // and breaking into rubble; blasts that damage pieces instead of cutting them.
+import { WHY_WALL } from '../src/sim/constants.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LEVELS, DIRT, AIR, RUBBLE, WALL_STONE, WALL_WOOD, DOOR, MATERIALS, DIG_NEVER, HARDNESS_NEVER,
   PIECES, PIECE_KEEP, PIECE_TOWER, PIECE_WALL, PIECE_DOOR, PIECE_PALISADE, PIECE_SEGMENT,
-  RES_WOOD, RES_STONE, DIR_E, DIR_W, W_NONE, OBJ_SMELTER, PIECE_CHECK_TICKS, PIECE_LAND_DAMAGE,
+  RES_WOOD, RES_STONE, DIR_E, DIR_W, DIR_DX, DIR_DY, W_NONE, OBJ_SMELTER, PIECE_CHECK_TICKS, PIECE_LAND_DAMAGE,
   PIECE_BLAST_STONE, PIECE_BLAST_WOOD, LIMIT_TILES, LIMIT_TICKS, DIG_DOWN, DIG_LEVEL, FLAG_PATH, RESOURCES,
 } from '../src/sim/constants.js';
 import { D_MOVE, D_DIG, D_WAIT } from '../src/sim/directive-table.js';
@@ -15,7 +16,7 @@ import { spawnWorker, workerHandle } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 import { blast } from '../src/sim/blast.js';
-import { generateMap } from '../src/sim/mapgen.js';
+import { generateMap, layoutOf } from '../src/sim/mapgen.js';
 import {
   addPiece, removePiece, pieceAtCell, isPieceMaterial, damagePiece, P_STANDING, P_FALLING, P_NONE,
   NO_CASTLE,
@@ -61,8 +62,8 @@ function boxCells(w, x, y, z, sx, sy, sz) {
 test('the piece table: sizes, materials and health as decided; piece materials cannot be dug or blasted', () => {
   const rows = [
     [PIECE_KEEP, [5, 5, 7], RES_STONE, 2000], [PIECE_TOWER, [2, 2, 6], RES_STONE, 600],
-    // The door's 1000 (was 500): the balance of 2026-12-04.
-    [PIECE_WALL, [4, 1, 4], RES_STONE, 400], [PIECE_DOOR, [2, 1, 3], RES_WOOD, 1000],
+    // The door's 2500 (1000 from 2026-12-04, 500 before): after the first play of 0.1.
+    [PIECE_WALL, [4, 1, 4], RES_STONE, 400], [PIECE_DOOR, [2, 1, 3], RES_WOOD, 2500],
     [PIECE_PALISADE, [1, 1, 3], RES_WOOD, 60], [PIECE_SEGMENT, [1, 1, 4], RES_STONE, 200],
   ];
   for (const [k, size, material, health] of rows) {
@@ -132,7 +133,7 @@ test('a worker cannot dig through a piece: a digger in front of a wall is blocke
 // 2. The starting castle
 // ---------------------------------------------------------------------------------------------
 
-test('the generated castle: keep, 4 towers, walls and one door each, the same for both under a half turn', () => {
+test('the generated castle: keep, 4 towers, walls and one door each, the same for both turned with its door', () => {
   const w = generateMap({ seed: 1 });
   const pc = w.pieces, W = w.width, H = w.height;
   const count = [new Map(), new Map()];
@@ -149,25 +150,30 @@ test('the generated castle: keep, 4 towers, walls and one door each, the same fo
     assert.equal(count[p].get(PIECE_WALL), 8);
     assert.equal(count[p].get(PIECE_SEGMENT), 6);
   }
-  // Every piece of castle 0 has a twin of castle 1 on the half-turned box.
-  const key = (s) => `${pc.kind[s]},${pc.x[s]},${pc.y[s]},${pc.z[s]},${pc.sx[s]},${pc.sy[s]},${pc.sz[s]}`;
+  // Every piece of castle 0 has a twin of castle 1 (0.1.01: the castles are no longer half-turn
+  // mirrors; each is the same layout turned with its door): the same box in each castle's own
+  // turned coordinates, at the same height above its castle's ground.
+  const box = (s) => {
+    const c = w.castles[pc.owner[s]];
+    const [ax, ay] = layoutOf(c, pc.x[s], pc.y[s]), [bx, by] = layoutOf(c, pc.x[s] + pc.sx[s] - 1, pc.y[s] + pc.sy[s] - 1);
+    return `${pc.kind[s]},${Math.min(ax, bx)},${Math.min(ay, by)},${Math.abs(bx - ax)},${Math.abs(by - ay)},${pc.z[s] - pc.z[c.keep]},${pc.sz[s]}`;
+  };
   const twins = new Set();
-  for (let s = 0; s < pc.count; s++) if (pc.state[s] && pc.owner[s] === 1) twins.add(key(s));
+  for (let s = 0; s < pc.count; s++) if (pc.state[s] && pc.owner[s] === 1) twins.add(box(s));
   for (let s = 0; s < pc.count; s++) {
     if (!pc.state[s] || pc.owner[s] !== 0) continue;
-    const t = `${pc.kind[s]},${W - pc.x[s] - pc.sx[s]},${H - pc.y[s] - pc.sy[s]},${pc.z[s]},${pc.sx[s]},${pc.sy[s]},${pc.sz[s]}`;
-    assert.ok(twins.has(t), `no twin for ${key(s)}`);
+    assert.ok(twins.has(box(s)), `no twin for ${box(s)}`);
   }
+  void H;
   for (const c of w.castles) {
     assert.equal(pc.kind[c.keep], PIECE_KEEP);
     assert.equal(pc.kind[c.door], PIECE_DOOR);
     assert.equal(c.fallen, -1);
     assert.equal(c.keepStone, 0);
-    // The door is in the side facing the map centre, on the road. Jobs and rounds (2026-12-04):
-    // the home tile (gateX, gateY) is directly outside it (was three tiles further out).
-    const dx = c.gateX - pc.x[c.door];
-    assert.equal(dx, c.owner === 0 ? 1 : -1, 'the home tile lies directly outside the door');
-    assert.ok(c.gateY >= pc.y[c.door] && c.gateY < pc.y[c.door] + pc.sy[c.door], 'the door faces the gate');
+    // The door is on the road. Jobs and rounds (2026-12-04): the home tile (gateX, gateY) is
+    // directly outside it. 0.1.01: the door faces the way the seed chose (c.facing).
+    const ix = c.gateX - DIR_DX[c.facing], iy = c.gateY - DIR_DY[c.facing];
+    assert.ok(ix >= pc.x[c.door] && ix < pc.x[c.door] + pc.sx[c.door] && iy >= pc.y[c.door] && iy < pc.y[c.door] + pc.sy[c.door], 'the home tile lies directly outside the door');
     assert.equal(pieceAtCell(w, c.gateX, c.gateY, w.top[c.gateY * W + c.gateX]), -1, 'no piece on the gate');
     assert.ok(w.flags[c.gateY * W + c.gateX] & FLAG_PATH, 'the gate is on the road');
     // A finished smelter of the owner beside the gate, outside the wall.
@@ -192,11 +198,11 @@ test('the generated castle: keep, 4 towers, walls and one door each, the same fo
   }
 });
 
-test('a new worker with Move toward the map centre leaves the gate without touching the walls', () => {
+test('a new worker with Move out of its door leaves the gate without touching the walls', () => {
   const w = generateMap({ seed: 1 });
   w.rules = { ...w.rules, workerCap: 1, spawnTicks: 1 };
   for (const c of w.castles) {
-    const toward = c.owner === 0 ? DIR_E : DIR_W;
+    const toward = c.facing; // 0.1.01: each door faces the way the seed chose
     assert.ok(applyCommand(w, { t: 'createScroll', p: c.owner, scroll: { name: 'out', colour: 0, main: [[D_MOVE, toward, 0, 0, LIMIT_TILES, 12], [D_WAIT, 0, 0, 0, LIMIT_TICKS, 1000]] } }));
     assert.ok(applyCommand(w, { t: 'gate', p: c.owner, id: w.lastScrollId }));
   }
@@ -211,7 +217,7 @@ test('a new worker with Move toward the map centre leaves the gate without touch
   assert.equal(stuck, 0, 'never blocked');
   for (let i = 0; i < ws.count; i++) {
     const c = w.castles[ws.owner[i]];
-    const moved = c.owner === 0 ? ws.x[i] - c.gateX : c.gateX - ws.x[i];
+    const moved = DIR_DX[c.facing] * (ws.x[i] - c.gateX) + DIR_DY[c.facing] * (ws.y[i] - c.gateY);
     assert.equal(moved, 12, `player ${c.owner}: walked 12 tiles away`);
   }
 });
@@ -236,7 +242,8 @@ test("the owner's workers walk through his door; the other player's are stopped 
   run(w, 200);
   assert.equal(w.workers.x[own], 24, 'the owner walked through');
   assert.ok(w.workers.x[other] < 20, 'the other player is still outside');
-  assert.ok(w.workers.stuckTimer[other] > 0 || w.workers.pacing[other] !== 0, 'and was blocked');
+  // (0.1.01: a blocked Move is over, not failed: its last trouble says what stopped it.)
+  assert.equal(w.workers.troubleWhy[other], WHY_WALL, 'and was blocked by the door');
   // A worker without a brain of the other player turns around at it, as at any wall.
   const raw = spawnWorker(w, 1, 18, 9, DIR_E);
   run(w, 40);
@@ -365,7 +372,7 @@ test('a blast damages a piece once however many of its cells are in the bowl, wo
   assert.equal(w.pieces.health[stone], 400 - 3 * PIECE_BLAST_STONE);
   assert.ok(boxCells(w, 10, 10, FEET, 4, 1, 4).every((m) => m === WALL_STONE), 'no wall cell removed');
   blast(w, 30, 9, FEET + 1, 3);
-  assert.equal(w.pieces.health[wood], 1000 - 3 * PIECE_BLAST_WOOD); // the door's 1000 (2026-12-04)
+  assert.equal(w.pieces.health[wood], 2500 - 3 * PIECE_BLAST_WOOD); // the door's 2500 (0.1.01)
   assert.equal(PIECE_BLAST_WOOD, 2 * PIECE_BLAST_STONE);
   assert.ok(boxCells(w, 30, 10, FEET, 2, 1, 3).every((m) => m === DOOR));
   // Out of reach of the bowl: no damage.
@@ -425,12 +432,14 @@ test('seeds 1 to 30: from every tree, crop, bush and boulder near a home tile, t
         }
       }
     }
-    assert.ok(checked > 150, `seed ${seed}: ${checked} objects near the gates`);
-    // The wood stands in front of the wall with the door: east of castle 0's ring.
+    // (0.1.01: the home supplies are small, about 34 objects a castle.)
+    assert.ok(checked > 60, `seed ${seed}: ${checked} objects near the gates`);
+    // The wood stands in front of the wall with the door (in castle 0's own turned coordinates,
+    // the door's wall is at x 7).
     for (let k = 0; k < o.count; k++) {
       if (o.type[k] !== 1 && o.type[k] !== 2) continue;
       const c = w.castles[0];
-      if (Math.max(Math.abs(o.x[k] - c.gateX), Math.abs(o.y[k] - c.gateY)) <= 30) assert.ok(o.x[k] >= c.x + 7 - 3, `seed ${seed}: a tree west of the door wall`);
+      if (Math.max(Math.abs(o.x[k] - c.gateX), Math.abs(o.y[k] - c.gateY)) <= 30) assert.ok(layoutOf(c, o.x[k], o.y[k])[0] >= 7 - 3, `seed ${seed}: a tree behind the door wall`);
     }
   }
 });

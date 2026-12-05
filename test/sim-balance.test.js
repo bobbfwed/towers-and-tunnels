@@ -8,14 +8,15 @@ import {
   PIECE_SEGMENT, PIECE_TOWER, PIECE_PALISADE, HAND_WEAPONS, WEAPON_HANDS, WEAPON_SPEAR, WEAPON_SWORD,
   ATTACK_DOOR, ATTACK_WALLS, ATTACK_KEEP, ATTACK_ANY, ENGINES, ENGINE_CATAPULT, ENGINE_TREBUCHET,
   AMMUNITION, AMMO_SHOT, AMMO_FIREPOT, PIECE_HIT_WOOD_PCT, PIECE_BLAST_STONE, ENGINE_FACTOR_MIN,
-  ENGINE_FACTOR_MAX, ENGINE_ERROR_MAX, BLOW_TICKS,
+  ENGINE_FACTOR_MAX, ENGINE_ERROR_MAX, BLOW_TICKS, ATTACK_BLOW_TICKS, WORKER_HEALTH, W_NONE, RESOURCES,
+  RES_WOOD, LIMIT_TILES, DIR_S, DIR_E, DIR_W, REPAIR_DOOR,
 } from '../src/sim/constants.js';
-import { D_ATTACK, D_WAIT } from '../src/sim/directive-table.js';
-import { createWorld, finishBulk } from '../src/sim/world.js';
+import { D_ATTACK, D_WAIT, D_FIGHT, D_TAKE, D_MOVE, D_REBUILD } from '../src/sim/directive-table.js';
+import { createWorld, finishBulk, addStore } from '../src/sim/world.js';
 import { spawnWorker, workerHandle, ACT_ATTACK } from '../src/sim/workers.js';
 import { stepWorld } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
-import { addPiece, P_STANDING } from '../src/sim/pieces.js';
+import { addPiece, damagePiece, P_STANDING } from '../src/sim/pieces.js';
 import { blast } from '../src/sim/blast.js';
 import { addEngineSite, finishEngine } from '../src/sim/engines.js';
 
@@ -38,23 +39,47 @@ function give(w, workers, main, p) {
   assert.ok(applyCommand(w, { t: 'assign', p, id: w.lastScrollId, workers: workers.map((i) => workerHandle(w, i)) }));
 }
 
-/** Seconds ten workers holding `weapon` need to break a fresh door in a line of stone segments. */
-function doorSeconds(weapon) {
+/**
+ * A line of stone segments of player 1 along row 20 with a door at (30, 20)-(31, 20), and ten
+ * workers of player 0 in front of it holding `weapon`, on "Attack door". Returns the world, the door
+ * and the crew.
+ */
+function doorSiege(weapon, n = 10) {
   const w = flatWorld();
   for (let x = 20; x < 42; x++) if (x !== 30 && x !== 31) addPiece(w, PIECE_SEGMENT, 1, x, 20, FEET);
   const door = addPiece(w, PIECE_DOOR, 1, 30, 20, FEET);
   const crew = [];
-  for (let k = 0; k < 10; k++) {
+  for (let k = 0; k < n; k++) {
     const i = spawnWorker(w, 0, 28 + (k % 6), 23 + ((k / 6) | 0), DIR_N); // in front of the door
     w.workers.weapon[i] = weapon;
     w.workers.weaponBlows[i] = HAND_WEAPONS[weapon].blows;
     crew.push(i);
   }
   give(w, crew, [attack(ATTACK_DOOR), STAY], 0);
+  return { w, door, crew };
+}
+
+/** Seconds ten workers holding `weapon` need to break a fresh door (limit in ticks). */
+function doorSeconds(weapon, limit) {
+  const { w, door } = doorSiege(weapon);
   let t = 0;
-  while (w.pieces.state[door] === P_STANDING && t < 20000) { stepWorld(w); t++; }
+  while (w.pieces.state[door] === P_STANDING && t < limit) { stepWorld(w); t++; }
   assert.notEqual(w.pieces.state[door], P_STANDING, 'the door fell');
   return t / SEC;
+}
+
+/** Ticks until one of two adjacent workers, a (on Fight) and b (standing), falls. */
+function fightTicks(weaponA, weaponB) {
+  const w = flatWorld();
+  const a = spawnWorker(w, 0, 10, 10, DIR_E);
+  const b = spawnWorker(w, 1, 11, 10, DIR_W);
+  for (const [i, k] of [[a, weaponA], [b, weaponB]]) { w.workers.weapon[i] = k; w.workers.weaponBlows[i] = HAND_WEAPONS[k].blows; }
+  give(w, [a], [[D_FIGHT, 0, 0, 0, 0, 0], STAY], 0);
+  give(w, [b], [STAY], 1);
+  let t = 0;
+  while (w.workers.state[a] !== W_NONE && w.workers.state[b] !== W_NONE && t < 2000) { stepWorld(w); t++; }
+  assert.ok(t < 2000, 'one of them fell');
+  return t;
 }
 
 test('hands do nothing to stone: the Attack step does not choose stone pieces, and with only stone about it ends', () => {
@@ -81,14 +106,65 @@ test('hands do nothing to stone: the Attack step does not choose stone pieces, a
   assert.equal(w.pieces.health[keep], PIECES[PIECE_KEEP].health);
 });
 
-test('the door (1000) falls to ten spearmen in about a minute, and to ten bare-handed workers in about three', () => {
-  assert.equal(PIECES[PIECE_DOOR].health, 1000);
-  assert.deepEqual(HAND_WEAPONS.map((h) => [h.pieceDamage, h.pieceEvery]), [[1, 4], [2, 1], [4, 1]]);
-  const spears = doorSeconds(WEAPON_SPEAR);
-  const hands = doorSeconds(WEAPON_HANDS);
-  console.log(`  door: ten spearmen ${spears.toFixed(1)} s, ten bare hands ${hands.toFixed(1)} s`);
-  assert.ok(spears >= 45 && spears <= 80, `ten spearmen: ${spears} s`);
-  assert.ok(hands >= 150 && hands <= 230, `ten bare hands: ${hands} s`);
+test('fights last longer (0.1.01): two spearmen about 5 seconds, a swordsman against bare hands about 4, bare hands about 20', () => {
+  assert.equal(WORKER_HEALTH, 40);
+  const spears = fightTicks(WEAPON_SPEAR, WEAPON_SPEAR) / SEC;
+  const sword = fightTicks(WEAPON_SWORD, WEAPON_HANDS) / SEC;
+  const bare = fightTicks(WEAPON_HANDS, WEAPON_HANDS) / SEC;
+  console.log(`  fights: two spearmen ${spears} s, sword against bare hands ${sword} s, bare hands ${bare} s`);
+  assert.ok(spears >= 4 && spears <= 6, `two spearmen: ${spears} s (2 before 0.1.01)`);
+  assert.ok(sword >= 3 && sword <= 5, `a swordsman fells an unarmed worker: ${sword} s`);
+  assert.ok(bare >= 17 && bare <= 23, `bare hands: ${bare} s`);
+});
+
+test('the door (2500): ten spearmen wear their spears out long before it falls', () => {
+  assert.equal(PIECES[PIECE_DOOR].health, 2500);
+  assert.deepEqual(HAND_WEAPONS.map((h) => [h.pieceDamage, h.pieceEvery]), [[1, 8], [1, 1], [2, 1]]);
+  const { w, door, crew } = doorSiege(WEAPON_SPEAR);
+  let t = 0;
+  while (crew.some((i) => w.workers.weapon[i] !== WEAPON_HANDS) && t < 20000) { stepWorld(w); t++; }
+  assert.ok(t < 20000, 'every spear wore out');
+  assert.equal(w.pieces.state[door], P_STANDING, 'the door stands');
+  const left = w.pieces.health[door];
+  console.log(`  door: ten spearmen wore out after ${(t / SEC).toFixed(1)} s, the door at ${left} of 2500`);
+  assert.ok(left >= 2500 - 10 * HAND_WEAPONS[WEAPON_SPEAR].blows, `at most 400 taken (${left} left)`);
+});
+
+test('the door: ten swordsmen break it in about four minutes; a catapult needs 28 direct hits, a trebuchet 16', () => {
+  assert.equal(ATTACK_BLOW_TICKS, 40);
+  const swords = doorSeconds(WEAPON_SWORD, 8000);
+  console.log(`  door: ten swordsmen ${swords.toFixed(1)} s`);
+  assert.ok(swords >= 200 && swords <= 290, `ten swordsmen: ${swords} s`);
+  // Direct siege hits (plain shot), as a shot that lands in the door's cells does them.
+  const hits = (kind) => {
+    const w = flatWorld();
+    const door = addPiece(w, PIECE_DOOR, 1, 30, 20, FEET);
+    const radius = ENGINES[kind].crater + AMMUNITION[AMMO_SHOT].crater;
+    const hit = ((ENGINES[kind].pieceHit * AMMUNITION[AMMO_SHOT].pieceHitPct) / 100) | 0;
+    let n = 0;
+    while (w.pieces.state[door] === P_STANDING && n < 100) { blast(w, 30, 20, FEET + 2, radius, hit); n++; }
+    return n;
+  };
+  const cat = hits(ENGINE_CATAPULT), treb = hits(ENGINE_TREBUCHET);
+  console.log(`  door: ${cat} catapult hits, ${treb} trebuchet hits`);
+  assert.ok(cat >= 25 && cat <= 30, `catapult: ${cat}`);
+  assert.ok(treb >= 14 && treb <= 17, `trebuchet: ${treb}`);
+});
+
+test('a mender with wood out-mends two spearmen at the door', () => {
+  const { w, door, crew } = doorSiege(WEAPON_SPEAR, 2);
+  damagePiece(w, door, 500);
+  // Player 1's castle is north of the door; its mender fetches wood and mends from inside.
+  w.castles.push({ x: 30, y: 10, gateX: 30, gateY: 14, owner: 1 });
+  addStore(w, 1, 30, 14);
+  w.stock[1 * RESOURCES.length + RES_WOOD] = 1000;
+  const d = spawnWorker(w, 1, 31, 15, DIR_S);
+  give(w, [d], [[D_TAKE, RES_WOOD, 0, 0, 0, 0], [D_MOVE, DIR_S, 0, 0, LIMIT_TILES, 4], [D_REBUILD, REPAIR_DOOR, 0, 0, 0, 0]], 1);
+  let low = 2000;
+  for (let t = 0; t < 1500; t++) { stepWorld(w); low = Math.min(low, w.pieces.health[door]); }
+  assert.ok(crew.every((i) => w.workers.weapon[i] === WEAPON_SPEAR), 'the spearmen were armed throughout');
+  assert.ok(w.pieces.health[door] > 2000, `the door gained (${w.pieces.health[door]}, lowest ${low})`);
+  assert.ok(w.workers.state[d] !== W_NONE, 'the mender lives');
 });
 
 test('a siege shot does its weapon\'s pieceHit to the piece it hits: a keep survives 40 catapult hits and has fallen after 60', () => {
@@ -128,7 +204,7 @@ test('a siege shot does its weapon\'s pieceHit to the piece it hits: a keep surv
   const door = addPiece(v, PIECE_DOOR, 1, 40, 10, FEET);
   blast(v, 40, 10, FEET + 2, radius + 2, hit(ENGINE_CATAPULT, AMMO_FIREPOT));
   const pot = (((ENGINES[ENGINE_CATAPULT].pieceHit * AMMUNITION[AMMO_FIREPOT].pieceHitPct) / 100) | 0) * PIECE_HIT_WOOD_PCT / 100;
-  assert.equal(v.pieces.health[door], 1000 - pot, 'wood twice, a fire pot half again');
+  assert.equal(v.pieces.health[door], PIECES[PIECE_DOOR].health - pot, 'wood twice, a fire pot half again');
 });
 
 test('a siege weapon\'s character stays within 70% to 130% strength and 10 degrees either way, and uses the width', () => {

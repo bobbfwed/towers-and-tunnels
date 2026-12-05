@@ -1289,3 +1289,46 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
   /* Something scrolled into view in the roster is not left under its head. */
   .roster { scroll-padding-top: 54px; }
 }
+/* The roster's job row: the count, then the same share control as a card's (minus, number, plus). */
+.ro-row { grid-template-columns: 150px 128px 1fr auto; }
+.ro-mid { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.ro-mid .ro-count { min-width: 44px; }
+.ro-want { display: inline-flex; align-items: center; gap: 2px; }
+.ro-want button { width: 24px; height: 26px; padding: 0; border-radius: 6px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2); font-weight: 800; font-size: 15px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+.ro-want button:hover { background: rgba(255,255,255,0.18); }
+.ro-want.off .want-v b { color: var(--muted); font-weight: 600; }
+@media (max-height: 460px) {
+  .ro-row { grid-template-columns: 92px 118px 1fr auto; }
+  .ro-mid .ro-count { min-width: 38px; height: 26px; }
+  .ro-want button { width: 26px; height: 28px; }
+}
+/* One-off orders: a name field that makes them a scroll on the shelf ("Add to my scrolls"). */
+.ed-keep { display: flex; align-items: center; gap: 8px; margin: 7px 0 0; padding: 6px 8px; border-radius: 9px; background: rgba(217, 164, 65, 0.12); border: 1px solid rgba(217, 164, 65, 0.45); flex-wrap: wrap; }
+.ed-keep[hidden] { display: none; }
+.ed-keep-name { flex: 1 1 10em; min-width: 8em; font: inherit; font-size: 14px; color: var(--text); background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.25); border-radius: 7px; padding: 5px 8px; }
+.ed-keep-name:focus { outline: none; border-color: var(--accent); }
+.ed-keep-btn { background: var(--accent); border-color: var(--accent); color: #1e222c !important; }
+.ed-keep-problem { color: #ff9a86; font-size: 12px; }
+.ed-keep-problem:empty { display: none; }
+@media (max-height: 460px) {
+  .ed-keep { margin-top: 4px; padding: 3px 6px; gap: 6px; flex-wrap: nowrap; }
+  .ed-keep-name { font-size: 13px; padding: 3px 6px; }
+  .ed-keep-btn { height: 28px; padding: 0 9px; font-size: 12px; }
+}
+/* "+5" rising over the door when a load goes into the stock ("-2" when one is taken out). */
+.stock-fx { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 4; display: flex; align-items: center; gap: 3px;
+  margin: -12px 0 0 -20px; padding: 2px 7px 2px 5px; border-radius: 9px; background: rgba(28, 32, 42, 0.82); font-weight: 800; font-size: 14px; color: #b8f0a0; white-space: nowrap; will-change: transform, opacity; }
+.stock-fx.loss { color: #ffb4a0; }
+.stock-fx[hidden] { display: none; }
+@keyframes res-pulse-gain { 0% { transform: scale(1); background: rgba(140, 220, 110, 0.0); } 30% { transform: scale(1.18); background: rgba(140, 220, 110, 0.35); } 100% { transform: scale(1); background: rgba(140, 220, 110, 0); } }
+@keyframes res-pulse-loss { 0% { transform: scale(1); } 30% { transform: scale(1.12); background: rgba(255, 140, 110, 0.3); } 100% { transform: scale(1); } }
+.res.pulse-gain { animation: res-pulse-gain 0.7s ease-out; border-radius: 6px; }
+.res.pulse-loss { animation: res-pulse-loss 0.7s ease-out; border-radius: 6px; }
+@media (max-height: 460px) { .stock-fx { font-size: 12px; padding: 1px 5px 1px 4px; } }
+/* A second tap on a card (to let go of its workers) must not be taken for a double-tap zoom. */
+.shelf { touch-action: manipulation; }
+/* The card whose workers are the selection: Hand out would give them the job they have, so it
+   gives way to the count; a tap anywhere on the card then lets go of them (on a phone the
+   browser would otherwise take a tap on the name for the button just under it). */
+.shelf.has-sel .card.current .card-foot .hand { display: none; }
+.shelf.has-sel .card.current .card-foot .count { display: inline-flex; }

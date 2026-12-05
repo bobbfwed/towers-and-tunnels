@@ -176,7 +176,10 @@ test('assign -1 sends a worker home, where it waits, idle', () => {
   assert.equal(ws.x[i], 7, 'it stays');
 });
 
-test('editing a scroll under its followers: same step if it still exists, else the main list again', () => {
+// 0.1.01 (the owner: guards "get stuck with whatever orders they were given last"): an edit makes
+// every follower give its round up and start the new lists (it used to stay on the same step number
+// if that still existed). No castle here, so home is wherever they stand: the new round starts at once.
+test('editing a scroll under its followers: every follower starts the new lists afresh', () => {
   const w = flatWorld();
   const a = spawnWorker(w, 0, 10, 8, DIR_N);
   const b = spawnWorker(w, 0, 10, 12, DIR_N);
@@ -188,13 +191,13 @@ test('editing a scroll under its followers: same step if it still exists, else t
   assert.equal(ws.step[a], 2);
   assert.ok(ws.stepTicks[a] > 0);
   assert.ok(applyCommand(w, { t: 'editScroll', p: 0, id, scroll: scroll([wait(5), wait(5), move(DIR_E, LIMIT_TILES, 3), wait(50)]) }));
-  assert.equal(ws.step[a], 2, 'step 2 still exists');
+  assert.equal(ws.step[a], 0, 'the new lists from their first step');
   assert.equal(ws.stepTicks[a], 0, 'its timer was cleared');
-  run(w, 15);
-  assert.ok(ws.x[a] > 10, 'and it does what step 2 says now');
+  run(w, 30);
+  assert.ok(ws.x[a] > 10, 'and it does what they say');
   assert.ok(applyCommand(w, { t: 'assign', p: 0, id, workers: [workerHandle(w, b)] }));
-  run(w, 12);
-  assert.equal(ws.step[b], 2);
+  // (b was a raw walker, maybe in the middle of a step: it finishes that step first.)
+  runUntil(w, () => ws.step[b] === 2, 30);
   assert.ok(applyCommand(w, { t: 'editScroll', p: 0, id, scroll: scroll([wait(40), wait(5)]) }));
   assert.equal(ws.step[b], 0, 'step 2 is gone: the main list again');
   assert.equal(ws.list[b], LIST_MAIN);
@@ -292,7 +295,7 @@ test('the gate scroll and spawning with a cap: new workers come out every spawnT
   assert.equal(z.workers.alive, 0);
 });
 
-test('quick orders: halt keeps its place, resume goes on, turn faces back, home halts it at the gate', () => {
+test('quick orders: halt keeps its place, resume goes on, turn faces back, home ends the round (0.1.01: not halted)', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
   const i = spawnWorker(w, 0, 10, 8, DIR_N);
@@ -320,10 +323,14 @@ test('quick orders: halt keeps its place, resume goes on, turn faces back, home 
   run(w, 25);
   assert.ok(ws.x[i] < before, 'walking west now');
   assert.ok(applyCommand(w, { t: 'quick', p: 0, order: 'home', workers: h }));
-  runUntil(w, () => ws.halted[i] === 1);
-  assert.ok(Math.abs(ws.x[i] - 5) <= 2, 'halted at the gate');
-  assert.equal(ws.step[i], 0, 'scroll and place kept');
+  let nearest = 99;
+  runUntil(w, () => { nearest = Math.min(nearest, Math.abs(ws.x[i] - 5)); return nearest <= 2 && ws.homeWhy[i] === 0; });
+  assert.equal(ws.halted[i], 0, 'not halted at the gate');
+  assert.equal(ws.step[i], 0, 'its scroll kept, a new round from the first step');
   assert.equal(ws.scroll[i], findScroll(w, 0, id));
+  const atHome = ws.x[i];
+  run(w, 30);
+  assert.ok(ws.x[i] > atHome, 'and out again');
   refused(w, { t: 'quick', p: 0, order: 'dance', workers: h }, 'unknown order');
   refused(w, { t: 'quick', p: 0, order: 'constructor', workers: h }, 'not an order of the table');
   // An order to another player's worker is skipped (accepted, nothing changes).

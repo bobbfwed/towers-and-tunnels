@@ -18,7 +18,7 @@ export const HOW_TO = [
   ['Shares', 'Each job has a share (minus and plus on its card). Workers are divided between jobs in proportion to their shares, and change job when they come home. While no job has a share they wait at the door.'],
   ['More workers', 'Food brings new workers out of the castle; each costs a little more than the last. Stone given to the keep (the Reinforce castle step) makes room for more.'],
   ['The editor', '"New scroll", or Edit on a card, opens the editor: steps such as Move, Collect, Dig and Build. The dotted line on the map shows one round as it will go. Watch it for cliffs, water and dead ends.'],
-  ['Your workers', 'Tap a worker to select it, or draw a box. Halt, Turn and Home are quick orders. A "?" over a worker means it gave up its round.'],
+  ['Your workers', 'Tap a worker to select it, or draw a box. Halt stops it where it is; Go home ends the round now: the worker walks home, unloads and starts again. A "?" over a worker means it gave up its round.'],
   ['Underground', 'The Cutaway and X-ray buttons show the tunnels, ore and stone you have found. Miners dig with the Dig step.'],
   ['Guards', 'The red castle will attack. The Gate guard template makes spears and stands guard at your door. Armed workers fight back when struck.'],
   ['Siege weapons', 'Assemble siege weapon builds a catapult where the worker stands; a crew fires it. Its aim changes only when a runner carries new orders to it: watch where the shots land, then correct the direction and strength.'],

@@ -18,6 +18,7 @@ import {
   HOME_ORDER, ACT_UNLOAD_HOME,
 } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
+import { WHY_STEP_HIGH, EV_STEP_END } from '../src/sim/constants.js';
 import { applyCommand } from '../src/sim/commands.js';
 import { trailTiles, createWorkerInfo, workerInfo, createRoster, fillRoster } from '../src/sim/roster.js';
 
@@ -235,7 +236,7 @@ test('Go home in the middle of a list unloads, and the list goes on with the nex
   castle(w, 0, 5, 8);
   addObject(w, OBJ_PINE, 14, 8, 50);
   const i = spawnWorker(w, 0, 5, 8, DIR_E);
-  give(w, i, [move(DIR_E), collect(RES_WOOD), home(), move(DIR_S, 0, LIMIT_TILES, 2), wait(5000)]);
+  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 4), collect(RES_WOOD), home(), move(DIR_S, 0, LIMIT_TILES, 2), wait(5000)]);
   const ws = w.workers;
   runUntil(w, () => ws.homeWhy[i] === HOME_GO_STEP);
   assert.equal(ws.loadAmount[i], LOAD_MAX);
@@ -248,26 +249,42 @@ test('Go home in the middle of a list unloads, and the list goes on with the nex
   assert.equal(ws.homeWhy[i], HOME_NONE);
 });
 
-test('the quick order "home": it walks home, unloads, and is halted there; on Resume its round starts afresh', () => {
+// 0.1.01 (the owner: "I don't want to have to click 'go home' then later choose 'resume'"): the
+// order ends the round; the worker is not halted at home (until 0.1.01 it was, and Resume restarted it).
+test('the quick order "home": it gives its round up, walks home, unloads, and the next round starts by itself', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
   addObject(w, OBJ_PINE, 16, 8, 50);
   const i = spawnWorker(w, 0, 5, 8, DIR_E);
-  give(w, i, [move(DIR_E), collect(RES_WOOD), move(DIR_E, 0, LIMIT_TILES, 4), wait(5000)]);
+  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 6), collect(RES_WOOD), move(DIR_E, 0, LIMIT_TILES, 4), wait(5000)]);
   const ws = w.workers;
   runUntil(w, () => ws.step[i] === 3);
   assert.ok(applyCommand(w, { t: 'quick', p: 0, workers: [workerHandle(w, i)], order: 'home' }));
-  assert.equal(ws.homeWhy[i], HOME_ORDERED);
-  assert.equal(ws.homing[i], HOME_ORDER);
-  runUntil(w, () => ws.halted[i] === 1);
-  assert.ok(Math.abs(ws.x[i] - 5) <= 2, 'home');
-  assert.equal(stock(w, 0, RES_WOOD), LOAD_MAX, 'unloaded');
-  assert.equal(ws.trailLen[i], 0);
-  run(w, 50);
-  assert.equal(ws.halted[i], 1, 'and stays halted');
-  assert.ok(applyCommand(w, { t: 'quick', p: 0, workers: [workerHandle(w, i)], order: 'resume' }));
-  assert.equal(ws.step[i], 0, 'its round starts again from the first step');
-  runUntil(w, () => ws.step[i] === 1);
+  assert.equal(ws.homeWhy[i], HOME_ROUND, 'as at the end of a round');
+  assert.notEqual(ws.homing[i], HOME_ORDER);
+  runUntil(w, () => stock(w, 0, RES_WOOD) === LOAD_MAX);
+  assert.ok(Math.abs(ws.x[i] - 5) <= 2, 'unloaded at home');
+  runUntil(w, () => ws.homeWhy[i] === HOME_NONE, 20);
+  assert.equal(ws.halted[i], 0, 'not halted');
+  assert.equal(ws.step[i], 0, 'its next round starts from the first step');
+  runUntil(w, () => ws.step[i] === 1, 200);
+  // A halted worker told to go home is no longer halted; the share rule applies on arrival.
+  const v = flatWorld();
+  castle(v, 0, 5, 8);
+  const j = spawnWorker(v, 0, 5, 8, DIR_E);
+  const A = scroll(v, [move(DIR_E, 0, LIMIT_TILES, 8), wait(5000)]);
+  assign(v, j, A);
+  runUntil(v, () => v.workers.step[j] === 1, 200);
+  assert.ok(applyCommand(v, { t: 'createScroll', p: 0, scroll: { name: 'other', colour: 0, main: [move(DIR_S, 0, LIMIT_TILES, 3), wait(5000)] } }));
+  const B = v.lastScrollId;
+  assert.ok(applyCommand(v, { t: 'want', p: 0, id: A, n: 0 }));
+  assert.ok(applyCommand(v, { t: 'want', p: 0, id: B, n: 1 }));
+  assert.ok(applyCommand(v, { t: 'quick', p: 0, workers: [workerHandle(v, j)], order: 'halt' }));
+  assert.ok(applyCommand(v, { t: 'quick', p: 0, workers: [workerHandle(v, j)], order: 'home' }));
+  assert.equal(v.workers.halted[j], 0);
+  runUntil(v, () => v.workers.scroll[j] === v.scrolls.findIndex((s) => s && s.id === B && s.owner === 0), 300);
+  runUntil(v, () => v.workers.y[j] >= 10, 100);
+  assert.ok(HOME_ORDERED > 0);
 });
 
 test('editing a scroll: a follower whose step is gone walks home and starts the round afresh', () => {
@@ -289,31 +306,38 @@ test('editing a scroll: a follower whose step is gone walks home and starts the 
 // When part of a job fails
 // ---------------------------------------------------------------------------------------------
 
-test('a blocked Move with no "when stuck" list sends the worker home; after the wait the round starts again', () => {
+// 0.1.01 (the owner's raiders that turned round at the enemy door): a Move that cannot go on is
+// over, not failed. The list goes on; as the last step the round ends and it walks home. No stuck
+// mark, no "when stuck" list, no wait; its last trouble says what stopped it. (Until 0.1.01 a blocked
+// Move gave the round up, or ran "when stuck".)
+test('a blocked Move ends its step: the list goes on; as the last step the round ends; no stuck mark', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
-  setHeights(w, 15, 0, 15, 63, GROUND + 3);
+  setHeights(w, 15, 0, 15, 63, GROUND + 3);          // a cliff three levels high at x = 15
   const i = spawnWorker(w, 0, 5, 8, DIR_E);
-  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20)]);
+  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20), move(DIR_N, 0, LIMIT_TILES, 2), wait(5000)], [wait(30)]);
   const ws = w.workers;
-  runUntil(w, () => ws.homeWhy[i] === HOME_GAVE_UP);
-  assert.equal(ws.stuckTimer[i], STUCK_SHOW, 'marked stuck');
-  assert.equal(workerInfo(w, i, createWorkerInfo()).homeWhy, HOME_GAVE_UP);
-  runUntil(w, () => ws.homeWhy[i] === HOME_RETRY);
-  const waited = runUntil(w, () => ws.homeWhy[i] === HOME_NONE);
-  assert.ok(Math.abs(waited - ROUND_RETRY_TICKS) <= 1, `waited ${waited}`);
-  assert.equal(ws.step[i], 0);
-  // With a "when stuck" list, that list runs instead and the worker stays out.
+  runUntil(w, () => ws.step[i] === 1);
+  assert.equal(ws.x[i], 14, 'stopped by the cliff after 9 tiles');
+  assert.equal(ws.list[i], LIST_MAIN, 'not "when stuck"');
+  assert.equal(ws.stuckTimer[i], 0, 'no stuck mark');
+  const info = workerInfo(w, i, createWorkerInfo());
+  assert.equal(info.troubleWhy, WHY_STEP_HIGH, 'its last trouble: a step too high');
+  assert.equal(info.troubleKind, EV_STEP_END);
+  runUntil(w, () => ws.step[i] === 2, 100);
+  assert.equal(ws.y[i], 6, 'and the list went on');
+  // As the last step: the round ends and it walks home, then out again (no wait).
   const v = flatWorld();
   castle(v, 0, 5, 8);
   setHeights(v, 15, 0, 15, 63, GROUND + 3);
   const j = spawnWorker(v, 0, 5, 8, DIR_E);
-  give(v, j, [move(DIR_E, 0, LIMIT_TILES, 20)], [wait(30)]);
-  run(v, 300);
-  let gaveUp = false;
-  for (let t = 0; t < 300; t++) { stepWorld(v); if (v.workers.homeWhy[j] !== HOME_NONE) gaveUp = true; }
-  assert.equal(gaveUp, false, 'never goes home');
-  assert.ok(v.workers.x[j] === 14, 'it stays at the wall, trying again');
+  give(v, j, [move(DIR_E, 0, LIMIT_TILES, 20)]);
+  runUntil(v, () => v.workers.homeWhy[j] === HOME_ROUND, 300);
+  assert.equal(v.workers.x[j], 14);
+  assert.equal(v.workers.stuckTimer[j], 0);
+  runUntil(v, () => v.workers.homeWhy[j] === HOME_NONE, 300);
+  assert.notEqual(v.workers.homeWhy[j], HOME_RETRY);
+  assert.ok(ROUND_RETRY_TICKS > 0 && HOME_GAVE_UP > 0 && STUCK_SHOW > 0);
 });
 
 test('a worker that fell into a pit it cannot climb out of paces there, marked stuck, trying its way home at every turn', () => {
@@ -332,13 +356,14 @@ test('a worker that fell into a pit it cannot climb out of paces there, marked s
   }
   assert.ok(fell, 'it walked off the edge into the pit');
   assert.ok(pacing, 'it paced');
-  assert.equal(ws.homeWhy[i], HOME_GAVE_UP, 'still trying to get home');
+  // (0.1.01: blocked in the pit its Move ended, so its round ended: it walks home and paces.)
+  assert.equal(ws.homeWhy[i], HOME_ROUND, 'still trying to get home');
   assert.equal(ws.z[i], FEET - 3);
   assert.deepEqual([minX, maxX], [12, 16], 'back and forth between the walls of the pit');
   assert.ok(ws.stuckTimer[i] > 0, 'marked stuck');
   // The way out is made: it gets home.
   setHeights(w, 12, 0, 16, 63, GROUND);
-  runUntil(w, () => ws.homeWhy[i] !== HOME_GAVE_UP, 3000);
+  runUntil(w, () => ws.homeWhy[i] !== HOME_ROUND, 3000);
   assert.ok(Math.abs(ws.x[i] - 5) <= 2, 'home at last');
 });
 

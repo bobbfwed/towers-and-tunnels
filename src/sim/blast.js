@@ -17,13 +17,14 @@
 
 import {
   LEVELS, AIR, MATERIALS, HARDNESS_NEVER, BLAST_SOFT_HARDNESS, BLAST_RAGGEDNESS, BLAST_SALT,
-  W_NONE, ENGINE_BLAST_DAMAGE, RES_WOOD, PIECE_HIT_WOOD_PCT,
+  W_NONE, ENGINE_BLAST_DAMAGE, RES_WOOD, PIECE_HIT_WOOD_PCT, WHY_DIED_BLAST, WHY_BLASTED, WHY_GROUND_GONE,
 } from './constants.js';
 import { hash3 } from './rng.js';
 import { setCell, objectAt, removeObject, clearPath } from './world.js';
 import { killWorker } from './workers.js';
 import { isPieceMaterial, pieceAtCell, damagePiece, blastDamage } from './pieces.js';
 import { removeEngine, damageEngine } from './engine-store.js';
+import { fellFirstArcher } from './archers.js';
 
 // Hardness per material id, with air and water counted as soft, so the bowl test is one
 // lookup. (Air is skipped anyway; water inside the bowl goes with the ground.)
@@ -104,10 +105,16 @@ export function blast(world, x, y, z, radius, hit = 0) {
       const e = world.engines.atTile[column];
       if (e !== -1) {
         const footDz = topBefore + 1 - z;
-        if (top[column] !== topBefore) removeEngine(world, e);
-        else if (flat2 + footDz * footDz <= r2) damageEngine(world, e, radius * ENGINE_BLAST_DAMAGE);
+        if (top[column] !== topBefore) removeEngine(world, e, WHY_GROUND_GONE);
+        else if (flat2 + footDz * footDz <= r2) damageEngine(world, e, radius * ENGINE_BLAST_DAMAGE, WHY_BLASTED);
       }
     }
+  }
+  // 0.1.01: a siege shot that hits a keep directly fells the archer inside who went in first
+  // (the attacker's only answer to keep archers), besides its damage.
+  if (direct >= 0) {
+    const castles = world.castles;
+    for (let k = 0; k < castles.length; k++) if (castles[k].keep === direct) fellFirstArcher(world, k);
   }
   for (let k = 0; k < hits; k++) {
     const s = hitList[k];
@@ -138,9 +145,9 @@ function notePiece(s, n) {
 function killWorkersInBowl(world, x, y, z, r2) {
   const ws = world.workers;
   for (let i = 0; i < ws.count; i++) {
-    if (ws.state[i] === W_NONE) continue;
+    if (ws.state[i] === W_NONE || ws.inKeep[i] !== 0) continue; // archers inside are off the map
     const dx = ws.x[i] - x, dy = ws.y[i] - y, dz = ws.z[i] - z;
     const flat2 = dx * dx + dy * dy;
-    if (flat2 + dz * dz <= r2 || flat2 + (dz + 1) * (dz + 1) <= r2) killWorker(world, i);
+    if (flat2 + dz * dz <= r2 || flat2 + (dz + 1) * (dz + 1) <= r2) killWorker(world, i, WHY_DIED_BLAST);
   }
 }

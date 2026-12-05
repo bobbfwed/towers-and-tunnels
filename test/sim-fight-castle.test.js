@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LEVELS, DIRT, RUBBLE, DIR_N, DIR_E, DIR_S, DIR_W, RES_WOOD, LIMIT_TICKS, LIMIT_TILES, W_NONE,
-  WORKER_HEALTH, BLOW_TICKS, HAND_WEAPONS, WEAPON_SPEAR, WEAPON_SWORD, PIECES, PIECE_KEEP,
+  WORKER_HEALTH, BLOW_TICKS, ATTACK_BLOW_TICKS, HAND_WEAPONS, WEAPON_SPEAR, WEAPON_SWORD, PIECES, PIECE_KEEP,
   PIECE_DOOR, PIECE_SEGMENT, PIECE_TOWER, PIECE_WALL, PIECE_PALISADE, OBJ_STORAGE, OBJ_SITE, BUILD_STORAGE, BUILDINGS,
   ATTACK_DOOR, ATTACK_WALLS, ATTACK_KEEP, ATTACK_HUTS, ATTACK_ANY, ATTACK_TARGETS, REPAIR_DOOR,
   KEEP_REACH, KEEP_HOLD_TICKS, BEATEN_NONE, BEATEN_FALLEN, BEATEN_TAKEN, MATERIALS, RESOURCES,
@@ -80,8 +80,9 @@ test('Attack is a row of the table with five kinds of target; huts have a health
 /**
  * A line of stone wall segments along row 20 for player 1 with a door at (30, 20)-(31, 20), and
  * player 0's attacker south of it at (30, 23) on [Attack door, Move north 8 tiles, Wait]. The door
- * starts with `health` (the balance of 2026-12-04 made a door take 500 sword blows; these tests are
- * about what happens, not how long it takes: see test/sim-balance.test.js).
+ * starts with `health` (since 0.1.01 a fresh door takes 1250 sword blows, one every
+ * ATTACK_BLOW_TICKS; these tests are about what happens, not how long it takes: see
+ * test/sim-balance.test.js).
  */
 function doorWorld(health = 20) {
   const w = flatWorld();
@@ -101,12 +102,13 @@ test('Attack door breaks a door after health / pieceDamage blows; then the attac
   runUntil(w, () => w.workers.action[a] === ACT_ATTACK, 100);
   assert.equal(w.workers.y[a], 21, 'beside the door');
   const per = HAND_WEAPONS[WEAPON_SWORD].pieceDamage;
+  const full = HAND_WEAPONS[WEAPON_SWORD].blows;
   const blows = Math.ceil(20 / per);
-  runUntil(w, () => w.workers.weaponBlows[a] === 120 - (blows - 1), 2000);
+  runUntil(w, () => w.workers.weaponBlows[a] === full - (blows - 1), 2000);
   assert.equal(w.pieces.state[door], P_STANDING, `still standing after ${blows - 1} blows`);
   assert.equal(w.pieces.health[door], per);
-  runUntil(w, () => w.pieces.state[door] !== P_STANDING, BLOW_TICKS + 2);
-  assert.equal(w.workers.weaponBlows[a], 120 - blows, `broken by blow ${blows}`);
+  runUntil(w, () => w.pieces.state[door] !== P_STANDING, ATTACK_BLOW_TICKS + 2);
+  assert.equal(w.workers.weaponBlows[a], full - blows, `broken by blow ${blows}`);
   assert.equal(getCell(w, 30, 20, FEET), RUBBLE);
   assert.equal(getCell(w, 30, 20, FEET + 1) === RUBBLE, false, 'a heap of one');
   // The step ends (no door left in the area); the Move takes it in over the rubble.
@@ -117,7 +119,7 @@ test('Attack door breaks a door after health / pieceDamage blows; then the attac
 test('a defender on "Rebuild damage, door first" with wood in hand slows the door\'s fall', () => {
   // How long the door holds with nobody mending it.
   const alone = doorWorld(200);
-  const tAlone = runUntil(alone.w, () => alone.w.pieces.state[alone.door] !== P_STANDING, 3000);
+  const tAlone = runUntil(alone.w, () => alone.w.pieces.state[alone.door] !== P_STANDING, 6000);
   const { w, door } = doorWorld(200);
   w.castles.push({ x: 30, y: 10, gateX: 30, gateY: 14, owner: 1 });
   addStore(w, 1, 30, 14);
@@ -131,8 +133,9 @@ test('a defender on "Rebuild damage, door first" with wood in hand slows the doo
 });
 
 // The balance of 2026-12-04: hands and hand weapons do nothing to stone, so stone pieces (keep,
-// towers, stone walls) are never chosen; wooden ones (door, palisade) take 1 every fourth bare-hand
-// blow. (This test used a tower as the wall to attack; it is now a palisade, the tower is ignored.)
+// towers, stone walls) are never chosen; wooden ones (door, palisade) take 1 every eighth bare-hand
+// blow (every fourth until 0.1.01), one every ATTACK_BLOW_TICKS. (This test used a tower as the wall
+// to attack; it is now a palisade, the tower is ignored.)
 test('Attack walls and towers leaves the door and stone alone; Attack anything goes for the nearest wooden piece', () => {
   const w = flatWorld();
   const door = addPiece(w, PIECE_DOOR, 1, 20, 20, FEET);      // nearest
@@ -142,10 +145,10 @@ test('Attack walls and towers leaves the door and stone alone; Attack anything g
   give(w, a, [attack(ATTACK_WALLS), STAY], 0);
   runUntil(w, () => w.workers.action[a] === ACT_ATTACK, 100);
   assert.equal(w.workers.actTarget[a], fence, 'the palisade, not the stone tower');
-  run(w, 3 * BLOW_TICKS);
-  assert.equal(w.pieces.health[fence], PIECES[PIECE_PALISADE].health, 'three bare-hand blows: nothing yet');
-  run(w, BLOW_TICKS);
-  assert.equal(w.pieces.health[fence], PIECES[PIECE_PALISADE].health - 1, 'the fourth lands: 1');
+  run(w, 7 * ATTACK_BLOW_TICKS);
+  assert.equal(w.pieces.health[fence], PIECES[PIECE_PALISADE].health, 'seven bare-hand blows: nothing yet');
+  run(w, ATTACK_BLOW_TICKS);
+  assert.equal(w.pieces.health[fence], PIECES[PIECE_PALISADE].health - 1, 'the eighth lands: 1');
   assert.equal(w.pieces.health[tower], PIECES[PIECE_TOWER].health);
   assert.equal(w.pieces.health[door], PIECES[PIECE_DOOR].health);
   const b = spawnWorker(w, 0, 20, 22, DIR_N);
@@ -183,8 +186,8 @@ test('Attack huts: a storage hut is removed after health / damage blows and stop
   give(w, a, [attack(ATTACK_HUTS), STAY], 0);
   runUntil(w, () => w.workers.action[a] === ACT_ATTACK_HUT, 100);
   const blows = Math.ceil(BUILDINGS[BUILD_STORAGE].health / 5);
-  runUntil(w, () => w.objects.type[hut] !== OBJ_STORAGE, blows * BLOW_TICKS + 20);
-  assert.equal(w.workers.weaponBlows[a], 120 - blows);
+  runUntil(w, () => w.objects.type[hut] !== OBJ_STORAGE, blows * ATTACK_BLOW_TICKS + 20);
+  assert.equal(w.workers.weaponBlows[a], HAND_WEAPONS[WEAPON_SWORD].blows - blows);
   assert.equal(w.objectAtTile[20 * w.width + 20], -1, 'removed');
   assert.equal(w.stores.length, 0, 'no longer a store');
   run(w, 3);
@@ -194,7 +197,7 @@ test('Attack huts: a storage hut is removed after health / damage blows and stop
   const b = spawnWorker(w, 0, 41, 21, DIR_W);
   give(w, b, [attack(ATTACK_ANY), STAY], 0);
   const before = stateChecksum(w);
-  run(w, BLOW_TICKS + 2);
+  run(w, ATTACK_BLOW_TICKS + 2);
   assert.equal(w.objects.damage[site], 1);
   assert.notEqual(stateChecksum(w), before);
 });
@@ -213,10 +216,10 @@ test('a worker struck while attacking a wall defends itself first, then goes bac
   give(w, e, [[D_FIGHT, 0, 0, 0, 0, 0]], 1);
   run(w, 2);
   assert.equal(w.workers.fight[a], FIGHT_STRIKE);
-  runUntil(w, () => !alive(w, e), 40);
+  runUntil(w, () => !alive(w, e), 120);
   assert.equal(w.pieces.health[wall], health, 'no blow at the wall while it fought');
   runUntil(w, () => w.workers.action[a] === ACT_ATTACK, 5);
-  run(w, BLOW_TICKS + 1);
+  run(w, ATTACK_BLOW_TICKS + 1);
   assert.equal(w.pieces.health[wall], health - HAND_WEAPONS[WEAPON_SWORD].pieceDamage, 'back at the wall');
 });
 

@@ -10,6 +10,7 @@ import {
   ENGINE_TREBUCHET, AMMUNITION, AMMO_SHOT, AMMO_FIREPOT, ENGINE_AMMO_MAX, STRENGTH_START,
   ENGINE_FACTOR_MIN, ENGINE_FACTOR_MAX, ENGINE_ERROR_MAX, SINE, HANDOVER_TICKS, PIECE_WALL,
   WALL_STONE, ATTACK_ENGINES, WEAPON_SWORD, HAND_WEAPONS, LOAD_MAX, SHOT_EXTRA_TICKS,
+  ENGINE_BLAST_DAMAGE, ATTACK_BLOW_TICKS,
 } from '../src/sim/constants.js';
 import {
   D_WAIT, D_ASSEMBLE, D_MAKE_AMMO, D_SUPPLY, D_ORDERS, D_FIRE, D_ATTACK, DIRECTIVES, validStep,
@@ -90,9 +91,9 @@ const alive = (w, i) => w.workers.state[i] !== W_NONE;
 test('the table: catapult and trebuchet as the brief has them; five new directives; the sine table', () => {
   const [c, t] = ENGINES;
   assert.deepEqual([c.cost[RES_WOOD], c.crew, c.ammo, c.rangeMin, c.rangeMax, c.crater, c.scatterDeg, c.scatterPermille, c.reload, c.shots, c.health],
-    [30, 2, 1, 10, 40, 2, 4, 60, 100, 60, 150]);
+    [30, 2, 1, 10, 40, 2, 4, 60, 100, 60, 400]); // health 400 since 0.1.01 (was 150)
   assert.deepEqual([t.cost[RES_WOOD], t.cost[RES_IRON], t.crew, t.ammo, t.rangeMin, t.rangeMax, t.crater, t.scatterDeg, t.scatterPermille, t.reload, t.shots, t.health],
-    [50, 6, 3, 2, 25, 80, 3, 2, 30, 160, 120, 300]);
+    [50, 6, 3, 2, 25, 80, 3, 2, 30, 160, 120, 800]); // health 800 since 0.1.01 (was 300)
   assert.equal(SINE.length, 360);
   assert.deepEqual([SINE[0], SINE[30], SINE[90], SINE[180], SINE[270]], [0, 512, 1024, 0, -1024]);
   for (const k of [D_ASSEMBLE, D_MAKE_AMMO, D_SUPPLY, D_ORDERS, D_FIRE]) assert.ok(DIRECTIVES[k].key);
@@ -469,16 +470,17 @@ test('a blast or an Attack breaks a weapon sooner', () => {
   const e = weapon(w, ENGINE_CATAPULT, 0, 20, 20, DIR_E);
   blast(w, 20, 20, GROUND + 3, 2); // its foot in the blast, its ground not gone
   assert.equal(w.engines.state[e], ENGINE_READY);
-  assert.equal(w.engines.damage[e], 80);
+  assert.equal(w.engines.damage[e], 2 * ENGINE_BLAST_DAMAGE);
   blast(w, 20, 20, GROUND + 3, 2);
-  assert.equal(w.engines.state[e], ENGINE_NONE, 'at 150 it is gone');
-  // Attack siege weapons: a sword takes 5 a blow.
-  const t = weapon(w, ENGINE_TREBUCHET, 1, 40, 20, DIR_W);
+  assert.equal(w.engines.state[e], ENGINE_NONE, 'at 400 it is gone: two hits, as before 0.1.01');
+  // Attack siege weapons: a sword takes 5 a blow (one every ATTACK_BLOW_TICKS since 0.1.01). (A
+  // catapult since 0.1.01: a trebuchet's 800 outlasts one sword's 150 blows.)
+  const t = weapon(w, ENGINE_CATAPULT, 1, 40, 20, DIR_W);
   const a = spawnWorker(w, 0, 36, 20, DIR_E);
   w.workers.weapon[a] = WEAPON_SWORD; w.workers.weaponBlows[a] = HAND_WEAPONS[WEAPON_SWORD].blows;
   give(w, a, [[D_ATTACK, ATTACK_ENGINES, 0, 0, 0, 0], STAY]);
-  runUntil(w, () => w.engines.state[t] === ENGINE_NONE, 1000);
-  assert.equal(w.workers.weaponBlows[a], 120 - 300 / 5);
+  runUntil(w, () => w.engines.state[t] === ENGINE_NONE, 100 * ATTACK_BLOW_TICKS);
+  assert.equal(w.workers.weaponBlows[a], HAND_WEAPONS[WEAPON_SWORD].blows - ENGINES[ENGINE_CATAPULT].health / 5);
   // A site can be attacked too, and Attack never strikes its own player's weapons.
   const site = addEngineSite(w, ENGINE_CATAPULT, 0, 50, 20, DIR_E);
   const own = spawnWorker(w, 0, 51, 21, DIR_E);
@@ -503,7 +505,7 @@ test('the roster: weapons with settings, ammunition, crew, wear, health and the 
   assert.deepEqual([rec.shot, rec.firePots], [ENGINE_AMMO_MAX, 3]);
   assert.deepEqual([rec.crew, rec.crewNeeded], [2, 2]);
   assert.deepEqual([rec.shotsLeft, rec.shotsFull, rec.shotsLeftPct], [59, 60, 98]);
-  assert.deepEqual([rec.health, rec.healthFull], [150, 150]);
+  assert.deepEqual([rec.health, rec.healthFull], [ENGINES[ENGINE_CATAPULT].health, ENGINES[ENGINE_CATAPULT].health]);
   assert.equal(rec.lastTick, -1);
   assert.equal(roster.listEngines(w, 1).length, 0);
   stepWorld(w);

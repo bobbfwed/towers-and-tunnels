@@ -47,8 +47,38 @@ const ARG_DEFAULTS = {
 // Starting value of a limit when one is switched on: 10 seconds, 10 tiles.
 export const LIMIT_DEFAULTS = [0, 10 * TICKS_PER_SECOND, 10];
 // Jobs and rounds: a new Move walks for a time, as the owner writes a job ("move NE for 4
-// seconds"); without one it only turns, or as the last step walks for ever.
+// seconds"); without one it only turns, or as the last step walks for ever. (Only used when the
+// rules' table gives no limitDefault: since 0.1.01 a new Move walks a number of tiles.)
 export const MOVE_SECONDS = 4;
+
+// --- Which limits the editor offers, and a new step's limit (0.1.01) ---
+// The owner: "walking/travel/digging distance should all be in tiles, not in time". The rules'
+// table says per directive which limits the editor offers (limitsOffered) and what a new step
+// starts with (limitDefault). Until every copy of the table has them, this one place stands in
+// for them: Move and Dig offer no limit or tiles. (Remove TILES_ONLY once the fields are there
+// for good.)
+const TILES_ONLY = { move: true, dig: true };
+
+/** The limit kinds the editor offers for directive row `row` (the rules may accept more). */
+export function offeredLimits(row) {
+  if (!row) return [LIMIT_NONE];
+  if (Array.isArray(row.limitsOffered)) return row.limitsOffered;
+  if (TILES_ONLY[row.key]) return row.limits.filter((k) => k !== LIMIT_TICKS);
+  return row.limits;
+}
+
+/**
+ * The limit a new step of directive row `row` starts with: [kind, value]. The table's
+ * limitDefault when it has one; else what the editor always did (a required limit at its
+ * starting value; Move for MOVE_SECONDS).
+ */
+export function newStepLimit(row) {
+  const ld = row.limitDefault;
+  if (ld && (ld.kind !== LIMIT_NONE || !row.limitRequired) && row.limits.includes(ld.kind)) return [ld.kind, ld.kind === LIMIT_NONE ? 0 : ld.value];
+  if (row.limitRequired) { const kind = row.limits.find((x) => x !== LIMIT_NONE); return [kind, LIMIT_DEFAULTS[kind]]; }
+  if (row.id === D_MOVE) return TILES_ONLY.move && row.limits.includes(LIMIT_TILES) ? [LIMIT_TILES, LIMIT_DEFAULTS[LIMIT_TILES]] : [LIMIT_TICKS, MOVE_SECONDS * TICKS_PER_SECOND];
+  return [LIMIT_NONE, 0];
+}
 
 // ---------------------------------------------------------------------------------------------
 // Seconds and ticks
@@ -249,12 +279,8 @@ export function defaultStep(d, index = 0, ctx = {}) {
     v = Math.max(arg.min, Math.min(argMax(arg, index), v));
     step[1 + k] = v;
   });
-  if (row.limitRequired) {
-    const kind = row.limits.find((x) => x !== LIMIT_NONE);
-    step[4] = kind; step[5] = LIMIT_DEFAULTS[kind];
-  } else if (d === D_MOVE) {
-    step[4] = LIMIT_TICKS; step[5] = MOVE_SECONDS * TICKS_PER_SECOND;
-  }
+  const [kind, value] = newStepLimit(row);
+  step[4] = kind; step[5] = value;
   return step;
 }
 

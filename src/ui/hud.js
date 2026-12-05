@@ -22,7 +22,7 @@ export function createHud(root, { cam, renderer, ticker = null, world = null, ve
     <pre class="panel stats" hidden></pre>
     <div class="panel help">${touch
       ? 'Tap: select · hold, then drag: box · double tap: same scroll · drag, pinch, twist: look'
-      : 'Click: select · Shift-drag: box · double-click: same scroll · H T G: orders · Space: pause · drag, wheel, right-drag: look · 1 2 3: underground'}</div>
+      : 'Click: select · Shift-drag: box · double-click: same scroll · H G: halt, home · Space: pause · drag, wheel, right-drag: look · 1 2 3: underground'}</div>
     <div class="version">${version}</div>
     <div class="panel lost" hidden>
       <p>The picture stopped working: the browser took back the graphics card. Reload the page to carry on.</p>

@@ -30,7 +30,7 @@ function buildAll(world) {
 const ms = (v) => `${v.toFixed(2)} ms`;
 console.log(`Mesh benchmark, Node ${process.version}`);
 
-for (const size of [160, 512]) {
+for (const size of [160, 256, 512]) { // (256: the match map since 0.1.01)
   const world = generateMap({ seed: 1, width: size, height: size });
   buildAll(world); // warm-up: lets the engine compile the mesher
   let best = null;

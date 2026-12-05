@@ -139,7 +139,8 @@ function runLive() {
   // A useful start: a wood round and a mining list for each player, on the gate.
   for (const p of [0, 1]) {
     const east = p === 0 ? 2 : 6;
-    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Wood', colour: 1, main: [[D_MOVE, forestDir(w, w.castles[p]), 1, 0, 0, 0], [D_COLLECT, 0, 0, 0, 0, 0]] } }));
+    // (0.1.01: the walk to the wood is 14 tiles; Collect no longer walks on until it notices a tree.)
+    assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Wood', colour: 1, main: [[D_MOVE, forestDir(w, w.castles[p]), 1, 0, LIMIT_TILES, 14], [D_COLLECT, 0, 0, 0, 0, 0]] } }));
     assert.ok(applyCommand(w, { t: 'gate', p, id: w.lastScrollId }));
     assert.ok(applyCommand(w, { t: 'createScroll', p, scroll: { name: 'Iron', colour: 3, main: [[D_DIG, east, 1, 0, LIMIT_TILES, 6], [D_DIG, east, 2, IRON_ORE, LIMIT_TILES, 25], [D_COLLECT, 2, 0, 0, 0, 0]] } }));
     // Milestone 3: a builder (a storage hut, then a smelter), a smelting crew with tools.

@@ -31,7 +31,7 @@
 
 import {
   HAND_WEAPONS, WEAPON_HANDS, BLOW_TICKS, SENSE_RADIUS, SENSE_LEVELS, W_NONE, DIR_N, DIR_NE,
-  DIR_E, DIR_SE, DIR_S, DIR_SW, DIR_W, DIR_NW,
+  DIR_E, DIR_SE, DIR_S, DIR_SW, DIR_W, DIR_NW, WHY_DIED_BLOW,
 } from './constants.js';
 import {
   workerFromHandle, workerHandle, killWorker, FIGHT_NONE, FIGHT_STRIKE, FIGHT_CHASE, NO_FOE,
@@ -92,7 +92,7 @@ export function strikeWorker(world, i, j) {
   wearWeapon(ws, i);
   ws.blowTimer[i] = BLOW_TICKS;
   const left = ws.health[j] - damage;
-  if (left <= 0) { killWorker(world, j); return true; }
+  if (left <= 0) { killWorker(world, j, WHY_DIED_BLOW); return true; }
   ws.health[j] = left;
   const cur = ws.foe[j] === NO_FOE ? -1 : workerFromHandle(world, ws.foe[j]);
   if (cur < 0 || ws.fight[j] !== FIGHT_STRIKE || !inBlowRange(ws, j, cur)) ws.foe[j] = workerHandle(world, i);
@@ -114,7 +114,8 @@ function engage(ws, i) {
 export function fightTurn(world, ws, i) {
   if (ws.foe[i] === NO_FOE) return FIGHT_NONE;
   const j = workerFromHandle(world, ws.foe[i]);
-  if (j < 0 || ws.owner[j] === ws.owner[i]) { forgetFoe(ws, i); return FIGHT_NONE; }
+  // A foe that went into its keep (0.1.01) is off the map: as good as gone.
+  if (j < 0 || ws.owner[j] === ws.owner[i] || ws.inKeep[j] !== 0) { forgetFoe(ws, i); return FIGHT_NONE; }
   const dx = ws.x[j] - ws.x[i], dy = ws.y[j] - ws.y[i], dz = ws.z[j] - ws.z[i];
   const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, az = dz < 0 ? -dz : dz;
   const d = ax > ay ? ax : ay;
@@ -126,28 +127,43 @@ export function fightTurn(world, ws, i) {
     return FIGHT_STRIKE;
   }
   if (d === 0 || d > SENSE_RADIUS || az > SENSE_LEVELS) { forgetFoe(ws, i); return FIGHT_NONE; }
+  // 0.1.01 (the owner: "Guards should not pursue beyond their 6-block radius"): a worker on Guard
+  // here (its post set) does not follow a foe that is further than SENSE_RADIUS from its post; it
+  // still strikes back at one in blow range (above).
+  if (ws.post[i] >= 0 && !nearTile(world, ws.post[i], ws.x[j], ws.y[j])) { forgetFoe(ws, i); return FIGHT_NONE; }
   engage(ws, i);
   ws.fight[i] = FIGHT_CHASE;
   ws.aimDir[i] = COMPASS[((dy > 0 ? 1 : dy < 0 ? -1 : 0) + 1) * 3 + (dx > 0 ? 1 : dx < 0 ? -1 : 0) + 1];
   return FIGHT_CHASE;
 }
 
+/** Is tile (x, y) within SENSE_RADIUS of the tile `t` (y * width + x), by the larger difference? */
+export function nearTile(world, t, x, y) {
+  const width = world.width;
+  const py = (t / width) | 0, px = t - py * width;
+  const dx = x - px, dy = y - py;
+  return dx <= SENSE_RADIUS && dx >= -SENSE_RADIUS && dy <= SENSE_RADIUS && dy >= -SENSE_RADIUS;
+}
+
 /**
  * The nearest enemy worker in worker i's area, or -1: within SENSE_RADIUS tiles (the larger of
  * the two differences) and SENSE_LEVELS levels; on its own tile only when in blow range (one
  * right above or below it in the ground cannot be reached). Nearest as the area rule orders
- * things (nearer rings first, each from north clockwise); ties go to the lower slot.
+ * things (nearer rings first, each from north clockwise); ties go to the lower slot. With `post`
+ * (a tile, 0.1.01: Guard here) only enemies also within SENSE_RADIUS of that tile count. Archers
+ * inside a keep are off the map.
  */
-export function seekEnemy(world, i) {
+export function seekEnemy(world, i, post = -1) {
   const ws = world.workers;
   const x = ws.x[i], y = ws.y[i], z = ws.z[i], p = ws.owner[i];
   let best = -1, bestKey = 0;
   for (let j = 0; j < ws.count; j++) {
-    if (ws.state[j] === W_NONE || ws.owner[j] === p) continue;
+    if (ws.state[j] === W_NONE || ws.owner[j] === p || ws.inKeep[j] !== 0) continue; // archers inside: off the map
     const dx = ws.x[j] - x, dy = ws.y[j] - y, dz = ws.z[j] - z;
     const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, az = dz < 0 ? -dz : dz;
     const d = ax > ay ? ax : ay;
     if (d > SENSE_RADIUS || az > SENSE_LEVELS || (d === 0 && az > 1)) continue;
+    if (post >= 0 && !nearTile(world, post, ws.x[j], ws.y[j])) continue;
     const key = d === 0 ? 0 : d * 64 + ringPlace(dx, dy, d);
     if (best < 0 || key < bestKey) { best = j; bestKey = key; }
   }

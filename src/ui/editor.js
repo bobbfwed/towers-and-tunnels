@@ -42,7 +42,7 @@ import {
   checkModel, argMax, argWords, limitWords, stepWords, secondsText, secondsToTicks, ticksToSeconds,
   screenAngle, upDir, DIR_NAMES, SLOPE_NAMES, CATEGORIES, CATEGORY_NAMES, newName, copyName, stepLooks,
   defenceName, defenceCost, repairName, degreesText, reinforceName, roundNotes, ROUND_WORDS, KEEP_GOING,
-  GO_HOME_HINT, LIST_NAMES,
+  GO_HOME_HINT, LIST_NAMES, offeredLimits,
 } from './scroll-model.js';
 import { createAimView } from './aimview.js';
 import { projectPoint } from './labels.js';
@@ -107,6 +107,11 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       <button type="button" class="ed-btn ed-save main" title="Save the scroll">Save</button>
     </div>
     <div class="ed-name-problem" hidden></div>
+    <div class="ed-keep" hidden>
+      <input class="ed-keep-name" type="text" maxlength="40" spellcheck="false" autocomplete="off" placeholder="Give it a name to keep it" aria-label="Name for these orders">
+      <button type="button" class="ed-btn ed-keep-btn" title="Make these orders a named scroll with a card on the shelf; the workers on them stay on them">Add to my scrolls</button>
+      <span class="ed-keep-problem"></span>
+    </div>
     <div class="ed-body">
       <div class="ed-side">
         <div class="ed-tabs" role="tablist">
@@ -132,6 +137,7 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
   const followersEl = q('.ed-followers'), saveBtn = q('.ed-save'), cancelBtn = q('.ed-cancel');
   const nameProblem = q('.ed-name-problem'), problemsEl = q('.ed-problems'), noteEl = q('.ed-preview-note');
   const paletteEl = q('.ed-palette'), optionsEl = q('.ed-options'), coloursEl = q('.ed-colours');
+  const keepEl = q('.ed-keep'), keepIn = q('.ed-keep-name'), keepBtn = q('.ed-keep-btn'), keepProblem = q('.ed-keep-problem');
   const tabs = [...el.querySelectorAll('.ed-tabs button')];
   const listEls = [...el.querySelectorAll('.ed-list')];
   const rowsEls = listEls.map((l) => l.querySelector('.rows'));
@@ -198,6 +204,11 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     customTitle.hidden = !model.custom;
     coloursEl.hidden = model.custom;
     nameIn.value = model.name;
+    // One-off orders join the shelf when they are given a name (the owner: "maybe I just need to
+    // name it, then it will show").
+    keepEl.hidden = !model.custom;
+    keepIn.value = '';
+    keepProblem.textContent = '';
     renderAll();
     schedulePreview(0);
     return true;
@@ -478,10 +489,18 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
       }
       html += '</div>';
     });
-    if (row.limits.length > 1 || row.limitRequired) {
+    // The limits the editor offers (offeredLimits: Move and Dig in tiles, Collect none), and the
+    // step's own if it carries another one (an old scroll's time limit on a Move): shown as it is,
+    // and it can be changed to one offered or taken off.
+    const kind = step[4];
+    const offered = offeredLimits(row);
+    const kinds = offered.includes(kind) ? offered : [...offered, kind].sort((a, b) => a - b);
+    if (kinds.length > 1 || row.limitRequired) {
       const f = focus.arg === 3 ? ' focus' : '';
-      const kind = step[4];
-      html += `<div class="opt lim${f}" data-arg="3"><h4>Limit</h4><div class="choices">${row.limits.map((kd) => `<button type="button" class="${kd === kind ? 'on' : ''}" data-limit="${kd}">${kd === LIMIT_NONE ? 'none' : kd === LIMIT_TICKS ? 'time' : 'distance'}</button>`).join('')}</div>`;
+      const old = !offered.includes(kind);
+      const label = (kd) => (kd === LIMIT_NONE ? (offered.length === 1 ? 'take it off' : 'none') : kd === LIMIT_TICKS ? (old && kd === kind ? 'time (old)' : 'time') : 'tiles');
+      html += `<div class="opt lim${f}" data-arg="3"><h4>Limit</h4><div class="choices">${kinds.map((kd) => `<button type="button" class="${kd === kind ? 'on' : ''}" data-limit="${kd}">${label(kd)}</button>`).join('')}</div>`;
+      if (old) html += `<small>${offered.includes(LIMIT_TILES) ? 'Walking and digging are measured in tiles now: this old time limit still works, or change it to tiles.' : 'This step no longer takes a limit: this old one still works, or take it off.'}</small>`;
       if (kind === LIMIT_TICKS) {
         html += `<div class="num-row"><button type="button" class="nb" data-step="-1">−</button><input type="number" class="num-in" data-num="limit" min="0.05" step="0.5" value="${ticksToSeconds(step[5])}"><button type="button" class="nb" data-step="1">+</button><span>seconds</span></div>
           <div class="choices presets">${[2, 4, 6, 10, 30].map((s) => `<button type="button" data-preset="${s * TICKS_PER_SECOND}">${s} s</button>`).join('')}</div>`;
@@ -915,6 +934,39 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     return r;
   }
 
+  /**
+   * "Add to my scrolls": the one-off orders being edited become a named scroll on the shelf under
+   * `name`, as the list stands. Orders that already have workers (editing a custom scroll) are
+   * turned into a named scroll in place, so its workers stay on it (the rules' editScroll); new
+   * one-off orders for the selection become a new named scroll handed to the selection.
+   * Returns { ok, id, problem }.
+   */
+  function keepAs(name) {
+    if (!open || !model.custom) return { ok: false, problem: 'not custom orders' };
+    const n = String(name || '').trim().slice(0, NAME_MAX + 8);
+    const say = (problem) => { keepProblem.textContent = problem; keepIn.focus(); return { ok: false, problem }; };
+    if (!n) return say('Type a name first.');
+    if (n.length > NAME_MAX) return say(`At most ${NAME_MAX} letters.`);
+    if (countScrolls(world, player, false) >= MAX_SCROLLS) return say(`The shelf is full (${MAX_SCROLLS} scrolls).`);
+    const handles = selection.handles();
+    if (mode === 'custom' && !handles.length) return say('Select the workers these orders are for.');
+    const named = cloneModelFor(n);
+    if (!checkModel(named).ok) return say('Fix the marked steps first.');
+    const r = mode === 'edit'
+      ? saveScroll(ctx, named, { how: 'all', id: editId })
+      : saveScroll(ctx, named, { how: 'named', handles });
+    if (!r.ok) return say('That did not work.');
+    close(true);
+    if (onSaved) onSaved(r, 'named');
+    return r;
+  }
+  function cloneModelFor(name) {
+    return { name, colour: countScrolls(world, player, false) % SCROLL_COLOURS, custom: false, lists: model.lists.map((l) => l.map((s) => s.slice())) };
+  }
+  keepBtn.addEventListener('click', () => { keepAs(keepIn.value); keepBtn.blur(); });
+  keepIn.addEventListener('keydown', (e) => { if (e.code === 'Enter') keepAs(keepIn.value); e.stopPropagation(); });
+  keepIn.addEventListener('input', () => { keepProblem.textContent = ''; });
+
   // --- the preview ---
   function schedulePreview(delay) {
     previewDue = performance.now() + delay;
@@ -1087,7 +1139,9 @@ export function createEditor(root, { ctx, selection, cam, renderer, pic, onClose
     get changed() { return changed(); },
     stats,
     // The editor's own actions, for the automated checks (the buttons call the same ones).
-    add, remove, move, setOption, setLimit: setStepLimit, setFocus,
+    add, remove, move, setOption, setLimit: setStepLimit, setFocus, keepAs,
+    /** Puts the cursor in the name field of one-off orders ("Name this scroll"). */
+    focusKeep() { if (open && !keepEl.hidden) keepIn.focus(); },
     setName(n) { nameIn.value = n; model.name = n; renderChecks(); },
     setColour(c) { model.colour = c; renderHead(); },
     showTab(t) { tab = t; renderSide(); },

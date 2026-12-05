@@ -7,7 +7,7 @@
 //     out, step 2 of 5", "at work", "walking home", "walking home: gave up at step 3", "waiting at
 //     the castle": roundWords below), the scroll's steps in
 //     short form with the current one marked, what they carry, and the quick orders Halt (or
-//     Resume when every selected worker is halted), Turn around and Go home (keys H, T, G). Its
+//     Resume when every selected worker is halted) and Go home (keys H and G). Its
 //     right end (`.sel-extra`) holds the page's "Edit scroll" and "Custom orders" (main.js);
 //   - the pause button (and Space), and with ?dev=1 the "Blast" toggle.
 // Panels never change the world: the quick orders go through issue(), like every player action.
@@ -29,9 +29,10 @@ export const DIR_NAMES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const SLOPE_NAMES = ['', 'down', 'level', 'up'];
 const RES_ICONS = RESOURCE_ICONS;   // sheet pictures by resource (markers.js)
 const ORDERS = [
-  { order: 'halt', key: 'H', label: 'Halt', short: 'Halt' },
-  { order: 'turn', key: 'T', label: 'Turn around', short: 'Turn' },
-  { order: 'home', key: 'G', label: 'Go home', short: 'Home' },
+  // (The rules still know a "turn around" order; the page no longer offers it: with rounds it
+  // did the same as Go home, the owner's decision of 2026-12-05.)
+  { order: 'halt', key: 'H', label: 'Halt', short: 'Halt', hint: 'Halt: stand still, keeping its place in the list. Press again to go on.' },
+  { order: 'home', key: 'G', label: 'Go home', short: 'Home', hint: 'Go home: ends the round now. The worker walks home, unloads and starts again.' },
 ];
 
 /** A step in a few words: "Move NE, path", "Collect wood", "Dig E down, 12 tiles". */
@@ -145,7 +146,7 @@ export function createPanels(root, { world, player, selection, issue, ticker, sh
       <div class="sel-steps"></div>
       <div class="sel-carry"></div>
     </div>
-    <div class="sel-orders">${ORDERS.map((o) => `<button type="button" data-order="${o.order}" title="${o.label} (${o.key})"><kbd>${o.key}</kbd><span class="long">${o.label}</span><span class="short">${o.short}</span></button>`).join('')}</div>
+    <div class="sel-orders">${ORDERS.map((o) => `<button type="button" data-order="${o.order}" title="${o.hint} (${o.key})"><kbd>${o.key}</kbd><span class="long">${o.label}</span><span class="short">${o.short}</span></button>`).join('')}</div>
     <div class="sel-extra" data-hook="scroll-buttons"></div>`;
   root.appendChild(line);
   const selCount = line.querySelector('.sel-count');

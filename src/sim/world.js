@@ -18,6 +18,8 @@ import { cloneScrolls } from './scrolls.js';
 import { createPieces, createRuins, clonePieces, cloneRuins } from './piece-store.js';
 import { createEngines, createShots, cloneEngines, cloneShots } from './engine-store.js';
 import { createSightFields } from './sight.js';
+import { createArcherShots, cloneArcherShots } from './archers.js';
+import { createEventLog, cloneEventLog } from './events.js';
 
 // Lookup tables built once from MATERIALS, so the per-cell functions read a byte instead of
 // an object property.
@@ -92,6 +94,13 @@ export function createWorld(width, height) {
     engines: createEngines(tiles),
     shots: createShots(),
     rng: createRng(0),
+    // 0.1.01 (archers.js): each player's quiver (arrows left from the last wood his keep archers
+    // took) and the ring of the archers' last shots, which the page reads for its effects.
+    arrows: new Uint8Array(MAX_PLAYERS),
+    archerShots: createArcherShots(),
+    // 0.1.01 (events.js): the event log, the last EVENT_LOG_MAX events (never read by the rules,
+    // not in the checksum).
+    events: createEventLog(),
     // Milestone 6 (sight.js): what each player has seen on the surface and watches now (one
     // byte per tile, bit p for player p), a running checksum of the seen bits, a version per
     // chunk and player (for drawing), and scratch for the rebuilds.
@@ -501,6 +510,9 @@ export function cloneWorld(world) {
     engines: cloneEngines(world.engines),
     shots: cloneShots(world.shots),
     rng: world.rng.slice(),
+    arrows: world.arrows.slice(),
+    archerShots: cloneArcherShots(world.archerShots),
+    events: world.events ? cloneEventLog(world.events) : createEventLog(),
     // Sight (seenSum and sightOn come with the spread; the scratch arrays may be shared).
     seen: world.seen.slice(),
     watch: world.watch.slice(),

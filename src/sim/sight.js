@@ -84,7 +84,8 @@ export function rebuildSight(world) {
   done.fill(0);
   const ws = world.workers;
   for (let i = 0; i < ws.count; i++) {
-    if (ws.state[i] === W_NONE) continue;
+    // An archer inside its keep (0.1.01) gives no sight beyond the keep's own.
+    if (ws.state[i] === W_NONE || ws.inKeep[i] !== 0) continue;
     const x = ws.x[i], y = ws.y[i], t = y * width + x, bit = 1 << (ws.owner[i] & 7);
     if ((done[t] & bit) !== 0) continue;
     done[t] |= bit;

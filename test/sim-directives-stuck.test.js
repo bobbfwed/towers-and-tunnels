@@ -7,7 +7,8 @@ import {
   RESOURCES, LOAD_MAX, STUCK_SHOW, LIST_MAIN, LIST_STUCK, LIST_DONE, LIMIT_NONE, LIMIT_TICKS, LIMIT_TILES,
   ROUND_RETRY_TICKS,
 } from '../src/sim/constants.js';
-import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
+import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT, D_DIG } from '../src/sim/directive-table.js';
+import { BEDROCK, DIG_LEVEL } from '../src/sim/constants.js';
 import { createWorld, finishBulk, setCell, addObject, addStore } from '../src/sim/world.js';
 import { spawnWorker, workerHandle, HOME_GAVE_UP, HOME_RETRY, HOME_NONE } from '../src/sim/workers.js';
 import { stepWorld } from '../src/sim/step.js';
@@ -34,6 +35,10 @@ function setHeights(w, x0, y0, x1, y1, top) {
 
 /** A wall three levels high along the whole column x. */
 const wall = (w, x) => setHeights(w, x, 0, x, w.height - 1, GROUND + 3);
+// 0.1.01: a blocked Move is over, not failed, so the tests of trouble use a Dig (level, east) into a
+// line of bedrock, which cannot be dug: that is still trouble.
+const hardWall = (w, x) => { for (let y = 0; y < w.height; y++) for (let z = GROUND + 1; z <= GROUND + 3; z++) setCell(w, x, y, z, BEDROCK); };
+const digE = (tiles) => [D_DIG, DIR_E, DIG_LEVEL, 0, LIMIT_TILES, tiles];
 
 function castle(w, p, gx, gy) {
   w.castles.push({ x: gx - 3, y: gy, gateX: gx, gateY: gy, owner: p });
@@ -89,9 +94,9 @@ function watchTurns(w, i, n) {
 
 test('blocked with a "when stuck" list: the list runs, then the step is tried again', () => {
   const w = flatWorld();
-  wall(w, 15);
+  hardWall(w, 15);
   const i = spawnWorker(w, 0, 10, 8, DIR_N);
-  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20)], [wait(30)]);
+  give(w, i, [digE(20)], [wait(30)]);
   const ws = w.workers;
   runUntil(w, () => ws.list[i] === LIST_STUCK);
   assert.equal(ws.x[i], 14, 'blocked by the wall');
@@ -111,9 +116,9 @@ test('blocked with a "when stuck" list: the list runs, then the step is tried ag
 test('blocked without one: it gives the round up, walks home, waits, and starts the round again', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
-  wall(w, 15);
+  hardWall(w, 15);
   const i = spawnWorker(w, 0, 5, 8, DIR_N);
-  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20)]);
+  give(w, i, [digE(20)]);
   const ws = w.workers;
   runUntil(w, () => ws.homeWhy[i] === HOME_GAVE_UP);
   assert.equal(ws.x[i], 14, 'blocked by the wall');
@@ -144,7 +149,8 @@ test('a worker that gave up tries again every round, and does the work once its 
   wall(w, 15);
   addObject(w, OBJ_PINE, 20, 8, 30);
   const i = spawnWorker(w, 0, 5, 8, DIR_N);
-  give(w, i, [move(DIR_E), collect(RES_WOOD)]);
+  // (0.1.01: a Move of 13 tiles to beside the tree; Collect no longer walks on looking.)
+  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 13), collect(RES_WOOD)]);
   const ws = w.workers;
   run(w, 1500);
   assert.equal(w.stock[RES_WOOD], 0);
@@ -218,18 +224,18 @@ test('a wrong load with no room for a pile: the step cannot be done', () => {
 test('trouble inside "when stuck" gives the round up; trouble in "when complete" runs "when stuck" and comes back', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
-  wall(w, 15);
+  hardWall(w, 15);
   const i = spawnWorker(w, 0, 5, 8, DIR_N);
-  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20)], [move(DIR_E, 0, LIMIT_TILES, 30)]);
+  give(w, i, [digE(20)], [digE(30)]);
   const ws = w.workers;
   runUntil(w, () => ws.homeWhy[i] === HOME_GAVE_UP);
   assert.equal(ws.list[i], LIST_STUCK, 'it gave up in "when stuck"');
   assert.equal(ws.pacing[i], 0);
   const v = flatWorld();
   castle(v, 0, 5, 8);
-  wall(v, 15);
+  hardWall(v, 15);
   const j = spawnWorker(v, 0, 5, 8, DIR_N);
-  give(v, j, [wait(1)], [wait(30)], [move(DIR_E, 0, LIMIT_TILES, 20)]);
+  give(v, j, [wait(1)], [wait(30)], [digE(20)]);
   const vs = v.workers;
   runUntil(v, () => vs.list[j] === LIST_STUCK);
   assert.equal(vs.x[j], 14);
@@ -332,7 +338,9 @@ test('the classic round: Move (follow path), Collect, Go home, Drop, Repeat; a l
   road(w, 5, 15, 40, 16);                    // a road two tiles wide from the gate
   for (let y = 14; y <= 17; y++) addObject(w, OBJ_LEAF_TREE, 46, y, 200);
   const i = spawnWorker(w, 0, 5, 16, DIR_E);
-  give(w, i, [move(DIR_E, 1), collect(RES_WOOD), home(), drop(), repeat(0, 0)]);
+  // (0.1.01: the walk is 37 tiles along the road, to within the area of the trees; it was a Move
+  // with no limit and Collect walking on until it noticed them.)
+  give(w, i, [move(DIR_E, 1, LIMIT_TILES, 37), collect(RES_WOOD), home(), drop(), repeat(0, 0)]);
   const stock = () => w.stock[0 * RESOURCES.length + RES_WOOD];
   const rounds = [];
   let last = 0;
@@ -351,9 +359,9 @@ test('the stuck mark is set by trouble and fades after STUCK_SHOW ticks', () => 
   // Blocked by a wall with a long "when stuck" list: marked at the wall; the mark fades while the
   // list runs (finishing a step of "when stuck" does not clear it).
   const w = flatWorld();
-  wall(w, 15);
+  hardWall(w, 15);
   const i = spawnWorker(w, 0, 10, 8, DIR_E);
-  give(w, i, [move(DIR_E, 0, LIMIT_TILES, 20)], [wait(STUCK_SHOW * 3)]);
+  give(w, i, [digE(20)], [wait(STUCK_SHOW * 3)]);
   const ws = w.workers;
   runUntil(w, () => ws.list[i] === LIST_STUCK);
   assert.equal(ws.stuckTimer[i], STUCK_SHOW);
@@ -414,28 +422,40 @@ test('a tie between two road tiles goes to the one where the road goes on, then 
   assert.equal(w.workers.y[i], 13, 'north, where the road goes on');
 });
 
-// Jobs and rounds (2026-12-04): the roads end at the castle doors. From its own home tile (outside
-// its door) a worker told "Move toward the other castle (east or west, the nearest of the eight
-// directions), follow path" arrives within one tile of the enemy door without ever leaving the
-// road. (The exact compass direction between the two home tiles is north-east, one row apart under
-// the half turn, which is not "toward" by angle.)
-test('roads: on seeds 1 to 30, from either door, following the road toward the other castle reaches the enemy door', () => {
+// Jobs and rounds (2026-12-04): the roads end at the castle doors. 0.1.01 (the owner: the roads
+// form a network with forks and dead ends, and which branch leads to the enemy has to be found):
+// a single Move no longer leads from door to door. From its own home tile a worker walks the route
+// branch by branch, a "Move <the branch's direction>, follow path" each, starting where the last
+// one ended (the way a player who has explored would write it), and arrives within one tile of the
+// enemy door without ever leaving the road. (Every branch of the network, both ways:
+// test/sim-roads.test.js.)
+test('roads: on seeds 1 to 30, from either door, following the route branch by branch reaches the enemy door', () => {
   for (let seed = 1; seed <= 30; seed++) {
+    const w0 = generateMap({ seed, width: 256, height: 256 });
     for (const p of [0, 1]) {
-      const w = generateMap({ seed, width: 160, height: 160 });
-      const me = w.castles[p], foe = w.castles[1 - p], pc = w.pieces, door = foe.door;
-      const d = p === 0 ? DIR_E : DIR_W;
-      const i = spawnWorker(w, p, me.gateX, me.gateY, d);
-      give(w, i, [move(d, 1)], [], [], p);
+      const w = p === 0 ? w0 : generateMap({ seed, width: 256, height: 256 });
+      const foe = w.castles[1 - p], pc = w.pieces, door = foe.door, r = w.roads;
+      const chain = p === 0 ? r.chain : r.chain.slice().reverse();
+      const at = r.nodes[chain[0]];
+      const i = spawnWorker(w, 2, at.x, at.y, DIR_E); // a player with no castle: home anywhere
       const ws = w.workers;
       let arrived = false;
-      for (let t = 0; t < 3000 && !arrived; t++) {
-        stepWorld(w);
-        const x = ws.x[i], y = ws.y[i];
-        assert.ok((w.flags[y * w.width + x] & FLAG_PATH) !== 0, `seed ${seed}, castle ${p}: off the road at ${x},${y}`);
-        const dx = Math.max(pc.x[door] - x, 0, x - (pc.x[door] + pc.sx[door] - 1));
-        const dy = Math.max(pc.y[door] - y, 0, y - (pc.y[door] + pc.sy[door] - 1));
-        arrived = Math.max(dx, dy) <= 1;
+      for (let j = 1; j < chain.length && !arrived; j++) {
+        const b = r.branches.find((q) => (q.a === chain[j - 1] && q.b === chain[j]) || (q.b === chain[j - 1] && q.a === chain[j]));
+        const d = b.a === chain[j - 1] ? b.dir : (b.dir + 4) & 7, to = r.nodes[chain[j]];
+        give(w, i, [move(d, 1)], [], [], 2);
+        let reached = false;
+        for (let t = 0; t < 1500 && !reached && !arrived; t++) {
+          stepWorld(w);
+          const x = ws.x[i], y = ws.y[i];
+          assert.ok((w.flags[y * w.width + x] & FLAG_PATH) !== 0, `seed ${seed}, castle ${p}: off the road at ${x},${y}`);
+          // (The last branch is walked on to the door.)
+          reached = j < chain.length - 1 && Math.max(Math.abs(x - to.x), Math.abs(y - to.y)) <= 1;
+          const dx = Math.max(pc.x[door] - x, 0, x - (pc.x[door] + pc.sx[door] - 1));
+          const dy = Math.max(pc.y[door] - y, 0, y - (pc.y[door] + pc.sy[door] - 1));
+          arrived = Math.max(dx, dy) <= 1;
+        }
+        assert.ok(reached || arrived, `seed ${seed}, castle ${p}: reached the end of branch ${j}`);
       }
       assert.ok(arrived, `seed ${seed}, castle ${p}: it reached the enemy door`);
     }

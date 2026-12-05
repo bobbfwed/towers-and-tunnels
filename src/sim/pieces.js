@@ -30,11 +30,14 @@
 import {
   LEVELS, MATERIALS, AIR, RUBBLE, PIECES, PIECE_KEEP, PIECE_DOOR, PIECE_CHECK_TICKS,
   PIECE_LAND_DAMAGE, PIECE_BLAST_STONE, PIECE_BLAST_WOOD, RES_WOOD, KEEP_STONE_STEP,
-  WORKER_CAP_STEP, WORKER_CAP_MAX, W_NONE, BEATEN_FALLEN,
+  WORKER_CAP_STEP, WORKER_CAP_MAX, W_NONE, BEATEN_FALLEN, WHY_DIED_CRUSHED, WHY_NONE, WHY_BLOWS,
+  EV_PIECE_DAMAGED, EV_PIECE_FELL, EV_PIECE_BROKE, EV_PIECE_REBUILT,
 } from './constants.js';
+import { logEvent } from './events.js';
 import { setCell } from './world.js';
 import { beatCastle } from './conquest.js';
 import { killWorker, settleWorkersAt } from './workers.js';
+import { killArchers } from './archers.js';
 import {
   P_NONE, P_STANDING, P_FALLING, NO_CASTLE, takePieceSlot, releasePieceSlot, linkPiece,
   unlinkPiece, pieceAtColumn, takeRuinSlot, releaseRuinSlot,
@@ -174,10 +177,17 @@ export function removePiece(world, s) {
   if (s < 0 || s >= pc.count || pc.state[s] === P_NONE) return false;
   if (pc.state[s] === P_STANDING) clearCells(world, s);
   const x = pc.x[s], y = pc.y[s], sx = pc.sx[s], sy = pc.sy[s];
+  archersGo(world, s);
   forgetInCastle(world, s);
   freePiece(world, s);
   for (let ty = y; ty < y + sy; ty++) for (let tx = x; tx < x + sx; tx++) settleWorkersAt(world, tx, ty);
   return true;
+}
+
+/** A castle's keep that goes takes the archers inside with it (0.1.01, archers.js). */
+function archersGo(world, s) {
+  const castles = world.castles;
+  for (let k = 0; k < castles.length; k++) if (castles[k].keep === s) killArchers(world, k);
 }
 
 /** A castle's keep or door that goes is no longer its keep or door. */
@@ -204,9 +214,16 @@ function castleOfPiece(world, s) {
 export function damagePiece(world, s, amount) {
   const pc = world.pieces;
   if (s < 0 || s >= pc.count || pc.state[s] !== P_STANDING || amount <= 0) return false;
-  const left = pc.health[s] - amount;
+  const before = pc.health[s];
+  const left = before - amount;
   pc.health[s] = left > 0 ? left : 0;
-  if (left > 0) return false;
+  if (left > 0) {
+    // The event log: once each time it drops below a quarter of its full health (3, 2, 1 left).
+    const full = pc.full[s];
+    const qa = ((before * 4) / full) | 0, qb = ((left * 4) / full) | 0;
+    if (qb < qa && qb < 4) logEvent(world, EV_PIECE_DAMAGED, WHY_NONE, -1, pc.owner[s], pc.x[s], pc.y[s], qb, pc.kind[s]);
+    return false;
+  }
   breakPiece(world, s);
   return true;
 }
@@ -225,10 +242,13 @@ export function blastDamage(world, s, radius) {
 export function breakPiece(world, s) {
   const pc = world.pieces;
   if (pc.state[s] === P_NONE) return;
+  logEvent(world, EV_PIECE_BROKE, WHY_NONE, -1, pc.owner[s], pc.x[s], pc.y[s], s, pc.kind[s]);
   if (pc.state[s] === P_STANDING) clearCells(world, s);
   const kind = pc.kind[s], x = pc.x[s], y = pc.y[s], z = pc.z[s];
   const sx = pc.sx[s], sy = pc.sy[s], sz = pc.sz[s];
   const castle = pc.castle[s];
+  // When the keep falls, everyone inside dies with it (0.1.01).
+  if (kind === PIECE_KEEP) archersGo(world, s);
   if (castle !== NO_CASTLE) {
     addRuin(world, kind, pc.owner[s], castle, x, y, z + pc.fallen[s], sx, sy, sz);
     const c = castleOfPiece(world, s);
@@ -315,6 +335,7 @@ export function stepPieces(world) {
     clearCells(world, s);
     pc.state[s] = P_FALLING;
     pc.fallen[s] = 0;
+    logEvent(world, EV_PIECE_FELL, WHY_NONE, -1, pc.owner[s], pc.x[s], pc.y[s], s, pc.kind[s]);
     // Workers standing on it start falling too.
     const x = pc.x[s], y = pc.y[s], sx = pc.sx[s], sy = pc.sy[s];
     for (let ty = y; ty < y + sy; ty++) for (let tx = x; tx < x + sx; tx++) settleWorkersAt(world, tx, ty);
@@ -370,10 +391,10 @@ function land(world, s) {
 function killWorkersInBox(world, x, y, sx, sy, z, sz) {
   const ws = world.workers;
   for (let j = 0; j < ws.count; j++) {
-    if (ws.state[j] === W_NONE) continue;
+    if (ws.state[j] === W_NONE || ws.inKeep[j] !== 0) continue; // archers inside are off the map
     const wx = ws.x[j], wy = ws.y[j], wz = ws.z[j];
     if (wx < x || wx >= x + sx || wy < y || wy >= y + sy) continue;
-    if ((wz >= z && wz < z + sz) || (wz + 1 >= z && wz + 1 < z + sz)) killWorker(world, j);
+    if ((wz >= z && wz < z + sz) || (wz + 1 >= z && wz + 1 < z + sz)) killWorker(world, j, WHY_DIED_CRUSHED);
   }
 }
 
@@ -411,6 +432,7 @@ export function tryRebuild(world, r) {
   const s = placePiece(world, kind, ru.owner[r], x, y, z, sx, sy, sz, castle);
   if (s < 0) return false;
   releaseRuinSlot(ru, r);
+  logEvent(world, EV_PIECE_REBUILT, WHY_NONE, -1, world.pieces.owner[s], x, y, s, kind);
   const c = castleOfPiece(world, s);
   if (c !== null) {
     if (kind === PIECE_KEEP) c.keep = s;

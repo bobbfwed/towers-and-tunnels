@@ -39,8 +39,10 @@ import {
   LEVELS, MATERIALS, RESOURCES, ENGINES, AMMUNITION, AMMO_SHOT, AMMO_FIREPOT, ENGINE_AMMO_MAX,
   STRENGTH_START, ENGINE_FACTOR_MIN, ENGINE_FACTOR_MAX, ENGINE_ERROR_MAX, SHOT_FP,
   SHOT_START_LEVELS, SHOT_EXTRA_TICKS, SHOT_TICKS_MAX, SINE, W_NONE, RES_SHOT, RES_FIREPOT,
+  EV_ENGINE_READY, EV_ENGINE_FIRED, WHY_NONE, WHY_WORN,
 } from './constants.js';
 import { rngRange } from './rng.js';
+import { logEvent } from './events.js';
 import { blast } from './blast.js';
 import {
   ENGINE_NONE, ENGINE_SITE, ENGINE_READY, SHOT_FLYING, takeEngineSlot, takeShotSlot,
@@ -131,6 +133,7 @@ export function finishEngine(world, e) {
   en.error[e] = rngRange(world.rng, -ENGINE_ERROR_MAX, ENGINE_ERROR_MAX);
   en.shotsLeft[e] = ENGINE_SHOTS[en.kind[e]];
   en.reload[e] = 0;
+  logEvent(world, EV_ENGINE_READY, WHY_NONE, -1, en.owner[e], en.x[e], en.y[e], e, en.kind[e]);
 }
 
 /** A runner has arrived: weapon e's three settings become these. */
@@ -197,12 +200,13 @@ function fire(world, e) {
   let ammo;
   if (en.pots[e] >= per) { ammo = AMMO_FIREPOT; en.pots[e] -= per; } else { ammo = AMMO_SHOT; en.shot[e] -= per; }
   launchShot(world, e, ammo);
+  logEvent(world, EV_ENGINE_FIRED, WHY_NONE, -1, en.owner[e], en.x[e], en.y[e], e, kind);
   en.reload[e] = RELOAD[kind];
   if (en.fired[e] < 65535) en.fired[e]++;
   const ws = world.workers;
   for (let i = 0; i < ws.count; i++) if (ws.crewOf[i] === e && ws.crewShots[i] < 65535) ws.crewShots[i]++;
   en.shotsLeft[e]--;
-  if (en.shotsLeft[e] === 0) removeEngine(world, e); // worn out: it breaks
+  if (en.shotsLeft[e] === 0) removeEngine(world, e, WHY_WORN); // worn out: it breaks
 }
 
 /** Puts a shot from weapon e in the air, aimed by its settings, its character and the scatter. */

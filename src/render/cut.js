@@ -75,6 +75,32 @@ export function cutFor(quarter, tx, ty, world, out = createCut(), eps = 0.001) {
   return out;
 }
 
+/**
+ * A cut that glides with a point (a followed worker, drawn between tiles) instead of jumping from
+ * row to row: the plane stands half a tile in front of the point (toward the camera), so the
+ * worker's figure is never cut, and moves on smoothly. Its slice is still a whole row or column,
+ * the one the plane now runs through, so the cut face is rebuilt only when that changes; the face
+ * is drawn shifted along the plane's normal by `shift` (cutface.js builds it at the row's edge).
+ * Writes { tile, shift } into out: tile the slice's row (axis 1) or column (axis 0), shift what is
+ * added to the plane's coordinate c of cutFor (between -1 and 0 when the removed side is the
+ * greater coordinate, between 0 and 1 otherwise). rows: the map's size along the normal.
+ */
+export function glidingCut(quarter, px, py, rows, out) {
+  const axis = AXIS[quarter], side = SIDE[quarter];
+  const p = (axis === 1 ? py : px) + 0.5 * side;
+  let t = side > 0 ? Math.ceil(p) - 1 : Math.floor(p);
+  if (t < 0) t = 0; else if (t > rows - 1) t = rows - 1;
+  const c = side > 0 ? t + 1 : t;
+  let shift = p - c;
+  // Keep the plane within its slice's row (only off the map's edge would it leave it).
+  if (side > 0) shift = Math.min(0, Math.max(-0.999, shift));
+  else shift = Math.max(0, Math.min(0.999, shift));
+  out.tile = t;
+  out.shift = shift;
+  out.axis = axis;
+  return out;
+}
+
 export function createCut() {
   return { quarter: 0, axis: 1, side: 1, c: 0, slice: 0, length: 0, plane: new Float32Array(4) };
 }

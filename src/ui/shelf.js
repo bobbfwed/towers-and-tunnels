@@ -6,13 +6,16 @@
 // number: minus, the number, plus; "none" below zero, not managed), an orange badge with how
 // many of its workers gave their round up or are pacing, and a gate mark on the job new workers
 // get while no job has a share.
-//   - tap the count: its workers become the selection;
+//   - tap the card (or its count): its workers become the selection at once (the owner, after the
+//     first play of 0.1: "selecting a scroll should automatically highlight the workers"); a tap
+//     on the card whose workers are the selection now clears it again;
 //   - tap the stuck badge: those workers become the selection and the camera goes to them;
 //   - minus and plus set the share (the want command); the first time, a line of help;
-//   - with workers selected, "Hand out" gives them the job (they walk home first);
+//   - "Hand out" gives the job to the workers selected before (choose workers first, then press
+//     the card's Hand out: the button is not part of the card's tap, so the selection stays);
 //   - with a mouse, a card can be dragged onto the 3D view: onto a worker (that worker), onto the
 //     player's own keep or door (new workers get it), anywhere else (the selection);
-//   - tap the card (or its menu button): Edit, Copy, New workers get this, Delete.
+//   - its menu button (⋯): Edit, Copy, Hand out, New workers get this, Delete.
 //   - "4 waiting at the castle": tap it and those workers become the selection.
 // Every action is a command through orders.js; counts come from fillRoster, a few times a second.
 // Cards are kept by scroll id and only the parts that changed are rewritten, so a tap is never
@@ -205,7 +208,7 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
         }
         c.squares.innerHTML = html;
       }
-      if (sh.name !== sc.name) { sh.name = sc.name; c.name.textContent = sc.name; c.el.title = sc.name; }
+      if (sh.name !== sc.name) { sh.name = sc.name; c.name.textContent = sc.name; c.el.title = `${sc.name}: tap to select its workers`; }
       if (sh.colour !== sc.colour) { sh.colour = sc.colour; c.el.style.setProperty('--sc', `var(--scroll-${sc.colour})`); }
       const n = counts.followers[s], st = counts.stuck[s], w = sc.want;
       const countText = countWords(n);
@@ -256,6 +259,27 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
     const list = workersWhere(world, player, (i, ws) => ws.scroll[i] === s && (!stuckOnly || ws.stuckTimer[i] > 0));
     select(list, stuckOnly);
     return list;
+  }
+
+  /**
+   * A tap on card `id`: its workers become the selection; if they already are exactly the
+   * selection (the card was tapped before), the selection is cleared instead. Returns the number
+   * selected now.
+   */
+  function tapCard(id) {
+    const s = slotOfId(id);
+    if (s < 0) return 0;
+    const list = workersWhere(world, player, (i, ws) => ws.scroll[i] === s);
+    tapStats.taps++;
+    if (list.length > 0 && sameAsSelection(list)) { select([], false); tapStats.cleared++; return 0; }
+    select(list, false);
+    return list.length;
+  }
+  const tapStats = { taps: 0, cleared: 0 }; // (for the control check)
+  function sameAsSelection(list) {
+    if (selection.size !== list.length) return false;
+    const live = new Set(selection.liveSlots());
+    return list.every((i) => live.has(i));
   }
 
   /** The workers waiting at the castle with no job become the selection. */
@@ -313,7 +337,6 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
       <button type="button" data-do="edit">Edit</button>
       <button type="button" data-do="copy">Copy</button>
       ${selection.size ? `<button type="button" data-do="hand">Hand out to ${selection.size} selected <small>they walk home first</small></button>` : ''}
-      <button type="button" data-do="followers">Select its workers</button>
       <button type="button" data-do="gate" title="For new workers while no job has a share">${GATE_SVG}${gate ? 'New workers: wait at the castle' : 'New workers get this'}</button>
       <button type="button" data-do="delete" class="danger">Delete…</button>`;
     menu.querySelector('.menu-title').textContent = world.scrolls[s].name;
@@ -339,7 +362,7 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
     else if (what === 'copy') { copyScroll(ctx, id); soon(); }
     else if (what === 'gate') { setGate(ctx, world.gateScroll[player] === id ? -1 : id); soon(); }
     else if (what === 'hand') giveToSelection(id);
-    else if (what === 'followers') selectFollowers(id, false);
+    else if (what === 'followers') selectFollowers(id, false); // (no longer in the menu: a tap on the card does it)
     else if (what === 'delete') return confirmDelete(id);
     return true;
   }
@@ -358,14 +381,13 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
     if (!cardEl || cardEl === newCard) return;
     const id = Number(cardEl.dataset.id);
     const b = e.target.closest('button');
-    if (b && b.classList.contains('count')) selectFollowers(id, false);
-    else if (b && b.classList.contains('stuck')) selectFollowers(id, true);
+    if (b && b.classList.contains('stuck')) selectFollowers(id, true);
     else if (b && b.classList.contains('hand')) giveToSelection(id);
     else if (b && b.classList.contains('want-minus')) stepWant(id, -1);
     else if (b && b.classList.contains('want-plus')) stepWant(id, 1);
     else if (e.target.closest('.want')) { /* between the buttons: nothing */ }
-    else if (menuFor === id) closeMenu();
-    else openMenu(id, cardEl);
+    else if (b && b.classList.contains('card-more')) { if (menuFor === id) closeMenu(); else openMenu(id, cardEl); }
+    else { closeMenu(); tapCard(id); } // the card itself, or its count: its workers
     if (b) b.blur();
   });
 
@@ -420,10 +442,11 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
   return {
     update, element: el, refreshSoon: soon,
     /** For automated checks: the shelf's own actions, by scroll id. */
-    selectFollowers, selectWaiting, giveToSelection, confirmDelete, runMenu, setWant: wantFor, stepWant,
+    selectFollowers, selectWaiting, giveToSelection, confirmDelete, runMenu, setWant: wantFor, stepWant, tapCard,
     openMenu: (id) => { const c = cards.get(id); if (c) openMenu(id, c.el); }, closeMenu,
     cardOf: (id) => (cards.get(id) ? cards.get(id).el : null),
     get counts() { return counts; },
+    tapStats,
     get helpShown() { return !help.hidden; },
   };
 }

@@ -250,6 +250,40 @@ export const CAVERN_HEIGHT_MIN = 2;      // vertical radius
 export const CAVERN_HEIGHT_MAX = 3;
 export const CAVERN_ROOF = 4;            // at least this many solid cells above a cavern
 
+// The larger map with a road network (0.1.01, the owner's points after the first play of 0.1).
+// Distances marked "scaled" are for a 256 by 256 map and scale with the shorter side of others.
+export const MAP_MATCH_SIZE = 256;       // the map a match is played on
+export const MAP_SCALE_SIZE = 256;       // the size the scaled distances below are written for
+export const CASTLE_DISTANCE_MIN = 120;  // scaled: straight line between the two castles
+export const CASTLE_DISTANCE_MAX = 170;
+export const CASTLE_EDGE = 30;           // a castle's centre at least this far from every edge
+export const CASTLE_APART = 40;          // scaled: at least this far apart on both axes
+export const CASTLE_DOOR_ROOM = 58;      // tiles from the centre to the edge the door must face
+export const HOME_FLAT_RADIUS = 27;      // the flat ground around a castle holding its home supplies
+export const ROAD_FIRST_FORK_MIN = 17;   // tiles from the home tile to the first fork
+export const ROAD_FIRST_FORK_MAX = 25;
+export const ROAD_CLEAR = 5;             // two roads keep this many tiles apart except at a fork
+export const ROAD_EDGE = 8;              // roads keep this far from the map's edges
+export const ROAD_SUPPLY_CLEAR = 13;     // roads keep this far from every home supply
+export const ROAD_RAVINE_CLEAR = 12;     // side roads keep this far from the line between the castles
+export const ROAD_BEND_COS2 = 59;        // a branch never strays more than 40 degrees from its
+                                         //   compass direction (100 x cos^2 40 degrees)
+export const RICH_PER_CASTLE = 5;        // rich places on each castle's side (scaled by area)
+export const RICH_MIDDLE = 2;            // rich places on the line between the castles
+export const RICH_RADIUS = 6;            // a rich place lies within this many tiles of its centre
+export const RICH_MIN = 30;              // scaled: rich places this far from their castle...
+export const RICH_MAX = 112;             // ...up to this far
+export const FAIR_RADII = [60, 100];     // scaled: what lies within these of each home tile is equal
+export const RICH_WOOD_TREES = [38, 44];
+export const RICH_FIELD_CROPS = [90, 100];
+export const RICH_FIELD_BUSHES = 6;
+export const RICH_QUARRY_BOULDERS = [8, 10];
+export const RICH_MOUND = 3;             // ore and sulfur places: a mound this many levels high...
+export const RICH_BODY_RADIUS = 3;       // ...with a body of ore or sulfur this wide in it
+export const SCATTER_GROVES = 1;         // per 160 by 160 of area, in pairs: small woods,
+export const SCATTER_BOULDERS = 4;       //   lone boulders and bushes away from the homes
+export const SCATTER_BUSHES = 6;
+
 // ---------------------------------------------------------------------------------------------
 // Blasts
 // ---------------------------------------------------------------------------------------------
@@ -386,7 +420,15 @@ export const LIMIT_NONE = 0, LIMIT_TICKS = 1, LIMIT_TILES = 2;
 // noScatter (milestone 5b, for tests): 1 switches off the random scatter of siege weapon shots.
 export const DEFAULT_RULES = {
   spawnTicks: 40, workerCap: 0, workerFood: 0, workerFoodStep: 0, startStock: [0, 0, 0, 0, 0, 0, 0, 0], noScatter: 0,
+  paceSpread: 0, keepWorkers: 1,
 };
+// keepWorkers (0.1.01; the owner: "A keep must always generate a worker ... So if all workers are
+// killed off, the player can keep playing"): 1 (the default) lets every standing keep of an unbeaten
+// player make a worker for nothing on a timer (KEEP_WORKER_POINTS, spawn.js); 0 switches that off.
+// paceSpread (0.1.01; the owner: workers "all in lockstep with each other" look like one): 0 keeps
+// every step at WALK_TICKS (WALK_TICKS_DIAGONAL); n > 0 gives each worker its own pace for its life,
+// from its slot: slot % 3 = 0, 1, 2 walks a step n ticks faster, at the normal pace, n ticks slower
+// (with 1: 9, 10 or 11 ticks, 13, 14 or 15 diagonally). Digging, work and fighting keep their times.
 
 // ---------------------------------------------------------------------------------------------
 // Noticing things around a worker (directives.js). A worker in a step that looks for something
@@ -477,9 +519,11 @@ export const PIECES = [
   { key: 'keep', name: 'keep', size: [5, 5, 7], material: RES_STONE, cell: WALL_STONE, health: 2000, cost: 150, group: REPAIR_KEEP, attack: ATTACK_KEEP, rubble: 4 },
   { key: 'tower', name: 'tower', size: [2, 2, 6], material: RES_STONE, cell: WALL_STONE, health: 600, cost: 50, group: REPAIR_TOWERS, attack: ATTACK_WALLS, rubble: 3 },
   { key: 'wall', name: 'stone wall section', size: [4, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 400, cost: 30, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
-  // Health 1000 (was 500; balance of 2026-12-04): ten spearmen need about a minute, ten workers
-  // with bare hands about three (see HAND_WEAPONS' pieceDamage).
-  { key: 'door', name: 'door', size: [2, 1, 3], material: RES_WOOD, cell: DOOR, health: 1000, cost: 20, group: REPAIR_DOOR, attack: ATTACK_DOOR, rubble: 1 },
+  // Health 2500 (1000 on 2026-12-04, 500 before; the owner after the first play of 0.1: "the door
+  // is stronger", so that an attack on it can be answered): ten spearmen wear their spears out
+  // long before it falls (400 of 2500), ten swordsmen need about four minutes, a catapult 28
+  // direct hits, a trebuchet 16 (see HAND_WEAPONS, ATTACK_BLOW_TICKS and ENGINES' pieceHit).
+  { key: 'door', name: 'door', size: [2, 1, 3], material: RES_WOOD, cell: DOOR, health: 2500, cost: 20, group: REPAIR_DOOR, attack: ATTACK_DOOR, rubble: 1 },
   // Built by workers (Build defence), one tile at a time.
   { key: 'palisade', name: 'palisade segment', size: [1, 1, 3], material: RES_WOOD, cell: WALL_WOOD, health: 60, cost: 5, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
   { key: 'segment', name: 'stone wall segment', size: [1, 1, 4], material: RES_STONE, cell: WALL_STONE, health: 200, cost: 5, group: REPAIR_WALLS, attack: ATTACK_WALLS, rubble: 2 },
@@ -518,29 +562,42 @@ export const WORKER_CAP_MAX = 100;
 // or a hut (the Attack directive) come at the same pace.
 // ---------------------------------------------------------------------------------------------
 
-export const WORKER_HEALTH = 10;
+// After the first play of 0.1 (the owner: "Handheld weapons should be less effective, so it allows
+// players more time to respond to an attack"): fights last four times as long, by giving workers
+// four times the health (10 until 0.1.01) rather than slowing the blows: health is read only by
+// blows (and the keep archers' arrows), while falls, blasts, shots, crushing and drowning kill
+// outright, and the pace of blows also drives the strike animation. With the weapons below: two
+// spearmen fight for 4.5 seconds (10 blows of 4), a swordsman fells an unarmed worker in 3.5 (8 of
+// 5), an unarmed worker needs 19.5 seconds (40 of 1).
+export const WORKER_HEALTH = 40;
 export const BLOW_TICKS = 10;
+// A blow at anything that is not a worker (a castle piece, a hut or site, a siege weapon: the
+// Attack step, and Fight and Guard here going for siege weapons) takes this long: a heavy swing
+// every two seconds. With it ten swordsmen need about four minutes for a door, ten armed workers
+// about 20 seconds for a catapult (see ENGINES' health).
+export const ATTACK_BLOW_TICKS = 40;
 
 // Hand weapons. A worker holds at most one, beside its tool (workers.weapon, workers.weaponBlows).
 // The id is the index (Make weapon's argument; bare hands cannot be made). cost: by resource id.
 // damage: health taken off by one blow (from a worker, a hut or a siege weapon). blows: how many blows a
 // new one lasts; each blow uses one, and at zero it is gone (back to bare hands). Bare hands
 // (blows 0) never wear out. A worker holding a spear or a sword is a FIGHTER (taking a keep).
-// Against pieces (balance of 2026-12-04): hands and hand weapons do nothing to stone pieces (the
-// Attack step does not even choose them); against wooden pieces (door, palisade) a blow takes
-// pieceDamage, but only every pieceEvery-th blow lands (bare hands: 1 every fourth blow). Huts,
-// building sites and siege weapons still take `damage`. The brief's starting points were a spear 1
-// and a sword 2 a blow; with the weapon wearing out at every blow (a spear lasts 40) ten spearmen
-// would need well over two minutes for a door (1000), so a spear does 2 and a sword 4: ten
-// spearmen about a minute, ten workers with bare hands about three.
+// Against pieces: hands and hand weapons do nothing to stone pieces (the Attack step does not even
+// choose them); against wooden pieces (door, palisade) a blow takes pieceDamage, but only every
+// pieceEvery-th blow lands. Huts, building sites and siege weapons take `damage`. After the first
+// play of 0.1 (weaker against the castle): bare hands 1 every eighth blow (was every fourth), a
+// spear 1 a blow (was 2), a sword 2 (was 4), every blow ATTACK_BLOW_TICKS apart (was BLOW_TICKS).
+// Ten spearmen do 400 to a door (2500) before their spears wear out; ten swordsmen break it in
+// about four minutes, which is why a sword now lasts 150 blows (120 until 0.1.01: 1200 blows of 2
+// fall short of 2500). Against workers a spear does 4 (was 3), a sword 5.
 export const WEAPON_HANDS = 0, WEAPON_SPEAR = 1, WEAPON_SWORD = 2;
 // The piece materials (resource ids, PIECES' `material`) that hands and hand weapons can damage
 // at all. Pieces of any other material are never chosen by the Attack step.
 export const PIECE_HAND_MATERIALS = [RES_WOOD];
 export const HAND_WEAPONS = [
-  { key: 'hands', name: 'bare hands', cost: [0, 0, 0, 0, 0, 0], damage: 1, blows: 0, pieceDamage: 1, pieceEvery: 4 },
-  { key: 'spear', name: 'spear', cost: [1, 1, 0, 0, 0, 0], damage: 3, blows: 40, pieceDamage: 2, pieceEvery: 1 },
-  { key: 'sword', name: 'sword', cost: [1, 0, 0, 0, 0, 1], damage: 5, blows: 120, pieceDamage: 4, pieceEvery: 1 },
+  { key: 'hands', name: 'bare hands', cost: [0, 0, 0, 0, 0, 0], damage: 1, blows: 0, pieceDamage: 1, pieceEvery: 8 },
+  { key: 'spear', name: 'spear', cost: [1, 1, 0, 0, 0, 0], damage: 4, blows: 40, pieceDamage: 1, pieceEvery: 1 },
+  { key: 'sword', name: 'sword', cost: [1, 0, 0, 0, 0, 1], damage: 5, blows: 150, pieceDamage: 2, pieceEvery: 1 },
 ];
 
 // Taking a keep: while at least one enemy fighter is within KEEP_REACH tiles of a standing keep's
@@ -550,6 +607,131 @@ export const KEEP_REACH = 3;
 export const KEEP_HOLD_TICKS = 600;
 // How a castle was beaten (world.castles[k].beatenHow).
 export const BEATEN_NONE = 0, BEATEN_FALLEN = 1, BEATEN_TAKEN = 2;
+
+// Keep archers (after the first play of 0.1; the owner: "the archers stay in the keep and shoot
+// from its windows. They can't be attacked directly, and they are a passive defense for the castle
+// that an enemy must overcome", only by siege). The step "Shoot from the keep" (archers.js) puts a
+// worker inside its own keep, off the map: nothing can strike, shoot, crush or see it there. Room
+// for ARCHERS_MAX in a keep. Every ARCHER_TICKS each archer shoots the nearest enemy worker on the
+// open surface within ARCHER_RANGE tiles of the keep's centre tile (the larger of the two
+// differences), taking ARCHER_DAMAGE at once: one archer fells an unarmed worker (40) in 30
+// seconds, six in 5. Every ARCHER_SHOTS_PER_WOOD shots of a player's archers cost 1 wood from his
+// stock; with none they do not shoot. While one archer is inside, the keep cannot be held or taken;
+// every siege shot that hits the keep directly fells the archer who entered first.
+export const ARCHERS_MAX = 6;
+export const ARCHER_TICKS = 30;
+export const ARCHER_RANGE = 10;
+export const ARCHER_DAMAGE = 2;
+export const ARCHER_SHOTS_PER_WOOD = 5;
+// Shares reach workers that never come home (the owner, 0.1.01: guards "get stuck with whatever
+// orders they were given last"): a worker on an endless step (Guard here, Fight, Wait, Shoot from
+// the keep: DIRECTIVES' `endless`) is checked for a change of job every this many ticks of its step,
+// exactly as if it had just arrived home; moved, it ends its round, walks home (an archer comes out
+// of the keep) and takes the new job there. So lowering a job's wanted number brings guards home
+// and archers out, and raising it fills the keep.
+export const JOB_CHECK_TICKS = ROUND_RETRY_TICKS * 5;
+// The archers' shots kept for the page's effects (world.archerShots, a ring: the newest this many).
+export const ARCHER_EVENTS_MAX = 64;
+
+// ---------------------------------------------------------------------------------------------
+// The event log (0.1.01, events.js; the owner: "Add a log that tracks recent activities and events
+// so I can debug issues with you"). The rules keep the last EVENT_LOG_MAX events in a ring: what
+// happened (EVENT_KINDS, by index: the EV_* numbers) and why (REASONS: the WHY_* numbers), each
+// with a plain sentence for the page and the tools. The log is never read by the rules and is not
+// part of the state checksum.
+// ---------------------------------------------------------------------------------------------
+
+// Free workers from the keep (spawn.js): the ticks between two of them, by the player's live workers
+// n, as points [n, ticks] with straight lines between (whole numbers, rounded down): 0 workers 15 s,
+// 5 workers 30 s, 50 workers 5 minutes, 99 workers 30 minutes; none at KEEP_WORKERS_MAX or more.
+export const KEEP_WORKER_POINTS = [[0, 300], [5, 600], [50, 6000], [99, 36000]];
+export const KEEP_WORKERS_MAX = 100;
+
+export const EVENT_LOG_MAX = 2048;
+export const EV_NONE = 0, EV_ROUND = 1, EV_STEP_END = 2, EV_GAVE_UP = 3, EV_HOME = 4, EV_UNLOAD = 5,
+  EV_JOB = 6, EV_DIED = 7, EV_PIECE_DAMAGED = 8, EV_PIECE_FELL = 9, EV_PIECE_BROKE = 10,
+  EV_PIECE_REBUILT = 11, EV_ENGINE_READY = 12, EV_ENGINE_FIRED = 13, EV_ENGINE_GONE = 14,
+  EV_KEEP_HELD = 15, EV_KEEP_TAKEN = 16, EV_ARCHER_FELLED = 17, EV_WORKER_MADE = 18,
+  EV_KEEP_ENTER = 19, EV_KEEP_LEAVE = 20;
+// a and b are two numbers whose meaning depends on the kind (see events.js).
+export const EVENT_KINDS = [
+  { key: 'none', text: '' },
+  { key: 'round', text: 'started a round' },
+  { key: 'stepEnd', text: 'ended a step' },
+  { key: 'gaveUp', text: 'gave its round up' },
+  { key: 'home', text: 'arrived home' },
+  { key: 'unload', text: 'unloaded at home' },
+  { key: 'job', text: 'changed job' },
+  { key: 'died', text: 'died' },
+  { key: 'pieceDamaged', text: 'a castle piece is damaged' },
+  { key: 'pieceFell', text: 'a castle piece lost its footing and fell' },
+  { key: 'pieceBroke', text: 'a castle piece broke' },
+  { key: 'pieceRebuilt', text: 'a castle piece was rebuilt' },
+  { key: 'engineReady', text: 'a siege weapon was assembled' },
+  { key: 'engineFired', text: 'a siege weapon fired' },
+  { key: 'engineGone', text: 'a siege weapon was destroyed' },
+  { key: 'keepHeld', text: 'enemy fighters began to hold the keep' },
+  { key: 'keepTaken', text: 'the keep was taken' },
+  { key: 'archerFelled', text: 'a siege hit felled an archer in the keep' },
+  { key: 'workerMade', text: 'a new worker came out' },
+  { key: 'keepEnter', text: 'went into the keep to shoot' },
+  { key: 'keepLeave', text: 'came out of the keep' },
+];
+export const WHY_NONE = 0, WHY_DONE = 1, WHY_LIMIT = 2, WHY_NOTHING_NEAR = 3, WHY_HAND_CANNOT = 4,
+  WHY_WALL = 5, WHY_STEP_HIGH = 6, WHY_EDGE = 7, WHY_HEADROOM = 8, WHY_BEDROCK = 9,
+  WHY_STOCK_NONE = 10, WHY_KEEP_FULL = 11, WHY_NO_KEEP = 12, WHY_NO_CREW_WEAPON = 13,
+  WHY_ALREADY_HOLDS = 14, WHY_CANNOT = 15, WHY_NO_LOAD = 16, WHY_NO_ROOM = 17, WHY_FULL_LOAD = 18,
+  WHY_ROUND_END = 19, WHY_SHARES = 20, WHY_HANDOUT = 21, WHY_EDIT = 22, WHY_ORDER = 23,
+  WHY_DIED_BLOW = 24, WHY_DIED_ARROW = 25, WHY_DIED_BLAST = 26, WHY_DIED_FALL = 27,
+  WHY_DIED_DROWN = 28, WHY_DIED_CRUSHED = 29, WHY_DIED_KEEP = 30, WHY_DIED_SIEGE = 31, WHY_WORN = 32,
+  WHY_BLOWS = 33, WHY_BLASTED = 34, WHY_GROUND_GONE = 35, WHY_NO_WEAPON = 36,
+  WHY_NOTHING_TO_DO = 37, WHY_GAVE_UP = 38, WHY_NEW_JOB = 39, WHY_NO_JOB = 40, WHY_NO_STORE = 41,
+  WHY_BLOCKED = 42;
+export const REASONS = [
+  { key: 'none', text: '' },
+  { key: 'done', text: 'done' },
+  { key: 'limit', text: 'its limit was reached' },
+  { key: 'nothingNear', text: 'nothing of that kind within 6 tiles' },
+  { key: 'handCannot', text: 'nothing here a hand weapon can damage: stone needs siege weapons' },
+  { key: 'wall', text: 'blocked by a castle wall or door' },
+  { key: 'stepHigh', text: 'blocked by a step too high' },
+  { key: 'edge', text: 'blocked by the edge of the map' },
+  { key: 'headroom', text: 'blocked: too little headroom' },
+  { key: 'bedrock', text: 'blocked by ground that cannot be dug' },
+  { key: 'stockNone', text: 'the stock has none' },
+  { key: 'keepFull', text: 'the keep is full' },
+  { key: 'noKeep', text: 'its castle has no keep standing' },
+  { key: 'noCrewWeapon', text: 'no weapon to crew within 6 tiles' },
+  { key: 'alreadyHolds', text: 'already holds one' },
+  { key: 'cannot', text: 'the step cannot be done here' },
+  { key: 'noLoad', text: 'carries nothing this step can use' },
+  { key: 'noRoom', text: 'no room to put it down here' },
+  { key: 'fullLoad', text: 'a full load' },
+  { key: 'roundEnd', text: 'the end of its round' },
+  { key: 'shares', text: 'the shares' },
+  { key: 'handout', text: 'a scroll was handed to it' },
+  { key: 'edit', text: 'its scroll was edited' },
+  { key: 'order', text: 'the quick order Go home' },
+  { key: 'diedBlow', text: 'struck down in a fight' },
+  { key: 'diedArrow', text: 'shot by archers from a keep' },
+  { key: 'diedBlast', text: 'caught in a blast' },
+  { key: 'diedFall', text: 'fell too far' },
+  { key: 'diedDrown', text: 'drowned' },
+  { key: 'diedCrushed', text: 'crushed' },
+  { key: 'diedKeep', text: 'inside its keep when the keep fell' },
+  { key: 'diedSiege', text: 'felled in its keep by a siege hit' },
+  { key: 'worn', text: 'worn out' },
+  { key: 'blows', text: 'destroyed by blows' },
+  { key: 'blasted', text: 'destroyed by a blast' },
+  { key: 'groundGone', text: 'the ground under it went' },
+  { key: 'noWeapon', text: 'no weapon of its player within 6 tiles' },
+  { key: 'nothingToDo', text: 'nothing left to do here' },
+  { key: 'gaveUp', text: 'it had given its round up' },
+  { key: 'newJob', text: 'it was given a new job' },
+  { key: 'noJob', text: 'it has no job' },
+  { key: 'noStore', text: 'no store within 6 tiles' },
+  { key: 'blocked', text: 'blocked' },
+];
 
 // ---------------------------------------------------------------------------------------------
 // Siege weapons (milestone 5b: engines.js). A weapon is assembled where a worker stands, like a
@@ -569,16 +751,19 @@ export const BEATEN_NONE = 0, BEATEN_FALLEN = 1, BEATEN_TAKEN = 2;
 // of it to wood, and the ammunition's pieceHitPct on top (a fire pot: half again). A keep (2000)
 // falls to about 45 catapult or 25 trebuchet hits, a stone wall section (400) to about 9 catapult
 // hits. Other pieces inside the blast take the blast's damage as before (PIECE_BLAST_*).
+// After the first play of 0.1 guards and fighters destroy enemy weapons by hand: health 400 and
+// 800 (were 150 and 300) give ten armed workers (spears: 4 every ATTACK_BLOW_TICKS) about 20 and
+// 40 seconds; ENGINE_BLAST_DAMAGE grew with it, so shots destroy weapons in as many hits as before.
 // ---------------------------------------------------------------------------------------------
 
 export const ENGINE_CATAPULT = 0, ENGINE_TREBUCHET = 1;
 export const ENGINES = [
   { key: 'catapult', name: 'catapult', cost: [30, 0, 0, 0, 0, 0, 0, 0], crew: 2, ammo: 1,
     rangeMin: 10, rangeMax: 40, crater: 2, scatterDeg: 4, scatterPermille: 60, reload: 100,
-    shots: 60, health: 150, archDiv: 4, pieceHit: 45 },
+    shots: 60, health: 400, archDiv: 4, pieceHit: 45 },
   { key: 'trebuchet', name: 'trebuchet', cost: [50, 0, 0, 0, 0, 6, 0, 0], crew: 3, ammo: 2,
     rangeMin: 25, rangeMax: 80, crater: 3, scatterDeg: 2, scatterPermille: 30, reload: 160,
-    shots: 120, health: 300, archDiv: 2, pieceHit: 80 },
+    shots: 120, health: 800, archDiv: 2, pieceHit: 80 },
 ];
 export const PIECE_HIT_WOOD_PCT = 200;    // wood takes twice what stone takes, as blasts do
 export const ENGINE_AMMO_MAX = 20;        // plain shot, and fire pots, a weapon holds (each)
@@ -589,8 +774,10 @@ export const STRENGTH_MIN = 1, STRENGTH_MAX = 100, STRENGTH_START = 50;
 // 2026-12-04 (was 80 to 120 and 6) so that every weapon needs its own settings.
 export const ENGINE_FACTOR_MIN = 70, ENGINE_FACTOR_MAX = 130, ENGINE_ERROR_MAX = 10;
 // A blast takes this much health per unit of radius from a weapon whose foot is inside it (and
-// removes it outright if the ground under it went).
-export const ENGINE_BLAST_DAMAGE = 40;
+// removes it outright if the ground under it went). 100 since 0.1.01 (was 40, with weapons of 150
+// and 300 health): a catapult's plain shot (radius 2) still destroys a catapult in 2 hits and a
+// trebuchet in 4, a trebuchet's (radius 3) a catapult in 2 and a trebuchet in 3.
+export const ENGINE_BLAST_DAMAGE = 100;
 
 // Shots in flight. Positions are kept in 1/SHOT_FP of a tile (and of a level). A shot starts
 // SHOT_START_LEVELS levels above the weapon's ground cell, flies SHOT_EXTRA_TICKS + (distance in

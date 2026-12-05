@@ -3,7 +3,7 @@
 // what its name says once given what it needs, handed to workers waiting at the castle door.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { W_NONE, RES_WOOD, RES_STONE, RES_IRON_ORE, RES_IRON, RESOURCES, OBJ_STORAGE, PIECE_WALL, WEAPON_SPEAR, DIR_DX, DIR_DY } from '../src/sim/constants.js';
+import { LIMIT_TICKS, W_NONE, RES_WOOD, RES_STONE, RES_IRON_ORE, RES_IRON, RESOURCES, OBJ_STORAGE, PIECE_WALL, WEAPON_SPEAR, DIR_DX, DIR_DY } from '../src/sim/constants.js';
 import { D_GUARD, D_MOVE } from '../src/sim/directive-table.js';
 import { listBuildings } from '../src/sim/roster.js';
 import { stepWorld } from '../src/sim/step.js';
@@ -63,9 +63,11 @@ for (const seed of [1, 2, 3]) {
     const { world, c } = withTemplate(seed, 'mender', 2, { [RES_WOOD]: 30, [RES_STONE]: 30 });
     const pc = world.pieces;
     let wall = -1;
+    // The wall section nearest the home tile (the door's side, whichever way the door faces).
+    const far = (s) => Math.max(Math.abs(pc.x[s] + (pc.sx[s] >> 1) - c.gateX), Math.abs(pc.y[s] + (pc.sy[s] >> 1) - c.gateY));
     for (let s = 0; s < pc.count; s++) {
-      if (pc.castle[s] !== 0 || pc.kind[s] !== PIECE_WALL || pc.x[s] !== c.x + 7) continue;
-      if (wall < 0 || Math.abs(pc.y[s] - c.y) < Math.abs(pc.y[wall] - c.y)) wall = s;
+      if (pc.castle[s] !== 0 || pc.kind[s] !== PIECE_WALL) continue;
+      if (wall < 0 || far(s) < far(wall)) wall = s;
     }
     damagePiece(world, c.door, 200);
     damagePiece(world, wall, 150);
@@ -79,7 +81,8 @@ for (const seed of [1, 2, 3]) {
     const W = world.width, before = world.top.slice();
     run(world, 2500);
     let dug = 0;
-    for (let y = c.gateY - 8; y <= c.gateY + 8; y++) for (let x = c.gateX - 1; x <= c.gateX + 1; x++) if (world.top[y * W + x] < before[y * W + x]) dug++;
+    // In front of the wall with the door: within 8 tiles of the home tile, whichever way the door faces.
+    for (let y = c.gateY - 8; y <= c.gateY + 8; y++) for (let x = c.gateX - 8; x <= c.gateX + 8; x++) if (world.top[y * W + x] < before[y * W + x]) dug++;
     assert.ok(dug >= 4, `${dug} tiles of ditch`);
     const i = hands[0], ws = world.workers;
     assert.notEqual(ws.state[i], W_NONE, 'it did not walk into its ditch');
@@ -97,6 +100,8 @@ for (const seed of [1, 2, 3]) {
     const out = nearestDir(c.gateX - c.x, c.gateY - c.y);
     assert.ok(DIR_DX[out] * (ws.x[i] - c.gateX) + DIR_DY[out] * (ws.y[i] - c.gateY) >= 2, 'out of the door');
     assert.equal(def.main.filter((s) => s[0] === D_MOVE).length, 1);
+    // A guard stands a minute, then walks home (so shares reach it), the owner's wish (0.1.01).
+    assert.deepEqual(def.main[guardStep].slice(4), [LIMIT_TICKS, 60 * 20]);
   });
 
   test(`seed ${seed}: the Siege crew makes shot and fires a weapon standing near the door`, () => {

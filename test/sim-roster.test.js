@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { W_NONE, MAX_STEPS, LISTS, LIMIT_TILES, LIMIT_TICKS, DIR_E } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
 import { generateMap } from '../src/sim/mapgen.js';
-import { spawnWorker, workerHandle, SCROLL_RAW, HOME_NONE, HOME_GO_STEP, HOME_RETRY, HOME_GAVE_UP } from '../src/sim/workers.js';
+import { spawnWorker, workerHandle, SCROLL_RAW, HOME_NONE, HOME_GO_STEP, HOME_RETRY, HOME_GAVE_UP, HOME_ROUND } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 import {
@@ -149,11 +149,13 @@ test('cloneForPreview: no workers, no spawning, no recording, and nothing done t
   assert.ok(applyCommand(copy, { t: 'createScroll', p: 0, scroll: { name: '', colour: 0, custom: true, main: [[D_DIG, DIR_E, 1, 0, LIMIT_TILES, 4], [D_MOVE, DIR_E, 0, 0, 0, 0]] } }));
   assert.ok(applyCommand(copy, { t: 'assign', p: 0, id: copy.lastScrollId, workers: [workerHandle(copy, ghost)] }));
   const path = [];
-  let gaveUp = false;
-  for (let t = 0; t < 400; t++) { stepWorld(copy); path.push(copy.workers.x[ghost]); if (copy.workers.homeWhy[ghost] === HOME_GAVE_UP) gaveUp = true; }
+  let home = false;
+  for (let t = 0; t < 400; t++) { stepWorld(copy); path.push(copy.workers.x[ghost]); if (copy.workers.homeWhy[ghost] === HOME_ROUND) home = true; }
   assert.ok(Math.max(...path) >= c.gateX + 3, 'the ghost dug its way east');
-  // Jobs and rounds: blocked at the end of its ramp, it gives the round up and walks home (it used to pace).
-  assert.ok(gaveUp, 'then, blocked at the end of its ramp, it gives the round up');
+  // 0.1.01: blocked at the end of its ramp, its last Move is over (not failed): the round ends and
+  // it walks home (it gave the round up until 0.1.01, and paced before that).
+  assert.ok(home, 'then, blocked at the end of its ramp, its round ends');
+  assert.ok(HOME_GAVE_UP > 0);
   assert.equal(copy.workers.alive, 1, 'and nothing spawned');
   assert.equal(stateChecksum(w), before, 'the real world is untouched');
 });

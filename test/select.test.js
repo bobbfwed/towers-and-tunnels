@@ -139,9 +139,10 @@ test('marker grouping: overlapping markers share one, with the count; apart they
   assert.ok(g > 100 && g <= n);
 });
 
-test('the step-to-icon table covers every directive, and every icon is in the sheet', () => {
+test('every directive gets an icon from the sheet; one the table does not know yet gets its category\'s', () => {
+  // (A directive the rules add before its picture is painted, such as "Shoot from the keep",
+  // falls back to its category's icon instead of breaking.)
   for (const row of DIRECTIVES) {
-    assert.ok(row.key in ICON_BY_DIRECTIVE, `no icon for ${row.name}`);
     const args = row.args.map((a) => a.kind === 'step' ? 0 : a.min);
     const icon = stepIcon(row.id, args[0] || 0, args[1] || 0);
     assert.ok(BADGE_ICONS.includes(icon), `${row.name}: ${icon}`);
@@ -154,6 +155,16 @@ test('the step-to-icon table covers every directive, and every icon is in the sh
   assert.equal(stepIcon(D_HOME), 'house');
   assert.equal(stepIcon(D_DROP), 'give');
   assert.equal(stepIcon(D_REPEAT), 'loop');
+  // The milestone 2 to 5 directives all have their own entry.
+  for (const key of ['move', 'home', 'wait', 'collect', 'dig', 'take', 'drop', 'repeat', 'build', 'smelt', 'tool', 'defence', 'reinforce', 'rebuild', 'moat', 'weapon', 'fight', 'guard', 'attack', 'assemble', 'ammo', 'supply', 'orders', 'fire']) {
+    assert.ok(key in ICON_BY_DIRECTIVE, `no icon for ${key}`);
+  }
+  // A directive not in the table, and one not in the rules at all: no throw, a sheet icon.
+  DIRECTIVES.push({ id: DIRECTIVES.length, key: 'not-painted-yet', name: 'New step', category: 'fight', args: [], limits: [0] });
+  try {
+    assert.equal(stepIcon(DIRECTIVES.length - 1), 'fight');
+  } finally { DIRECTIVES.pop(); }
+  assert.ok(BADGE_ICONS.includes(stepIcon(999)));
 });
 
 test('a worker\'s badge: its step, the house going home, the pause sign when halted, none idle', () => {

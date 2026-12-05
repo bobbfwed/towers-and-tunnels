@@ -11,7 +11,7 @@ import {
 } from '../src/sim/constants.js';
 import { D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_TAKE, D_DROP, D_REPEAT } from '../src/sim/directive-table.js';
 import { createWorld, finishBulk, setCell, addObject, objectAt, addStore, fullChecksum } from '../src/sim/world.js';
-import { spawnWorker, workerHandle, SCROLL_NONE, SEEK_OBJECT, SEEK_CELL, SEEK_STORE, HOME_ROUND, HOME_NONE, HOME_JOBLESS } from '../src/sim/workers.js';
+import { spawnWorker, workerHandle, SCROLL_NONE, SEEK_OBJECT, SEEK_CELL, SEEK_STORE, HOME_ROUND, HOME_NONE, HOME_JOBLESS, ACT_GATHER, ACT_GATHER_CELL } from '../src/sim/workers.js';
 import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand } from '../src/sim/commands.js';
 import { findScroll } from '../src/sim/scrolls.js';
@@ -148,7 +148,7 @@ test('with no gate scroll a worker with no job waits at home, idle, and takes th
   assert.equal(ws.y[i], 11);
 });
 
-test('a worker with no scroll takes the gate scroll at home; halted and ordered-home workers are left alone', () => {
+test('a worker with no scroll takes the gate scroll at home; halted workers are left alone, ordered-home ones keep their job', () => {
   const w = flatWorld();
   castle(w, 0, 5, 8);
   const gate = scroll(w, [wait(5000)]);
@@ -167,21 +167,26 @@ test('a worker with no scroll takes the gate scroll at home; halted and ordered-
   assert.equal(ws.scroll[b], SCROLL_NONE, 'halted: left as it is');
   assert.equal(ws.halted[b], 1);
   assert.equal(ws.x[b], 20);
-  runUntil(w, () => ws.halted[c] === 1);
-  run(w, 20);
-  assert.equal(ws.scroll[c], findScroll(w, 0, other), 'sent home: halted there, its scroll kept');
-  assert.ok(Math.abs(ws.x[c] - 5) <= 2);
+  // 0.1.01: sent home it is not halted there; its round starts again (it kept its scroll).
+  let nearest = 99;
+  runUntil(w, () => { nearest = Math.min(nearest, Math.abs(ws.x[c] - 5)); return nearest <= 2 && ws.homeWhy[c] === HOME_NONE; });
+  assert.equal(ws.scroll[c], findScroll(w, 0, other), 'its scroll kept');
+  assert.equal(ws.halted[c], 0);
 });
 
 // ---------------------------------------------------------------------------------------------
 // 1b. The area around a worker
 // ---------------------------------------------------------------------------------------------
 
-test('a walk that passes a tree four tiles to the side turns in, gathers, then walks on the way it faced', () => {
+// 0.1.01: Collect looks only within the area of where it begins (the owner: "If nothing is in the
+// radius of where they are, they return immediately"); the walk is a Move of 6 tiles (it was a Move
+// with no limit, Collect walking on until it noticed the tree), and with the tree used up the round
+// ends (no castle here: the next round starts where it stands, east again).
+test('a walk that ends four tiles beside a tree turns in, gathers, and with nothing left ends its round', () => {
   const w = flatWorld();
   const tree = addObject(w, OBJ_PINE, 15, 6, 3);
   const i = spawnWorker(w, 0, 3, 10, DIR_N);
-  assign(w, i, scroll(w, [move(DIR_E), collect(RES_WOOD), wait(5000)]));
+  assign(w, i, scroll(w, [[D_MOVE, DIR_E, 0, 0, LIMIT_TILES, 6], collect(RES_WOOD), wait(5000)]));
   const ws = w.workers;
   const seen = { kind: 0, x: 0, y: 0, z: 0 };
   let noticedAt = -1;
@@ -248,7 +253,7 @@ test('known ore open to the air in a trench wall is noticed and gathered; ore be
   setCell(w, 18, 22, 6, IRON_ORE);     // one tile into the wall, behind dirt: hidden
   const i = spawnWorker(w, 0, 21, 2, DIR_N);
   assert.equal(w.workers.z[i], 5);
-  assign(w, i, scroll(w, [move(DIR_S), collect(RES_IRON_ORE), wait(3000)]));
+  assign(w, i, scroll(w, [[D_MOVE, DIR_S, 0, 0, LIMIT_TILES, 8], collect(RES_IRON_ORE), wait(3000)]));
   const ws = w.workers;
   const seen = { kind: 0, x: 0, y: 0, z: 0 };
   let noticed = null;
@@ -260,19 +265,21 @@ test('known ore open to the air in a trench wall is noticed and gathered; ore be
   assert.equal(ws.x[i], 20, 'it walked over to the wall');
   assert.equal(w.cells[(14 * w.width + 19) * LEVELS + 6], AIR, 'and took the ore');
   // A second worker with only hidden ore around walks on past it.
+  // A second worker that stops beside hidden ore only: nothing noticed, nothing taken, and (0.1.01)
+  // it found nothing: marked stuck, it does not walk on looking.
   const v = trenchWorld();
   setCell(v, 18, 14, 6, IRON_ORE);
   const j = spawnWorker(v, 0, 21, 2, DIR_N);
-  assign(v, j, scroll(v, [move(DIR_S), collect(RES_IRON_ORE)]));
-  let ever = false, maxY = 0;
+  assign(v, j, scroll(v, [[D_MOVE, DIR_S, 0, 0, LIMIT_TILES, 12], collect(RES_IRON_ORE)]));
+  let ever = false, stuck = false;
   for (let t = 0; t < 400; t++) {
     stepWorld(v);
     if (v.workers.seekKind[j] !== 0) ever = true;
-    if (v.workers.y[j] > maxY) maxY = v.workers.y[j];
+    if (v.workers.stuckTimer[j] > 0) stuck = true;
   }
   assert.equal(ever, false, 'never noticed');
   assert.equal(v.workers.loadAmount[j], 0);
-  assert.equal(maxY, 31, 'walked on past it to the edge of the map');
+  assert.equal(stuck, true, 'found nothing: marked stuck');
 });
 
 test('something across a cliff leaves the worker stuck (it finds no way round)', () => {
@@ -302,7 +309,8 @@ test('the area: the same seed gives the same result twice', () => {
         if ((t === OBJ_PINE || t === OBJ_LEAF_TREE) && dx * dx + dy * dy < 900) { sx += dx; sy += dy; }
       }
       const dir = compassDir(0, 0, Math.sign(sx), Math.sign(sy), DIR_N);
-      const id = scroll(w, [move(dir), collect(RES_WOOD), home(), drop(), [D_REPEAT, 0, 0, 0, 0, 0]], [], p);
+      // (0.1.01: a Move of 14 tiles toward them; Collect no longer walks on looking.)
+      const id = scroll(w, [[D_MOVE, dir, 0, 0, LIMIT_TILES, 14], collect(RES_WOOD), home(), drop(), [D_REPEAT, 0, 0, 0, 0, 0]], [], p);
       assert.ok(applyCommand(w, { t: 'gate', p, id }));
     }
     run(w, 1500);
@@ -422,8 +430,11 @@ test('a crop gathered empty stays, is neither taken nor noticed while empty, and
   const j = spawnWorker(w, 0, 12, 9, DIR_S);
   assign(w, j, scroll(w, [collect(RES_FOOD)]));
   let noticed = false;
-  for (let t = 0; t < 100; t++) { stepWorld(w); if (ws.seekKind[j] !== 0 || ws.action[j] !== 0) noticed = true; }
+  for (let t = 0; t < 100; t++) { stepWorld(w); if (ws.seekKind[j] !== 0 || ws.action[j] === ACT_GATHER) noticed = true; }
   assert.equal(noticed, false, 'an empty crop is ignored');
+  // (0.1.01: having found nothing it no longer walks away but retries from where it stands; it is
+  // halted so that it does not take the units that grow back below.)
+  assert.ok(applyCommand(w, { t: 'quick', p: 0, workers: [workerHandle(w, j)], order: 'halt' }));
   // It grows a unit every `regrow` ticks of the world's clock, up to its fresh amount, and the
   // incremental checksum keeps up.
   const every = OBJECT_TYPES[OBJ_CROP].regrow;
@@ -452,7 +463,7 @@ test('Collect never takes the floor of the tile beside it, and stone open only o
   const i = spawnWorker(w, 0, 10, 8, DIR_N);
   assign(w, i, scroll(w, [collect(RES_STONE), wait(5000)]));
   stepWorld(w);
-  assert.equal(w.workers.action[i], 0, 'not in reach');
+  assert.notEqual(w.workers.action[i], ACT_GATHER_CELL, 'not in reach');
   // Stone at the surface two tiles off a walk (known: the walker sees two cells around it).
   const v = flatWorld();
   setCell(v, 20, 10, GROUND, STONE);

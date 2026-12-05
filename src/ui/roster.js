@@ -26,18 +26,19 @@ import { BUILDING_ICONS, PIECE_ICONS } from '../render/markers.js';
 import { pieceName } from './castle.js';
 import { buildingName, siteLong } from './sites.js';
 import { stepIcon } from '../render/markers.js';
-import { shelfSlots, workersWhere } from './orders.js';
+import { shelfSlots, workersWhere, setWant } from './orders.js';
 import { stepWords } from './scroll-model.js';
-import { esc, GATE_SVG, shareWords } from './shelf.js';
+import { esc, GATE_SVG, shareTitle, nextShare } from './shelf.js';
 
 const REFRESH_MS = 500;
 const LIST_MARKS = ['', '▲', '⚑'];
 
 /**
- * root: the HUD element. ctx: { world, player }. pic(name, px). select(slots, focus): make these
- * the selection. edit({ mode, id }): open the editor.
+ * root: the HUD element. ctx: { world, player, issue }. pic(name, px). select(slots, focus): make
+ * these the selection. edit({ mode, id }): open the editor. changed(): a share was changed here
+ * (the page refreshes the shelf).
  */
-export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => {}, selectEngine = () => {} }) {
+export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => {}, selectEngine = () => {}, changed = () => {} }) {
   const { world, player } = ctx;
   const el = document.createElement('div');
   el.className = 'panel roster';
@@ -76,6 +77,32 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
       <span class="ico">${pic(stepIcon(st[b], st[b + 1], st[b + 2]), 13)}</span><span class="w">${LIST_MARKS[l]}${esc(words)}</span><b>${n}</b></button>`;
   }
 
+  // One row per job, kept by scroll id; each part of a row (name, count, share, steps, end) is
+  // rewritten only when its own words change, so a tap on the share's plus is never lost to a
+  // rewrite of the step counts beside it (the fault of milestone 3).
+  const rows = new Map();
+  const empty = document.createElement('p');
+  empty.className = 'ro-none';
+  empty.textContent = 'No jobs yet. "New scroll" on the shelf writes one.';
+  function rowFor(id) {
+    let r = rows.get(id);
+    if (r) return r;
+    const row = document.createElement('div');
+    row.className = 'ro-row';
+    row.dataset.id = String(id);
+    row.innerHTML = `<div class="ro-name"></div>
+      <div class="ro-mid"><button type="button" class="ro-count" data-sel="all"></button>
+        <span class="want ro-want" title="This job's share of the workers"><button type="button" class="want-minus" aria-label="Smaller share">−</button><span class="want-v"></span><button type="button" class="want-plus" aria-label="Bigger share">+</button></span></div>
+      <div class="ro-steps"></div>
+      <div class="ro-end"></div>`;
+    r = {
+      el: row, name: row.querySelector('.ro-name'), count: row.querySelector('.ro-count'), want: row.querySelector('.ro-want'),
+      wantV: row.querySelector('.want-v'), steps: row.querySelector('.ro-steps'), end: row.querySelector('.ro-end'), cls: '', style: '',
+    };
+    rows.set(id, r);
+    return r;
+  }
+
   function build() {
     fillRoster(world, player, counts);
     const slots = shelfSlots(world, player);
@@ -85,9 +112,21 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     homeBy.fill(0);
     const ws = world.workers;
     for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === player && ws.scroll[i] >= 0 && walkingHome(i, ws)) homeBy[ws.scroll[i]]++;
-    let html = '';
+    const seen = new Set();
+    let prev = null;
     for (const s of slots) {
       const sc = world.scrolls[s];
+      seen.add(sc.id);
+      const r = rowFor(sc.id);
+      // In the order of the shelf.
+      const want = prev ? prev.nextSibling : table.firstChild;
+      if (want !== r.el) table.insertBefore(r.el, want);
+      prev = r.el;
+      r.el.dataset.slot = String(s);
+      const cls = `ro-row${sc.id === gate ? ' gate' : ''}`;
+      if (r.cls !== cls) { r.cls = cls; r.el.className = cls; }
+      const style = `var(--scroll-${sc.colour})`;
+      if (r.style !== style) { r.style = style; r.el.style.setProperty('--sc', style); }
       scrollStepCounts(world, s, perStep);
       let cells = '';
       for (let l = 0; l < LISTS; l++) for (let k = 0; k < sc.len[l]; k++) {
@@ -97,15 +136,18 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
       }
       const stuck = counts.stuck[s], home = homeBy[s];
       if (home) cells += `<button type="button" class="ro-step ro-home" data-sel="home" title="Walking home: ${home} now">↩ <span class="w">walking home</span><b>${home}</b></button>`;
-      html += `<div class="ro-row${sc.id === gate ? ' gate' : ''}" data-slot="${s}" data-id="${sc.id}" style="--sc: var(--scroll-${sc.colour})">
-        <div class="ro-name"><b>${esc(sc.name)}</b>${sc.id === gate ? `<span class="gate-mark" title="New workers get this">${GATE_SVG}</span>` : ''}</div>
-        <button type="button" class="ro-count" data-sel="all" title="${counts.followers[s]} on it, share ${shareWords(sc.want)}: select everyone on it">${pic('hood', 13)}<b>${counts.followers[s]}</b><small class="ro-share"> · share ${shareWords(sc.want)}</small></button>
-        <div class="ro-steps">${cells || '<span class="ro-none">no steps: its workers walk home and wait</span>'}</div>
-        <div class="ro-end">${stuck ? `<button type="button" class="ro-stuck" data-sel="stuck" title="Select the stuck ones and go to them">▲ ${stuck} · go</button>` : ''}
-        <button type="button" class="ro-edit" title="Edit this scroll">Edit</button></div>
-      </div>`;
+      put(r.name, `<b>${esc(sc.name)}</b>${sc.id === gate ? `<span class="gate-mark" title="New workers get this">${GATE_SVG}</span>` : ''}`);
+      const n = counts.followers[s];
+      put(r.count, `${pic('hood', 13)}<b>${n}</b>`);
+      r.count.title = `${n} on it: select everyone on it`;
+      put(r.wantV, sc.want >= 0 ? `<b>${sc.want}</b><small>share</small>` : '<b class="none">none</b><small>share</small>');
+      if (r.want.classList.contains('off') !== (sc.want < 0)) { r.want.classList.toggle('off', sc.want < 0); r.want.title = shareTitle(sc.want); }
+      put(r.steps, cells || '<span class="ro-none">no steps: its workers walk home and wait</span>');
+      put(r.end, `${stuck ? `<button type="button" class="ro-stuck" data-sel="stuck" title="Select the stuck ones and go to them">▲ ${stuck} · go</button>` : ''}
+        <button type="button" class="ro-edit" title="Edit this scroll">Edit</button>`);
     }
-    if (!slots.length) html = '<p class="ro-none">No jobs yet. "New scroll" on the shelf writes one.</p>';
+    for (const [id, r] of rows) if (!seen.has(id)) { r.el.remove(); rows.delete(id); }
+    if (!slots.length) { if (empty.parentNode !== table) table.appendChild(empty); } else if (empty.parentNode === table) empty.remove();
     const f = [
       ['idle', 'Waiting at the castle', counts.idle], ['walking', 'Walking home', counts.walkingHome], ['halted', 'Halted', counts.halted],
       ['custom', 'On custom orders', counts.onCustom], ['stuckAll', 'Stuck', counts.stuckTotal],
@@ -122,7 +164,6 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     const bldHtml = order.length
       ? `<h3>Buildings</h3><div class="ro-bld-list">${order.map((b) => `<button type="button" class="ro-bld${b.finished ? '' : ' site'}" data-x="${b.x}" data-y="${b.y}" title="Go there">${pic(BUILDING_ICONS[b.kind] || 'hut', 15)}<b>${esc(buildingName(b.kind))}</b>${b.finished ? '' : `<span>${esc(siteLong(b))}</span>`}</button>`).join('')}</div>`
       : '<h3>Buildings</h3><p class="ro-none">None yet. A Build step puts one where the worker stands.</p>';
-    put(table, html);
     put(foot, footHtml);
     put(gateEl, gateHtml);
     put(sum, sumText, true);
@@ -223,12 +264,36 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     if (!row) return;
     const slot = Number(row.dataset.slot);
     if (b.classList.contains('ro-edit')) { setOpen(false); edit({ mode: 'edit', id: Number(row.dataset.id) }); return; }
+    if (b.classList.contains('want-minus') || b.classList.contains('want-plus')) {
+      stepShare(Number(row.dataset.id), b.classList.contains('want-plus') ? 1 : -1);
+      b.blur();
+      return;
+    }
     if (b.dataset.sel) selectGroup(b.dataset.sel, slot, Number(b.dataset.l || 0), Number(b.dataset.k || 0));
     b.blur();
   });
 
+  /**
+   * A bigger (+1) or smaller (-1) share for job `id`, as the card's minus and plus give it (the
+   * same `want` command, the same steps: from none, plus starts at its workers now).
+   */
+  function stepShare(id, d) {
+    const s = shelfSlots(world, player).find((k) => world.scrolls[k].id === id);
+    if (s === undefined) return false;
+    fillRoster(world, player, counts);
+    const next = nextShare(world.scrolls[s].want, counts.followers[s] || 0, d);
+    if (next === null) return false;
+    const ok = setWant(ctx, id, next);
+    refreshSoon();
+    changed();
+    return ok;
+  }
+
+  /** Rewrite what changed at the next update (a share was changed on a card). */
+  function refreshSoon() { last = -1e9; }
+
   return {
-    update, setOpen, toggle: () => setOpen(!open), selectGroup, element: el,
+    update, setOpen, toggle: () => setOpen(!open), selectGroup, stepShare, refreshSoon, element: el,
     get isOpen() { return open; },
   };
 }

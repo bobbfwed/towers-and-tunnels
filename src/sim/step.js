@@ -35,6 +35,11 @@
 // up), or forgets the foe and goes on. A digger that is struck abandons its dig. The workers of a
 // beaten player (conquest.js) only defend themselves and otherwise stand still.
 //
+// 0.1.01: a keep archer (workers.inKeep, archers.js) is off the map: it has no body, only its turn
+// at the window (directives.js keepTurn). Workers on endless steps are checked for a change of job
+// every JOB_CHECK_TICKS of their step (directives.js jobCheck). With rules.paceSpread each worker
+// walks at its own pace (paceOffset).
+//
 // After the workers, the siege weapons fire and the shots fly and land (engines.js, milestone 5b),
 // then the pieces (pieces.js), then the castles (conquest.js: keeps held by enemy
 // fighters, beaten castles, the end of the match); then new workers come out of the gates when
@@ -47,7 +52,8 @@ import {
   LEVELS, MATERIALS, AIR, BODY, W_NONE, W_WALK, W_FALL, W_DROWN, W_DIG, DIG_NONE, DIG_NEVER,
   DIR_DX, DIR_DY, DIR_OPPOSITE, WALK_TICKS, WALK_TICKS_DIAGONAL, SAFE_FALL,
   FALL_TICKS_PER_LEVEL, DROWN_DEPTH, DROWN_TICKS, PUSH_UP_LEVELS, FLAG_PATH, MAX_PLAYERS,
-  RESOURCES, DOOR,
+  RESOURCES, DOOR, JOB_CHECK_TICKS, WHY_DIED_CRUSHED, WHY_DIED_FALL, WHY_DIED_DROWN, WHY_EDGE, WHY_WALL,
+  WHY_STEP_HIGH, WHY_HEADROOM, WHY_BEDROCK,
 } from './constants.js';
 import { setCell, wearTile, regrowObjects, REGROW_EVERY } from './world.js';
 import {
@@ -56,8 +62,9 @@ import {
 } from './workers.js';
 import { markKnownByWorker } from './known.js';
 import { hash32 } from './rng.js';
-import { think, stepTimeUp, digSpeed, wearShovel, onFightStep, stepClockRuns } from './directives.js';
-import { spawnFromGates } from './spawn.js';
+import { think, stepTimeUp, digSpeed, wearShovel, onFightStep, stepClockRuns, keepTurn, jobCheck } from './directives.js';
+import { archersChecksum } from './archers.js';
+import { spawnFromGates, freeWorkers } from './spawn.js';
 import { scrollsChecksum } from './scrolls.js';
 import { stepPieces } from './pieces.js';
 import { doorBlocks, piecesChecksum } from './piece-store.js';
@@ -76,6 +83,7 @@ for (let m = 0; m < MATERIALS.length; m++) {
   LIQUID[m] = MATERIALS[m].liquid ? 1 : 0;
   DIG_TICKS[m] = MATERIALS[m].digTicks;
 }
+const PIECE_CELL = Uint8Array.from({ length: 256 }, (_, m) => (m < MATERIALS.length && MATERIALS[m].piece ? 1 : 0));
 // Feet level of the place a digger wants to stand in next, relative to its own, by mode.
 const DIG_RISE = Int8Array.from([0, -1, 0, 1]);
 const DX = Int8Array.from(DIR_DX);
@@ -107,7 +115,14 @@ export function stepWorld(world) {
     if (ws.stuckTimer[i] !== 0) ws.stuckTimer[i]--;
     if (ws.blowTimer[i] !== 0) ws.blowTimer[i]--;
     if (ws.scroll[i] >= 0 && ws.stepTicks[i] !== STEP_TICKS_MAX && beaten[ws.owner[i]] === 0 &&
-      stepClockRuns(world, i) && (ws.fight[i] === FIGHT_NONE || onFightStep(world, i))) ws.stepTicks[i]++;
+      stepClockRuns(world, i) && (ws.fight[i] === FIGHT_NONE || onFightStep(world, i))) {
+      ws.stepTicks[i]++;
+      // 0.1.01: the shares reach workers on endless steps (Guard here, Fight, Wait, Shoot from the
+      // keep) every JOB_CHECK_TICKS of the step, as if they had just come home (directives.js).
+      if (ws.stepTicks[i] % JOB_CHECK_TICKS === 0) jobCheck(world, i);
+    }
+    // 0.1.01: an archer inside its keep is off the map: no body, only its turn at the window.
+    if (ws.inKeep[i] !== 0) { keepTurn(world, i); continue; }
     if (s === W_WALK) stepWalker(world, ws, i);
     else if (s === W_FALL) stepFaller(world, ws, i);
     else if (s === W_DROWN) stepDrowner(world, ws, i);
@@ -123,6 +138,9 @@ export function stepWorld(world) {
   // Then the castles: keeps held by enemy fighters, beaten castles, the end of the match.
   stepConquest(world);
   const rules = world.rules;
+  // 0.1.01: every standing keep makes free workers on a timer (spawn.js); rules without the field
+  // count as on.
+  if (rules.keepWorkers === undefined || rules.keepWorkers > 0) freeWorkers(world);
   if (rules.workerCap > 0 && rules.spawnTicks > 0 && world.tick % rules.spawnTicks === 0) {
     spawnFromGates(world);
   }
@@ -143,6 +161,29 @@ function giveStartStock(world) {
     const base = castles[k].owner * RES_COUNT;
     for (let r = 0; r < RES_COUNT && r < start.length; r++) world.stock[base + r] += start[r] | 0;
   }
+}
+
+/**
+ * The ticks worker i's walking steps take more or less than the normal pace (0.1.01, rules.paceSpread:
+ * 0 for everybody while it is 0): fixed by its slot, so the three paces are spread evenly over
+ * consecutive workers and stay the same for its life, on every device.
+ */
+export function paceOffset(world, i) {
+  const spread = world.rules.paceSpread | 0;
+  return spread === 0 ? 0 : ((i % 3) - 1) * spread;
+}
+
+/**
+ * What stops a step to tile (nx, ny) with feet at level z (0.1.01, for the event log only): the map's
+ * edge, a castle piece (wall, door, palisade) in the way, ground two or more levels higher, or too
+ * little headroom.
+ */
+function blockReason(world, nx, ny, z) {
+  if (nx < 0 || ny < 0 || nx >= world.width || ny >= world.height) return WHY_EDGE;
+  const b = (ny * world.width + nx) * LEVELS, cells = world.cells;
+  for (let k = 0; k < 3 && z + k < LEVELS; k++) if (PIECE_CELL[cells[b + z + k]] === 1) return WHY_WALL;
+  if (z + 1 < LEVELS && SOLID[cells[b + z]] === 1 && SOLID[cells[b + z + 1]] === 1) return WHY_STEP_HIGH;
+  return WHY_HEADROOM;
 }
 
 /** Does worker i have a brain (directives.js) that decides its moves? */
@@ -273,7 +314,7 @@ function unstick(world, ws, i) {
       return true;
     }
   }
-  killWorker(world, i);
+  killWorker(world, i, WHY_DIED_CRUSHED);
   return false;
 }
 
@@ -337,7 +378,7 @@ function decide(world, ws, i, advance) {
       const g = z + DIG_RISE[mode];
       const work = digWork(world, cells, b, g, digSpeed(ws, i), ow);
       if (work === DIG_NEVER) {
-        if (brain) ws.blocked[i] = 1;
+        if (brain) { ws.blocked[i] = 1; ws.blockWhy[i] = WHY_BEDROCK; }
         else ws.dir[i] = OPPOSITE[d];
         stopMove(ws, i);
         return;
@@ -369,14 +410,16 @@ function decide(world, ws, i, advance) {
       return;
     }
     // A wall, a cliff, too little headroom, bedrock in a digger's way or the map edge: turn
-    // around, try again next tick. A worker with a brain stands and reports it instead.
-    if (brain) ws.blocked[i] = 1;
+    // around, try again next tick. A worker with a brain stands and reports it instead (and what
+    // blocked it, for the event log).
+    if (brain) { ws.blocked[i] = 1; ws.blockWhy[i] = blockReason(world, nx, ny, z); }
     else ws.dir[i] = OPPOSITE[d];
     stopMove(ws, i);
     return;
   }
   ws.tx[i] = nx; ws.ty[i] = ny; ws.tz[i] = f;
-  ws.moveTicks[i] = STEP_TICKS[d];
+  const ticks = STEP_TICKS[d] + paceOffset(world, i);
+  ws.moveTicks[i] = ticks < 1 ? 1 : ticks > 255 ? 255 : ticks;
   ws.moveDone[i] = advance ? 1 : 0;
   ws.lastStep[i] = d;
 }
@@ -447,7 +490,7 @@ function land(world, ws, i) {
   const b = (ws.y[i] * world.width + ws.x[i]) * LEVELS;
   // A fall into deep water does not kill by height: the worker drowns instead.
   if (deepWater(world.cells, b, ws.z[i])) { startDrown(ws, i); return; }
-  if (fallen > SAFE_FALL) { killWorker(world, i); return; }
+  if (fallen > SAFE_FALL) { killWorker(world, i, WHY_DIED_FALL); return; }
   decide(world, ws, i, false);
 }
 
@@ -531,7 +574,7 @@ function finishDig(world, ws, i) {
   // so no worker is left walking on air at the end of a tick. Later slots see it themselves.
   for (let j = 0; j < i; j++) {
     const s = ws.state[j];
-    if (s === W_NONE || s === W_FALL || ws.x[j] !== nx || ws.y[j] !== ny) continue;
+    if (s === W_NONE || s === W_FALL || ws.x[j] !== nx || ws.y[j] !== ny || ws.inKeep[j] !== 0) continue;
     if (SOLID[cells[b + ws.z[j] - 1]] === 0) startFall(ws, j);
   }
   markKnownByWorker(world, i);
@@ -568,12 +611,12 @@ function stepDrowner(world, ws, i) {
   // floor under its feet, that is the feet cell).
   let bz = z;
   while (bz > 1 && LIQUID[cells[b + bz - 1]] === 1) bz--;
-  killWorker(world, i);
+  killWorker(world, i, WHY_DIED_DROWN);
   setCell(world, x, y, bz, BODY);
   // Workers already stepped this tick may now stand in the new body: push them up now, so no
   // worker is ever left inside a solid cell at the end of a tick.
   for (let j = 0; j < ws.count; j++) {
-    if (ws.state[j] === W_NONE || ws.x[j] !== x || ws.y[j] !== y) continue;
+    if (ws.state[j] === W_NONE || ws.x[j] !== x || ws.y[j] !== y || ws.inKeep[j] !== 0) continue;
     const zj = ws.z[j];
     if (zj === bz || zj + 1 === bz) unstick(world, ws, j);
   }
@@ -618,6 +661,8 @@ function mixWorker(ws, i) {
   const len = ws.trailLen[i];
   h = hash32(h ^ (ws.trailHead[i] | (len << 16)));
   for (let k = 0; k < len; k++) h = hash32((h + trailAt(ws, i, k) + 1) | 0);
+  // 0.1.01: inside a keep (mixed only then, so other workers keep the share they had).
+  if (ws.inKeep[i] !== 0) h = hash32((hash32(h ^ (ws.inKeep[i] + 0x4ee9)) + ws.keepSince[i]) | 0);
   const base = i * REPEAT_SLOTS;
   for (let r = 0; r < REPEAT_SLOTS; r++) {
     const v = ws.repeat[base + r];
@@ -669,6 +714,10 @@ export function stateChecksum(world) {
   h = hash32((h + (world.rules.workerFood | 0)) | 0);
   // (Mixed in only when set, so that worlds without it keep the checksum they had.)
   if (world.rules.workerFoodStep | 0) h = hash32((h + (world.rules.workerFoodStep | 0) + 0x5f00d) | 0);
+  // 0.1.01: each worker's own pace (mixed in only when set, as above).
+  // keepWorkers: mixed in only when switched off (the default is on).
+  if (world.rules.keepWorkers !== undefined && !(world.rules.keepWorkers > 0)) h = hash32((h + 0x6ee90ff) | 0);
+  if (world.rules.paceSpread | 0) h = hash32((h + (world.rules.paceSpread | 0) + 0x9ace5) | 0);
   const start = world.rules.startStock;
   if (start) for (let r = 0; r < start.length; r++) h = hash32((h + (start[r] | 0)) | 0);
   // How worn each tile is (flags, which hold the paths, are summed above).
@@ -693,6 +742,8 @@ export function stateChecksum(world) {
     h = hash32((h + (c.takenBy === undefined ? -1 : c.takenBy)) | 0);
     h = hash32((h + (c.beaten === undefined ? -1 : c.beaten)) | 0);
     h = hash32((h + (c.beatenHow | 0)) | 0);
+    // 0.1.01: the keep's free-worker count (mixed in only when not 0).
+    if (c.keepTimer | 0) h = hash32((h + (c.keepTimer | 0) + 0x6ee9) | 0);
   }
   // Milestone 5a: beaten players and the end of the match.
   const beaten = world.beaten;
@@ -708,5 +759,8 @@ export function stateChecksum(world) {
   h = hash32((h + (over === null ? -2 : over.winner)) | 0);
   // Milestone 6: the tiles each player has seen (world.seenSum; what is watched now is derived).
   h = hash32(h ^ world.seenSum);
+  // 0.1.01: the keep archers' quivers and their last shots (0, and so left out, before any shot).
+  const arch = archersChecksum(world);
+  if (arch !== 0) h = hash32(h ^ arch);
   return h;
 }

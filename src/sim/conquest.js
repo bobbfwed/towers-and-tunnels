@@ -23,13 +23,17 @@
 // Records made by hand without these fields count them as 0, -1, -1, -1 and BEATEN_NONE; the first
 // tick fills them in.
 //
+// Keep archers (0.1.01, archers.js): while at least one of the owner's archers is inside the keep,
+// the hold counter does not run (it stays 0): the keep cannot be taken by standing beside it.
+//
 // Whole numbers only; a tick creates nothing (the counts are kept in a scratch array).
 
 import {
   MAX_PLAYERS, W_NONE, WEAPON_HANDS, KEEP_REACH, KEEP_HOLD_TICKS, BEATEN_NONE, BEATEN_TAKEN,
-  BEATEN_FALLEN,
+  BEATEN_FALLEN, EV_KEEP_HELD, EV_KEEP_TAKEN, WHY_NONE,
 } from './constants.js';
 import { P_STANDING } from './piece-store.js';
+import { logEvent } from './events.js';
 
 // Fighters of each player beside the keep being looked at (scratch, refilled per castle).
 const near = new Int32Array(MAX_PLAYERS);
@@ -103,9 +107,13 @@ function holdKeep(world, k, c) {
   const y0 = pc.y[s] - KEEP_REACH, y1 = pc.y[s] + pc.sy[s] - 1 + KEEP_REACH;
   const z0 = pc.z[s] - 1, z1 = pc.z[s] + pc.sz[s];
   near.fill(0);
-  const ws = world.workers, beaten = world.beaten;
+  const ws = world.workers, beaten = world.beaten, mark = k + 1;
+  let archers = 0;
   for (let i = 0; i < ws.count; i++) {
-    if (ws.state[i] === W_NONE || ws.weapon[i] === WEAPON_HANDS) continue;
+    if (ws.state[i] === W_NONE) continue;
+    // Keep archers (0.1.01) are inside, not beside it: they are counted apart.
+    if (ws.inKeep[i] !== 0) { if (ws.inKeep[i] === mark) archers++; continue; }
+    if (ws.weapon[i] === WEAPON_HANDS) continue;
     const x = ws.x[i], y = ws.y[i], z = ws.z[i];
     if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
     // The fighters of a beaten player take no further part.
@@ -119,10 +127,13 @@ function holdKeep(world, k, c) {
     // Taken by the player with the most fighters there (ties: the lower player number).
     if (by < 0 || near[p] > near[by]) by = p;
   }
-  if (enemy === 0 || near[c.owner] !== 0) { c.hold = 0; return; }
+  // While an archer is inside, the keep cannot be held or taken: only siege overcomes them.
+  if (enemy === 0 || near[c.owner] !== 0 || archers > 0) { c.hold = 0; return; }
   c.hold++;
+  if (c.hold === 1) logEvent(world, EV_KEEP_HELD, WHY_NONE, -1, by, pc.x[s], pc.y[s], k, 0);
   if (c.hold < KEEP_HOLD_TICKS) return;
   c.taken = world.tick;
   c.takenBy = by;
+  logEvent(world, EV_KEEP_TAKEN, WHY_NONE, -1, by, pc.x[s], pc.y[s], k, 0);
   beatCastle(world, k, BEATEN_TAKEN);
 }

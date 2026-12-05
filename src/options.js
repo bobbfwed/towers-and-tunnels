@@ -21,7 +21,7 @@ export function readPageOptions(search, random = Math.random) {
   const workerParam = params.get('workers');
   return {
     seed, seedFixed, play, startHeld: !play,
-    size: Math.max(96, Math.min(1024, Math.round((Number(params.get('size')) || 160) / 16) * 16)),
+    size: Math.max(96, Math.min(1024, Math.round((Number(params.get('size')) || 256) / 16) * 16)),
     workers: workerParam === null ? null : Math.max(0, Math.min(5000, Math.round(Number(workerParam)) || 0)),
     debug: params.get('debug') === '1',
     dev: params.get('dev') === '1',

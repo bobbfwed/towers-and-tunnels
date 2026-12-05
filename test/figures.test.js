@@ -54,7 +54,7 @@ test('a ramp of one level per tile: the feet follow the slope, not the cell step
 
 test('the height under any point matches the drawn mesh, triangle split included', () => {
   // A generated map has every kind of corner: slopes, single raised corners, saddles, cliffs.
-  const w = generateMap({ seed: 3, width: 96, height: 96 });
+  const w = generateMap({ seed: 4, width: 96, height: 96 }); // (0.1.01: seed 4, whose chunk 2,2 holds no castle piece on the new map)
   const mesh = buildChunkMesh(w, 2, 2, createMeshOutput());
   const ox = 2 * CHUNK, oy = 2 * CHUNK;
   const corners = [0, 0, 0, 0];

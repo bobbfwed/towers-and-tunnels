@@ -28,7 +28,7 @@ export const BOT_PLAYER = 1;
  * applyCommand on this world). Returns { world, scrollIds, bot (its memory, or null), stats,
  * thinkDue(), think(), deferThink(schedule), flush(), pending }.
  */
-export function createGame({ seed = 1, size = 160, workers = null, bot = true, issue = null } = {}) {
+export function createGame({ seed = 1, size = 256, workers = null, bot = true, issue = null } = {}) {
   const { world, scrollIds } = createMatch({ seed, size, workers, economy: true });
   const apply = issue || ((c) => applyCommand(world, c));
   const memory = bot ? createBot(BOT_PLAYER, { world }) : null;

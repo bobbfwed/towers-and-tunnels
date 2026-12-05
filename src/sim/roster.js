@@ -19,12 +19,16 @@
 //   walkingHome (jobs and rounds) workers walking home for any reason (end of round, gave up,
 //             ordered, new job, a Go home step, no job), unloading on arrival included
 //   retrying  (jobs and rounds) workers at home waiting to try their round again
+//   archers   (0.1.01) workers inside their keep (Shoot from the keep)
 
 import {
   W_NONE, MAX_STEPS, LEVELS, RESOURCES, BUILDINGS, OBJ_SITE, TOOL_NONE, TOOL_TIERS,
   WORKER_HEALTH, WEAPON_HANDS, HAND_WEAPONS, KEEP_HOLD_TICKS, BEATEN_NONE, ENGINES, SHOT_FP,
-  DIR_DX, DIR_DY,
+  DIR_DX, DIR_DY, ARCHERS_MAX, ARCHER_EVENTS_MAX, WALK_TICKS, WALK_TICKS_DIAGONAL, EVENT_LOG_MAX,
+  EVENT_KINDS, REASONS,
 } from './constants.js';
+import { keepArcherSlots } from './archers.js';
+import { paceOffset } from './step.js';
 import { ENGINE_NONE, ENGINE_READY, SHOT_NONE } from './engine-store.js';
 import { cloneWorld } from './world.js';
 import {
@@ -43,7 +47,7 @@ export function createRoster(slots = 64) {
     stuck: new Int32Array(slots),
     want: new Int32Array(slots),
     idle: 0, homeward: 0, halted: 0, onCustom: 0, stuckTotal: 0, raw: 0, workers: 0,
-    fighters: 0, fighting: 0, walkingHome: 0, retrying: 0,
+    fighters: 0, fighting: 0, walkingHome: 0, retrying: 0, archers: 0,
   };
 }
 
@@ -65,7 +69,7 @@ export function fillRoster(world, p, roster) {
   roster.want.fill(-1);
   for (let s = 0; s < n; s++) if (scrolls[s] !== null) roster.want[s] = scrolls[s].want;
   let idle = 0, homeward = 0, halted = 0, onCustom = 0, stuck = 0, raw = 0, workers = 0;
-  let fighters = 0, fighting = 0, walkingHome = 0, retrying = 0;
+  let fighters = 0, fighting = 0, walkingHome = 0, retrying = 0, archers = 0;
   const ws = world.workers;
   for (let i = 0; i < ws.count; i++) {
     if (ws.state[i] === W_NONE || ws.owner[i] !== p) continue;
@@ -83,6 +87,7 @@ export function fillRoster(world, p, roster) {
     if (ws.idle[i] !== 0) idle++;
     if (ws.homeward[i] !== 0) homeward++;
     if (ws.halted[i] !== 0) halted++;
+    if (ws.inKeep[i] !== 0) archers++;
     const why = ws.homeWhy[i];
     if (why === HOME_RETRY) retrying++;
     else if (why !== HOME_NONE) walkingHome++;
@@ -91,6 +96,7 @@ export function fillRoster(world, p, roster) {
   roster.onCustom = onCustom; roster.stuckTotal = stuck; roster.raw = raw; roster.workers = workers;
   roster.fighters = fighters; roster.fighting = fighting;
   roster.walkingHome = walkingHome; roster.retrying = retrying;
+  roster.archers = archers;
   return roster;
 }
 
@@ -121,6 +127,8 @@ export function createWorkerInfo() {
     health: 0, healthMax: WORKER_HEALTH, weapon: WEAPON_HANDS, weaponBlows: 0, weaponFull: 0,
     fighter: false, fight: FIGHT_NONE, foe: NO_FOE, foeSlot: -1,
     homeWhy: HOME_NONE, walkingHome: false, trailLength: 0,
+    inKeep: false, keepCastle: -1, pace: WALK_TICKS, paceDiagonal: WALK_TICKS_DIAGONAL,
+    troubleKind: 0, troubleWhy: 0, troubleText: '', troubleX: -1, troubleY: -1, troubleTick: -1,
   };
 }
 
@@ -176,6 +184,25 @@ export function workerInfo(world, i, out) {
   out.homeWhy = ws.homeWhy[i];
   out.walkingHome = out.homeWhy !== HOME_NONE && out.homeWhy !== HOME_RETRY;
   out.trailLength = ws.trailLen[i];
+  // 0.1.01: inside its keep (Shoot from the keep): off the map, not to be drawn or picked; its
+  // x, y, z are the keep's top centre. keepCastle: the index in world.castles, -1 when not inside.
+  out.inKeep = ws.inKeep[i] !== 0;
+  out.keepCastle = ws.inKeep[i] - 1;
+  // 0.1.01: its own walking pace (rules.paceSpread): ticks a step to a side neighbour and a
+  // diagonal step take, for the speed of the walking animation.
+  const off = paceOffset(world, i);
+  out.pace = Math.max(1, WALK_TICKS + off);
+  out.paceDiagonal = Math.max(1, WALK_TICKS_DIAGONAL + off);
+  // 0.1.01, the event log: its last trouble (a step that ended without doing anything, or a round
+  // given up): kind (EV_STEP_END, EV_GAVE_UP; 0 none yet), why (WHY_*) and its sentence, the tile
+  // and the tick, for the selection line.
+  out.troubleKind = ws.troubleKind[i];
+  out.troubleWhy = ws.troubleWhy[i];
+  out.troubleText = REASONS[ws.troubleWhy[i]] ? REASONS[ws.troubleWhy[i]].text : '';
+  const at = ws.troubleAt[i];
+  out.troubleX = at < 0 ? -1 : at % world.width;
+  out.troubleY = at < 0 ? -1 : (at / world.width) | 0;
+  out.troubleTick = ws.troubleTick[i];
   return out;
 }
 
@@ -269,6 +296,7 @@ export function cloneForPreview(world) {
   const copy = cloneWorld(world);
   copy.workers = createWorkers();
   copy.rules.workerCap = 0;
+  copy.rules.keepWorkers = 0; // 0.1.01: no free workers from the keeps in the copy either
   copy.recording = false;
   copy.commandLog = [];
   // No sight rebuilds in the copy (milestone 6): the preview needs none, and they would cost.
@@ -297,6 +325,8 @@ export function createCastleInfo() {
     owner: 0, keep: -1, door: -1, workerCap: 0, fallen: false, fallenTick: -1, keepStone: 0,
     hold: 0, holdTicks: KEEP_HOLD_TICKS, taken: false, takenTick: -1, takenBy: -1,
     beaten: false, beatenTick: -1, beatenHow: BEATEN_NONE,
+    archers: 0, archersMax: ARCHERS_MAX, archerSlots: new Int32Array(ARCHERS_MAX),
+    archerHandles: new Int32Array(ARCHERS_MAX),
   };
 }
 
@@ -306,8 +336,11 @@ export function createCastleInfo() {
  * (and the tick it fell, -1 if not), and the stone its keep has been given. Milestone 5a: `hold`,
  * the ticks enemy fighters have held its keep so far (0 when nobody does; it is taken at
  * holdTicks: a warning and a countdown), whether it was taken (the tick, by which player), and
- * whether it is beaten (the tick; beatenHow BEATEN_FALLEN or BEATEN_TAKEN). Returns out, or null
- * for no such castle.
+ * whether it is beaten (the tick; beatenHow BEATEN_FALLEN or BEATEN_TAKEN). 0.1.01: `archers`, how
+ * many of its keep archers are inside (of archersMax; while any are, the keep cannot be taken), and
+ * their worker slots and handles in the order they went in (archerSlots, archerHandles: the first
+ * `archers` entries; the first is the next a direct siege hit fells). Returns out, or null for no
+ * such castle.
  */
 export function castleInfo(world, k, out) {
   const c = world.castles[k];
@@ -327,7 +360,38 @@ export function castleInfo(world, k, out) {
   out.beatenTick = c.beaten === undefined ? -1 : c.beaten;
   out.beaten = out.beatenTick >= 0;
   out.beatenHow = c.beatenHow | 0;
+  if (!out.archerSlots) { out.archerSlots = new Int32Array(ARCHERS_MAX); out.archerHandles = new Int32Array(ARCHERS_MAX); }
+  out.archersMax = ARCHERS_MAX;
+  out.archers = keepArcherSlots(world, k, out.archerSlots);
+  for (let n = 0; n < out.archers; n++) out.archerHandles[n] = workerHandle(world, out.archerSlots[n]);
   return out;
+}
+
+/**
+ * The keep archers' shots since `since` (a count of shots, 0 at the start: keep the `total` this
+ * returns and pass it next time), into the array out (records reused; out.length set). Each record:
+ * { n (the shot's number), tick, castle (index in world.castles), keep (its piece slot), owner (the
+ * archers' player), target (the handle of the worker hit; it may be dead now), x, y, z (where that
+ * worker stood: tile and feet level), felled (true: the arrow killed it) }. Only the last
+ * ARCHER_EVENTS_MAX shots are kept; older ones are skipped. Returns the total number of shots so far.
+ * For effects: an arrow from the keep (its top centre) to the target.
+ */
+export function archerShotsSince(world, since, out) {
+  const a = world.archerShots;
+  const total = a.total;
+  let from = since > total - ARCHER_EVENTS_MAX ? since : total - ARCHER_EVENTS_MAX;
+  if (from < 0) from = 0;
+  let n = 0;
+  for (let k = from; k < total; k++) {
+    const e = k % ARCHER_EVENTS_MAX;
+    let rec = out[n];
+    if (!rec) { rec = { n: 0, tick: 0, castle: 0, keep: -1, owner: 0, target: 0, x: 0, y: 0, z: 0, felled: false }; out[n] = rec; }
+    rec.n = k; rec.tick = a.tick[e]; rec.castle = a.castle[e]; rec.keep = a.keep[e]; rec.owner = a.owner[e];
+    rec.target = a.target[e]; rec.x = a.x[e]; rec.y = a.y[e]; rec.z = a.z[e]; rec.felled = a.felled[e] === 1;
+    n++;
+  }
+  out.length = n;
+  return total;
 }
 
 /** A record for matchInfo. Make it once and keep it. */
@@ -460,6 +524,39 @@ export function listShots(world, out = []) {
 }
 
 export { shotPosition } from './engines.js';
+
+/**
+ * The event log (0.1.01, events.js): the events numbered `since` .. total - 1 (at most the last
+ * EVENT_LOG_MAX; older ones are skipped), into the array out (records reused; out.length set).
+ * Each record: { n (its number), tick, kind (EV_*), kindText, why (WHY_*), whyText, player,
+ * worker (handle, -1 none), slot (-1 none), scroll (id, -1 none), list, step (-1 none), x, y, a, b }
+ * (a and b by kind: see events.js). Keep the total it returns and pass it next time.
+ */
+export function eventsSince(world, since, out = []) {
+  const log = world.events;
+  const total = log.total;
+  let from = since > total - EVENT_LOG_MAX ? since : total - EVENT_LOG_MAX;
+  if (from < 0) from = 0;
+  let n = 0;
+  for (let k = from; k < total; k++) {
+    const e = k % EVENT_LOG_MAX;
+    let rec = out[n];
+    if (!rec) {
+      rec = { n: 0, tick: 0, kind: 0, kindText: '', why: 0, whyText: '', player: 0, worker: -1, slot: -1, scroll: -1, list: 0, step: -1, x: 0, y: 0, a: 0, b: 0 };
+      out[n] = rec;
+    }
+    rec.n = k; rec.tick = log.tick[e]; rec.kind = log.kind[e]; rec.kindText = EVENT_KINDS[log.kind[e]].text;
+    rec.why = log.why[e]; rec.whyText = REASONS[log.why[e]] ? REASONS[log.why[e]].text : '';
+    rec.player = log.player[e]; rec.worker = log.worker[e]; rec.slot = rec.worker < 0 ? -1 : rec.worker & 0xffff;
+    rec.scroll = log.scroll[e];
+    const st = log.step[e];
+    rec.list = st < 0 ? 0 : (st / MAX_STEPS) | 0; rec.step = st < 0 ? -1 : st % MAX_STEPS;
+    rec.x = log.x[e]; rec.y = log.y[e]; rec.a = log.a[e]; rec.b = log.b[e];
+    n++;
+  }
+  out.length = n;
+  return total;
+}
 
 // What a player sees on the surface (milestone 6): isWatched(world, p, x, y) (within sight of his
 // workers, pieces, huts or weapons now) and isSeen(world, p, x, y) (ever seen). See sight.js.

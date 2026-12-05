@@ -118,3 +118,32 @@ test('exchange: custom orders make a one-off list handed out at once, not on the
   assert.equal(findScroll(w, 0, r.id), -1);
   assert.equal(saveScroll(ctx, m, { how: 'custom', handles: [] }).ok, false, 'custom orders need workers');
 });
+
+test('naming one-off orders puts them on the shelf: in place with their workers, or new for the selection', () => {
+  const w = world();
+  const ctx = { world: w, player: 0, issue: (c) => applyCommand(w, c) };
+  const all = handlesOf(w, workersWhere(w, 0, () => true));
+  // Custom orders for three workers (no card).
+  const m = createModel({ custom: true });
+  addStep(m, 0, D_MOVE, 0, { up: DIR_W });
+  addStep(m, 0, D_COLLECT); setArg(m, 0, 1, 0, RES_WOOD);
+  const c = saveScroll(ctx, m, { how: 'custom', handles: all.slice(0, 3) });
+  assert.ok(c.ok);
+  assert.equal(shelfSlots(w, 0).length, 0, 'one-off orders have no card');
+  // "Add to my scrolls" with a name, from the editor of those orders: the same scroll, now named.
+  const slot = findScroll(w, 0, c.id);
+  const named = modelFromRecord(w.scrolls[slot]);
+  named.custom = false; named.name = 'West wood';
+  assert.ok(saveScroll(ctx, named, { how: 'all', id: c.id }).ok);
+  assert.deepEqual(shelfNames(w, 0), ['West wood']);
+  assert.equal(w.scrolls[slot].id, c.id, 'the same scroll');
+  assert.equal(w.scrolls[slot].followers, 3, 'its workers kept');
+  // New one-off orders named before they are handed out: a new card under exactly that name.
+  const m2 = createModel({ custom: true });
+  addStep(m2, 0, D_MOVE, 0, { up: DIR_E });
+  m2.custom = false; m2.name = 'West wood';
+  const n = saveScroll(ctx, m2, { how: 'named', handles: all.slice(3, 5) });
+  assert.ok(n.ok);
+  assert.deepEqual(shelfNames(w, 0), ['West wood', 'West wood'], 'the name as typed');
+  assert.equal(w.scrolls[findScroll(w, 0, n.id)].followers, 2);
+});

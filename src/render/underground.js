@@ -11,9 +11,16 @@
 import { CHUNK, IRON_ORE, SULFUR, STONE, WATER, WALL_STONE, WALL_WOOD, DOOR } from '../sim/constants.js';
 import { createProgram, uniformLocations, quadIndices, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUniforms } from './gl.js';
 import { buildCutFace, createCutFaceOutput, CUT_VERTEX_BYTES, KIND_UNKNOWN, KIND_RIM } from './cutface.js';
+import { cutFor, createCut } from './cut.js';
 import {
   buildXrayChunk, createXrayOutput, XRAY_VERTEX_BYTES, XR_EXPLORED, XR_STONE, XR_ORE, XR_SULFUR, XR_HOLLOW,
 } from './xray.js';
+
+// The ghost row in front of the cut face: how much of it covers what is behind, and how much
+// paler it is drawn (tuned by eye in pictures at desktop and phone size).
+const GHOST_ALPHA = 0.3;
+const GHOST_LIFT = 0.05;
+const GHOST_GRID = 0.6; // a fainter cell grid of its own: offset from the face's, it reads as a layer in front
 
 const rgb = (c) => `vec3(${(c[0] / 255).toFixed(4)}, ${(c[1] / 255).toFixed(4)}, ${(c[2] / 255).toFixed(4)})`;
 
@@ -33,14 +40,15 @@ const CUT_VS = `#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec4 aColour;   // rgb, and the kind / 255
 uniform mat4 uViewProj;
+uniform vec2 uShift;   // the face moved along the plane's normal (a cut gliding with a worker)
 out vec3 vWorld;
 flat out vec3 vColour;
 flat out float vKind;
 void main() {
-  vWorld = aPos;
+  vWorld = aPos + vec3(uShift, 0.0);
   vColour = aColour.rgb;
   vKind = aColour.a * 255.0;
-  gl_Position = uViewProj * vec4(aPos, 1.0);
+  gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
 
 function cutFragment(look) {
@@ -50,6 +58,9 @@ in vec3 vWorld;
 flat in vec3 vColour;
 flat in float vKind;
 uniform vec2 uAlong;   // which world axis runs along the cut: (1, 0) for x, (0, 1) for y
+uniform float uAlpha;  // 1 for the cut face; the ghost row in front of it is see-through
+uniform float uGrid;   // how much of the cell grid shows (the ghost row: none, so lines do not double)
+uniform float uLift;   // the ghost row is a little paler, so it reads as in front
 out vec4 outColour;
 ${LIGHT_GLSL}
 ${HASH_GLSL}
@@ -60,7 +71,7 @@ void main() {
   vec2 cell = floor(g), l = fract(g);
   float e = min(min(l.x, 1.0 - l.x), min(l.y, 1.0 - l.y)); // distance to the cell's edge
   float aa = max(fwidth(g.x), fwidth(g.y));
-  float line = 1.0 - smoothstep(0.0, max(0.045, aa * 1.2), e);
+  float line = (1.0 - smoothstep(0.0, max(0.045, aa * 1.2), e)) * uGrid;
   if (kind == ${KIND_RIM}) {
     c *= 0.98;
   } else if (kind == ${KIND_UNKNOWN}) {
@@ -101,7 +112,8 @@ void main() {
     if (kind != ${WALL_STONE} && kind != ${WALL_WOOD} && kind != ${DOOR}) c *= 0.74 + 0.26 * smoothstep(4.0, 30.0, vWorld.z);
     c = mix(c, c * 0.8, line);
   }
-  outColour = vec4(hazed(c, vWorld), 1.0);
+  c = mix(c, vec3(1.0), uLift);
+  outColour = vec4(hazed(c, vWorld), uAlpha);
 }`;
 }
 
@@ -241,7 +253,7 @@ export function createUnderground(gl, world, look, terrain, fogView = null) {
   const chunkCount = world.chunksX * world.chunksY;
   const sightOf = (player, c) => world.sightVersion[(player & 7) * chunkCount + c];
   const cutProg = createProgram(gl, CUT_VS, cutFragment(look));
-  const cu = uniformLocations(gl, cutProg, ['uViewProj', 'uAlong', ...LIGHT_UNIFORMS]);
+  const cu = uniformLocations(gl, cutProg, ['uViewProj', 'uAlong', 'uShift', 'uAlpha', 'uGrid', 'uLift', ...LIGHT_UNIFORMS]);
   const xrayProg = createProgram(gl, XRAY_VS, xrayFragment(look));
   const xu = uniformLocations(gl, xrayProg, ['uViewProj', 'uOrigin', 'uLimit', 'uRamp']);
   const bgProg = createProgram(gl, BG_VS, BG_FS);
@@ -254,23 +266,46 @@ export function createUnderground(gl, world, look, terrain, fogView = null) {
   gl.uniform4fv(xu.uRamp, ramp);
   gl.useProgram(null);
 
-  const stats = { cutQuads: 0, cutRebuilds: 0, cutMs: 0, cutLastMs: 0, xrayRebuilds: 0, xrayMs: 0, xrayLastMs: 0, xrayQuads: 0 };
+  const stats = { cutQuads: 0, ghostQuads: 0, cutRebuilds: 0, cutMs: 0, cutLastMs: 0, xrayRebuilds: 0, xrayMs: 0, xrayLastMs: 0, xrayQuads: 0 };
 
-  // --- Cut face: one buffer, rebuilt on change. ---
-  const cutOut = createCutFaceOutput();
-  const cutVbo = gl.createBuffer();
+  // --- Cut face: one buffer, rebuilt on change. The ghost row (the row in front of the cut,
+  // drawn see-through, 0.1.01) is a second face of the same kind, built and rebuilt with it. ---
   const cutIbo = gl.createBuffer();
-  let cutIboQuads = 0, cutGpuBytes = 0;
-  const cutVao = gl.createVertexArray();
-  gl.bindVertexArray(cutVao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, cutVbo);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, CUT_VERTEX_BYTES, 0);
-  gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, CUT_VERTEX_BYTES, 12);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cutIbo);
-  gl.bindVertexArray(null);
+  let cutIboQuads = 0;
+  function makeFace() {
+    const face = { out: createCutFaceOutput(), vbo: gl.createBuffer(), vao: gl.createVertexArray(), quads: 0, gpuBytes: 0 };
+    gl.bindVertexArray(face.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, face.vbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, CUT_VERTEX_BYTES, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, CUT_VERTEX_BYTES, 12);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cutIbo);
+    gl.bindVertexArray(null);
+    return face;
+  }
+  const cutFace = makeFace(), ghostFace = makeFace();
+  const ghostCut = createCut();
   let cutKey = '', cutStamp = -1;
+  /** Builds `face` for cut `cut` and sends it to the graphics card. */
+  function buildFace(face, cut, view) {
+    buildCutFace(world, cut, view.player, face.out, view.allKnown, fogOn());
+    const quads = face.out.quads;
+    gl.bindVertexArray(null);
+    if (quads > cutIboQuads) {
+      cutIboQuads = Math.max(quads, cutIboQuads * 2, 2048);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cutIbo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, quadIndices(cutIboQuads, true), gl.STATIC_DRAW);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, face.vbo);
+    const bytes = quads * 4 * CUT_VERTEX_BYTES;
+    if (bytes > face.gpuBytes) {
+      face.gpuBytes = face.out.capacity * 4 * CUT_VERTEX_BYTES;
+      gl.bufferData(gl.ARRAY_BUFFER, face.gpuBytes, gl.DYNAMIC_DRAW);
+    }
+    if (bytes > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, face.out.u8, 0, bytes);
+    face.quads = quads;
+  }
 
   /**
    * Sum of the versions (cells, and knowledge unless everything counts as known) of the chunks
@@ -290,49 +325,80 @@ export function createUnderground(gl, world, look, terrain, fogView = null) {
     return sum;
   }
 
+  /**
+   * The cut for the ghost row of `cut`: the next row toward the camera, its face on that row's
+   * outer edge. False when the cut's row is the last one on the camera's side.
+   */
+  function ghostCutOf(cut) {
+    const t = cut.slice + cut.side, rows = cut.axis === 1 ? world.height : world.width;
+    if (t < 0 || t >= rows) return false;
+    cutFor(cut.quarter, cut.axis === 0 ? t : 0, cut.axis === 1 ? t : 0, world, ghostCut);
+    return true;
+  }
+
   function updateCutFace(view) {
     const cut = view.cut;
     const key = `${cut.axis} ${cut.side} ${cut.c} ${view.player} ${view.allKnown ? 1 : 0} ${fogOn() ? 1 : 0}`;
-    const stamp = sliceStamp(cut, view.allKnown, view.player);
+    const hasGhost = ghostCutOf(cut);
+    // The two rows are built together, when either one's chunks change (the ghost row may lie in
+    // the next row of chunks).
+    let stamp = sliceStamp(cut, view.allKnown, view.player);
+    if (hasGhost && (ghostCut.slice >> 4) !== (cut.slice >> 4)) stamp += sliceStamp(ghostCut, view.allKnown, view.player);
     if (key === cutKey && stamp === cutStamp) return;
     const t0 = performance.now();
-    buildCutFace(world, cut, view.player, cutOut, view.allKnown, fogOn());
-    const quads = cutOut.quads;
-    gl.bindVertexArray(null);
-    if (quads > cutIboQuads) {
-      cutIboQuads = Math.max(quads, cutIboQuads * 2, 2048);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cutIbo);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, quadIndices(cutIboQuads, true), gl.STATIC_DRAW);
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, cutVbo);
-    const bytes = quads * 4 * CUT_VERTEX_BYTES;
-    if (bytes > cutGpuBytes) {
-      cutGpuBytes = cutOut.capacity * 4 * CUT_VERTEX_BYTES;
-      gl.bufferData(gl.ARRAY_BUFFER, cutGpuBytes, gl.DYNAMIC_DRAW);
-    }
-    if (bytes > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, cutOut.u8, 0, bytes);
-    stats.cutQuads = quads;
+    buildFace(cutFace, cut, view);
+    if (hasGhost) buildFace(ghostFace, ghostCut, view); else ghostFace.quads = 0;
+    stats.cutQuads = cutFace.quads;
+    stats.ghostQuads = ghostFace.quads;
     cutKey = key; cutStamp = stamp;
     const ms = performance.now() - t0;
     stats.cutRebuilds++; stats.cutMs += ms; stats.cutLastMs = ms;
   }
 
-  /** The cut face: opaque, after the ground, pulled a hair toward the eye so it wins on the plane. */
-  function drawCutFace(cam, rstats, view) {
-    updateCutFace(view);
-    if (stats.cutQuads === 0) return;
+  /** Sets the cut program's uniforms for drawing `face` (alpha 1: the cut face). */
+  function faceUniforms(cam, view, alpha) {
     gl.useProgram(cutProg);
     gl.uniformMatrix4fv(cu.uViewProj, false, cam.viewProj);
     setLightUniforms(gl, cu, cam, look);
     gl.uniform2f(cu.uAlong, view.cut.axis === 1 ? 1 : 0, view.cut.axis === 1 ? 0 : 1);
+    const sh = view.cutShift || 0;
+    gl.uniform2f(cu.uShift, view.cut.axis === 0 ? sh : 0, view.cut.axis === 1 ? sh : 0);
+    gl.uniform1f(cu.uAlpha, alpha);
+    gl.uniform1f(cu.uGrid, alpha < 1 ? GHOST_GRID : 1);
+    gl.uniform1f(cu.uLift, alpha < 1 ? GHOST_LIFT : 0);
+  }
+
+  /** The cut face: opaque, after the ground, pulled a hair toward the eye so it wins on the plane. */
+  function drawCutFace(cam, rstats, view) {
+    updateCutFace(view);
+    if (cutFace.quads === 0) return;
+    faceUniforms(cam, view, 1);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(-1, -2);
-    gl.bindVertexArray(cutVao);
-    gl.drawElements(gl.TRIANGLES, stats.cutQuads * 6, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(cutFace.vao);
+    gl.drawElements(gl.TRIANGLES, cutFace.quads * 6, gl.UNSIGNED_INT, 0);
     gl.bindVertexArray(null);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     rstats.drawCalls++;
-    rstats.triangles += stats.cutQuads * 2;
+    rstats.triangles += cutFace.quads * 2;
+  }
+
+  /**
+   * The ghost row (the owner: "a row of blocks closer to the camera in a transparent view, so the
+   * player can see what's on both sides of the cutaway"): the section of the row in front of the
+   * cut, on that row's outer edge, at GHOST_ALPHA over everything behind it. Its tunnels are
+   * openings; what the player does not know is dark, as on the cut face. The workers in that row
+   * are drawn (figures.js uses the plane one tile nearer), so they show behind this veil. Blended,
+   * no depth written, after everything solid; built with the cut face (updateCutFace).
+   */
+  function drawGhostRow(cam, rstats, view) {
+    if (ghostFace.quads === 0) return;
+    faceUniforms(cam, view, GHOST_ALPHA);
+    gl.bindVertexArray(ghostFace.vao);
+    gl.drawElements(gl.TRIANGLES, ghostFace.quads * 6, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(null);
+    rstats.drawCalls++;
+    rstats.triangles += ghostFace.quads * 2;
   }
 
   // --- X-ray: one buffer per chunk, made when first needed. ---
@@ -444,5 +510,5 @@ export function createUnderground(gl, world, look, terrain, fogView = null) {
     cutKey = '';
   }
 
-  return { drawCutFace, drawXray, drawBackground, invalidate, stats, updateCutFace };
+  return { drawCutFace, drawGhostRow, drawXray, drawBackground, invalidate, stats, updateCutFace };
 }

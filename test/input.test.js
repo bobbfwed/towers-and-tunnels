@@ -67,7 +67,7 @@ test('turn, tilt and zoom keys do not throw and do not count as moving over the 
   }
 });
 
-test('the selection keys (H, T, G, Space, Escape) are left to the page: no camera move, nothing thrown', () => {
+test('the selection keys (H, G, Space, Escape) and the unused T are left to the page: no camera move, nothing thrown', () => {
   const s = makeStage();
   const g0 = { ...s.cam.goal };
   for (const code of ['KeyH', 'KeyT', 'KeyG', 'Space', 'Escape']) {

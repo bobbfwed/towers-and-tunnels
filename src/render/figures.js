@@ -58,6 +58,9 @@ import { buildFigureMesh, FIGURE_VERTEX_BYTES } from './figure-mesh.js';
 import { standHeight, floorBelow } from './standing.js';
 import { groundTop } from './ground.js';
 import { visibleTo, SEE_WORKER } from './fog.js';
+import { workerPose, POSE_CHOP, POSE_PICK, POSE_CUT, POSE_BEND, POSE_HAMMER, POSE_CRAFT, POSE_KNEEL, POSE_SHOVEL, POSE_LOAD, POSE_PULL, POSE_HANDOVER, POSE_IDLE, POSE_GUARD } from './poses.js';
+import { DIRECTIVES } from '../sim/directive-table.js';
+import { stepBase } from '../sim/scrolls.js';
 
 export const RECORD_BYTES = 48;
 
@@ -89,6 +92,16 @@ const FLASH_FADE = 3.2;    // per second: the red flash of a blow fades
 const GHOSTS = 24;         // dying figures drawn at once at most (a fixed budget)
 const GHOST_LIFE = 0.85;   // seconds a dying figure takes to tip over and fade
 const VANISH_SECONDS = 0.4; // another player's worker dissolves away this fast at the edge of sight
+const POSE_IN = 7;         // per second: a task pose eases in
+const POSE_OUT = 8;        // per second: and out, before the next one starts
+// Ten workers on one tile must not look like one (the owner, 0.1.01): each is drawn a little off
+// the middle of its tile, by a fixed amount from its slot, more to the side than along its way
+// (so a file walking out of the door goes two or three abreast), and its stride starts at its own
+// point. Not in a tunnel, where there is no room to the side.
+const SPREAD_SIDE = 0.36, SPREAD_ALONG = 0.22; // tiles, at most, either way
+const PACE_DEFAULT = 10;   // ticks a tile, when the rules give no pace of their own
+// Directive keys by id, for the poses (poses.js; a directive added later has its key too).
+const KEY_OF = (d) => (DIRECTIVES[d] ? DIRECTIVES[d].key : '');
 
 const TWO_PI = 2 * Math.PI;
 // The figure faces +y in its own space; turn t sends +y to (-sin t, cos t).
@@ -143,11 +156,17 @@ flat out vec3 vTeam;
 flat out float vFlash;
 flat out float vDie;
 flat out float vVanish;
+flat out float vSpark;
 
 // Swing about the side axis through o: a positive angle moves what hangs below o forward.
 vec3 swing(vec3 p, vec3 o, float a) {
   vec3 d = p - o; float c = cos(a), s = sin(a);
   return o + vec3(d.x, d.y * c - d.z * s, d.y * s + d.z * c);
+}
+// Turn about the upright axis through o (a guard's head looking about).
+vec3 yaw(vec3 p, vec3 o, float a) {
+  vec3 d = p - o; float c = cos(a), s = sin(a);
+  return o + vec3(d.x * c - d.y * s, d.x * s + d.y * c, d.z);
 }
 // Tip about the forward axis through o: a positive angle moves what hangs below o toward +x.
 vec3 tip(vec3 p, vec3 o, float a) {
@@ -162,11 +181,13 @@ void main() {
   int team = tf & 7;
   int loadRes = clamp(int(iPose.z * 255.0 + 0.5) - 1, 0, ${RESOURCES.length - 1});
   float carry = iPose.z > 0.002 ? 1.0 : 0.0;
-  vColour = role == 1 ? uTunic[team] : role == 2 ? uHood[team] : role == 3 ? uLoad[loadRes] : aColour.rgb;
+  // (A load part has its own colour: models.js, LOAD_SHAPES.)
+  vColour = role == 1 ? uTunic[team] : role == 2 ? uHood[team] : aColour.rgb;
   vTeam = uHood[team];
   vFlash = iFight.w;
   vDie = iDie.x;
   vVanish = iDie.y;
+  vSpark = 0.0;
   if (uSeeThrough > 0.5 && (float(team) != uPlayer || iPose.y > 0.5 || iDie.x > 0.0)) {
     // The see-through pass shows only the player's own workers above ground.
     vWorld = vec3(0.0); vLocal = vec3(0.0); vBand = 0.0; vDetail = 0.0; vUnder = 0.0;
@@ -250,11 +271,79 @@ void main() {
   lean = mix(lean, 0.04 + 0.2 * hitOut, fk);
   roll = mix(roll, (wcode == 2 ? 0.1 : 0.05) * (hitOut - 0.5), fk);
 
+  // The task poses (poses.js): one per record (iDie.z) with its weight (iDie.w), faded out while
+  // the worker walks, digs, falls, drowns or fights. Each is a few angles from the time; the
+  // tool is brought into the stroke for the working ones, and a smith's blow strikes a spark.
+  int pose = int(iDie.z * 255.0 + 0.5);
+  float pk = iDie.w * (1.0 - gait) * (1.0 - max(dig, max(fall, drown))) * (1.0 - fk);
+  float headYaw = 0.0, poseTool = 0.0;
+  if (pose > 0 && pk > 0.002) {
+    float pL = 0.0, pR = 0.0, aL = 0.0, aR = 0.0, pSpread = 0.07, pLean = 0.0, pRoll = 0.0, pNod = 0.0, pDz = 0.0;
+    if (pose == ${POSE_CHOP}) {
+      // An axe swung from over the shoulder, across: both hands on the haft, a twist of the body.
+      float s1 = fract(t * 1.5), u = s1 < 0.65 ? smoothstep(0.0, 0.65, s1) : 1.0 - smoothstep(0.65, 0.8, s1);
+      aL = mix(0.55, 2.2, u); aR = mix(0.5, 2.35, u); pSpread = -0.14; pRoll = 0.14 * (u - 0.5);
+      pLean = 0.2 - 0.12 * u; pL = 0.2; pR = -0.2; poseTool = 1.0;
+    } else if (pose == ${POSE_PICK}) {
+      float s1 = fract(t * 1.7), u = s1 < 0.7 ? smoothstep(0.0, 0.7, s1) : 1.0 - smoothstep(0.7, 0.86, s1);
+      aL = mix(0.25, 2.85, u); aR = aL; pSpread = -0.04; pLean = 0.34 - 0.3 * u; pL = 0.2; pR = -0.24; pDz = -0.04;
+      poseTool = 1.0;
+    } else if (pose == ${POSE_CUT}) {
+      // Bent low over the crop, the right hand cutting to and fro.
+      aR = 0.95 + 0.4 * sin(t * 7.0); aL = 0.75; pLean = 0.72; pL = 0.38; pR = -0.12; pDz = -0.07; pSpread = 0.12;
+    } else if (pose == ${POSE_BEND}) {
+      // Down to the ground and up again, about once a second and a half.
+      float b = 0.5 - 0.5 * cos(t * 4.2);
+      aL = 0.45 + 0.75 * b; aR = aL; pLean = 0.12 + 0.68 * b; pL = 0.16 * b; pR = -0.16 * b; pDz = -0.06 * b; pSpread = 0.0;
+    } else if (pose == ${POSE_HAMMER} || pose == ${POSE_CRAFT}) {
+      // The right arm hammering, the left holding the work.
+      float r = pose == ${POSE_CRAFT} ? 3.0 : 2.6;
+      float s1 = fract(t * r), u = s1 < 0.6 ? smoothstep(0.0, 0.6, s1) : 1.0 - smoothstep(0.6, 0.72, s1);
+      aR = mix(0.75, 2.55, u); aL = pose == ${POSE_CRAFT} ? 1.15 : 0.9; pLean = 0.24; pL = 0.15; pR = -0.15;
+      poseTool = 1.0;
+      if (pose == ${POSE_CRAFT}) vSpark = step(0.69, s1) * (1.0 - smoothstep(0.69, 0.95, s1)) * pk;
+    } else if (pose == ${POSE_KNEEL}) {
+      // Down on one knee, pounding the ground with both hands on the tool.
+      float s1 = fract(t * 2.2), u = s1 < 0.6 ? smoothstep(0.0, 0.6, s1) : 1.0 - smoothstep(0.6, 0.75, s1);
+      pL = 1.25; pR = -0.95; pDz = -0.3; aL = mix(0.55, 1.9, u); aR = aL; pLean = 0.45; pSpread = -0.06; poseTool = 1.0;
+    } else if (pose == ${POSE_SHOVEL}) {
+      // A spade driven in, then the earth thrown back.
+      float s1 = fract(t * 1.2);
+      aL = s1 < 0.5 ? mix(1.5, 0.45, s1 * 2.0) : mix(0.45, 1.9, (s1 - 0.5) * 2.0); aR = aL;
+      pLean = 0.35 + 0.18 * sin(s1 * 6.2832); pL = 0.25; pR = -0.2; pSpread = -0.05; poseTool = 1.0;
+    } else if (pose == ${POSE_LOAD}) {
+      // Lifting the load up and forward into the weapon.
+      float u = 0.5 - 0.5 * cos(t * 3.0);
+      aL = mix(1.0, 2.15, u); aR = aL; pLean = mix(0.1, -0.12, u); pDz = 0.03 * u; pSpread = 0.0;
+    } else if (pose == ${POSE_PULL}) {
+      // The crew: both hands forward on a rope, leaning back on each pull.
+      float u = 0.5 - 0.5 * cos(t * 2.4);
+      aL = mix(1.35, 0.75, u); aR = aL; pLean = mix(0.12, -0.3, u); pL = 0.3; pR = -0.3; pSpread = 0.0;
+    } else if (pose == ${POSE_HANDOVER}) {
+      // An arm held out with the orders; a small bow.
+      aR = 1.45 + 0.06 * sin(t * 3.0); aL = 0.12; pLean = 0.14; pNod = -0.12;
+    } else if (pose == ${POSE_IDLE}) {
+      // A small shift of weight from foot to foot.
+      float w = sin(t * 1.1);
+      pRoll = 0.06 * w; pL = 0.05 * w; pR = -0.05 * w; aL = 0.08 + 0.06 * sin(t * 0.9); aR = 0.08 - 0.06 * sin(t * 0.9); pDz = -0.012 * abs(w);
+    } else if (pose == ${POSE_GUARD}) {
+      // Ready: the weapon arm up, feet apart, looking about now and then.
+      aL = 0.95; aR = 0.35; pLean = 0.06; pL = 0.22; pR = -0.18;
+      headYaw = 0.6 * clamp(sin(t * 0.55) * 2.2, -1.0, 1.0);
+    }
+    legL = mix(legL, pL, pk); legR = mix(legR, pR, pk);
+    armL = mix(armL, aL, pk); armR = mix(armR, aR, pk);
+    spread = mix(spread, pSpread, pk); lean = mix(lean, pLean, pk);
+    roll = mix(roll, pRoll, pk); nod = mix(nod, pNod, pk); dz = mix(dz, pDz, pk);
+    headYaw *= pk; poseTool *= pk;
+  }
+  float use = max(dig, poseTool); // the tool in the stroke: digging, or a working pose
+
   vec3 p = aPos;
   // The pick shrinks into the shoulder when the worker is not digging; the box into the chest
   // when it carries nothing (or is digging, falling or drowning).
   if (uTool > 0.5) {
-    if (role == 3) p = ${v3(LOAD_ANCHOR)} + (p - ${v3(LOAD_ANCHOR)}) * carry * (1.0 - max(dig, max(fall, drown)));
+    if (role == 3) p = ${v3(LOAD_ANCHOR)} + (p - ${v3(LOAD_ANCHOR)}) * carry * (band == loadRes ? 1.0 : 0.0) * (1.0 - max(dig, max(fall, drown)));
     else if (part == 4) {
       // The hand weapon (band 1 the spear's parts, band 2 the sword's), shown by the weapon held.
       // Turned about the left hand: a spear carried upright and levelled at the foe in a fight
@@ -271,13 +360,13 @@ void main() {
       int tk = code > 0 ? (code - 1) / 3 : -1;
       int tt = code > 0 ? code - 1 - tk * 3 : 0;
       float hold = code > 0 ? 1.0 : 0.0;
-      float show = band == 4 ? dig * (1.0 - hold) : band == 5 ? (tk == 0 ? 1.0 : 0.0)
-        : band == 6 ? (tk == 1 ? 1.0 : 0.0) : max(dig, hold);
+      float show = band == 4 ? use * (1.0 - hold) : band == 5 ? (tk == 0 ? 1.0 : 0.0)
+        : band == 6 ? (tk == 1 ? 1.0 : 0.0) : max(use, hold);
       show *= 1.0 - max(fall, drown);
       if (band == 5 || band == 6) vColour = uTier[clamp(tt, 0, 2)];
       // Held upright in the hand while not digging; brought down into the stroke while digging.
       // Held upright beside the right arm (outside the body) while not digging.
-      p = swing(p, ${v3(PICK.hand)}, 1.45 * (1.0 - dig)) + ${v3(PICK.holdShift)} * (1.0 - dig);
+      p = swing(p, ${v3(PICK.hand)}, 1.45 * (1.0 - use)) + ${v3(PICK.holdShift)} * (1.0 - use);
       p = ${v3(J.armR)} + (p - ${v3(J.armR)}) * show;
     }
   }
@@ -285,7 +374,7 @@ void main() {
   else if (part == 3) p = swing(p, ${v3(J.legR)}, legR);
   else if (part == 4) p = swing(tip(p, ${v3(J.armL)}, spread), ${v3(J.armL)}, armL);
   else if (part == 5) p = swing(tip(p, ${v3(J.armR)}, -spread), ${v3(J.armR)}, armR);
-  else if (part == 1) p = swing(p, ${v3(J.neck)}, nod);
+  else if (part == 1) p = yaw(swing(p, ${v3(J.neck)}, nod), ${v3(J.neck)}, headYaw);
   // The upper body (everything but the legs) leans about the hips; a negative swing moves
   // what is above the joint forward.
   if (part != 2 && part != 3) p = swing(p, ${v3(J.hip)}, -lean);
@@ -322,6 +411,7 @@ flat in vec3 vTeam;
 flat in float vFlash;
 flat in float vDie;
 flat in float vVanish;
+flat in float vSpark;
 uniform float uSeeThrough;
 uniform float uTool;
 out vec4 outColour;
@@ -350,6 +440,8 @@ void main() {
   }
   // Struck: a red flash, fading.
   col = mix(col, vec3(1.0, 0.36, 0.3), vFlash * 0.8);
+  // A smith's blow: the tool flashes hot for a moment (no extra drawing at all).
+  if (uTool > 0.5) col = mix(col, vec3(1.0, 0.82, 0.35) * 1.6, vSpark);
   vec3 n = flatNormal(vWorld);
   // A touch brighter than the world, so the small figures read against the ground.
   vec3 c = (lit(col, n) * 1.06 + 0.015 + vFlash * 0.12) * dim;
@@ -428,8 +520,10 @@ uniform vec3 uTunic[8];
 uniform vec3 uEye;
 uniform vec2 uFog;
 uniform vec3 uHaze;
+uniform vec3 uLoad[${RESOURCES.length}];
 out vec2 vPx;          // position inside the pin in CSS pixels, 0 at its point
 flat out vec3 vColour;
+flat out vec4 vLoad;   // a loaded worker's pin shows a dot of the resource's colour (a = 1)
 out float vAlpha;
 ${VIEW_GLSL}
 void main() {
@@ -437,6 +531,7 @@ void main() {
   float k = figureShare(clipMid);
   int team = int(iFlags.x * 255.0 + 0.5) & 7;
   vColour = uTunic[team];
+  vLoad = iPose.z > 0.002 ? vec4(uLoad[clamp(int(iPose.z * 255.0 + 0.5) - 1, 0, ${RESOURCES.length - 1})], 1.0) : vec4(0.0);
   // Lost in the haze, a pin pales toward the haze colour like everything else, but stays solid.
   float fog = smoothstep(uFog.x, uFog.y, length(uEye - iPlace.xyz));
   vColour = mix(vColour, uHaze, fog * 0.6);
@@ -462,6 +557,7 @@ const PIN_FS = `#version 300 es
 precision highp float;
 in vec2 vPx;
 flat in vec3 vColour;
+flat in vec4 vLoad;
 in float vAlpha;
 out vec4 outColour;
 void main() {
@@ -479,6 +575,13 @@ void main() {
   vec3 col = mix(vColour * 1.12 + 0.06, vColour * 0.55, smoothstep(-1.6, -0.9, d));
   float spot = length(vPx - c - vec2(-r * 0.32, r * 0.3));
   col = mix(col, vec3(1.0), (1.0 - smoothstep(0.6, 1.6, spot)) * 0.55);
+  // Carrying: a dot of the load's colour in the head, with a dark ring, so a loaded worker far
+  // off is told from an empty one.
+  if (vLoad.a > 0.5) {
+    float dd = length(vPx - c);
+    col = mix(col, vec3(0.08), 1.0 - smoothstep(r * 0.66 - 0.4, r * 0.66 + 0.4, dd));
+    col = mix(col, vLoad.rgb, 1.0 - smoothstep(r * 0.5 - 0.4, r * 0.5 + 0.4, dd));
+  }
   outColour = vec4(col, inside * vAlpha);
 }`;
 
@@ -524,8 +627,9 @@ export function createFigureLayer(gl, world, look, fv = null) {
       gl.uniform2f(u.uShadowShift, -sun[0] * sunFlat, -sun[1] * sunFlat);
     });
   const pinProgs = createVariants(gl, PIN_VS, PIN_FS,
-    ['uViewProj', 'uPxPerUnit', 'uPinNdc', 'uTunic', 'uEye', 'uFog', 'uHaze'], (p, u) => {
+    ['uViewProj', 'uPxPerUnit', 'uPinNdc', 'uTunic', 'uEye', 'uFog', 'uHaze', 'uLoad'], (p, u) => {
       gl.uniform3fv(u.uTunic, pinColours);
+      gl.uniform3fv(u.uLoad, loads);
       gl.uniform3f(u.uHaze, look.haze[0] / 255, look.haze[1] / 255, look.haze[2] / 255);
     });
   const { program: figProg, u: fu } = figProgs.get(VARIANT_PLAIN);
@@ -636,7 +740,7 @@ export function createFigureLayer(gl, world, look, fv = null) {
 
   // The smoothed drawing state of every worker slot.
   let slots = 0;
-  let dx, dy, dz, turn, phase, gait, fall, drown, digging, seen, genSeen;
+  let dx, dy, dz, turn, phase, gait, fall, drown, digging, seen, genSeen, poseId, poseAmt;
   let fightK, flash, lastHealth, lastTeam, lastWeapon, vanish;
   function growSlots(n) {
     const grow = (Old, T) => { const a = new T(n); if (Old) a.set(Old); return a; };
@@ -645,6 +749,7 @@ export function createFigureLayer(gl, world, look, fv = null) {
     turn = grow(turn, Float32Array); phase = grow(phase, Float32Array);
     gait = grow(gait, Float32Array); fall = grow(fall, Float32Array); drown = grow(drown, Float32Array);
     digging = grow(digging, Float32Array);
+    poseId = grow(poseId, Uint8Array); poseAmt = grow(poseAmt, Float32Array);
     seen = grow(seen, Uint8Array);
     genSeen = grow(genSeen, Uint16Array);
     fightK = grow(fightK, Float32Array); flash = grow(flash, Float32Array);
@@ -688,6 +793,7 @@ export function createFigureLayer(gl, world, look, fv = null) {
     const maxStep = MAX_SPEED * dt, zStep = Z_SPEED * dt;
     const turnK = 1 - Math.exp(-TURN_RATE * dt), gaitK = 1 - Math.exp(-GAIT_RATE * dt);
     const poseK = 1 - Math.exp(-POSE_RATE * dt);
+    const poseInK = 1 - Math.exp(-POSE_IN * dt), poseOutStep = POSE_OUT * dt;
     const fightRate = 1 - Math.exp(-FIGHT_RATE * dt), flashFade = FLASH_FADE * dt;
     const fogOn = !!(fv && fv.on), vanishStep = dt / VANISH_SECONDS;
     const foe = ws.foe, fightState = ws.fight, health = ws.health, crewOf = ws.crewOf, en = world.engines;
@@ -741,6 +847,15 @@ export function createFigureLayer(gl, world, look, fv = null) {
           P[0] += Math.cos(a) * r; P[1] += Math.sin(a) * r;
         }
       }
+      // Spread out on a shared tile (SPREAD_SIDE), turned with its way; not underground, not
+      // waiting at the door (spread out there already), not as crew.
+      const hsh = Math.imul(i + 1, 2654435761) >>> 0;
+      if (ws.idle[i] === 0 && cw < 0 && ws.state[i] !== W_DIG && groundTop(world, ws.y[i] * W + ws.x[i]) <= ws.z[i]) {
+        const d = ws.dir[i] & 7, fxd = DIR_DX[d], fyd = DIR_DY[d], fl = Math.hypot(fxd, fyd) || 1;
+        // (An even spread over the slots, the plastic-number sequence: neighbours in the crowd differ.)
+        const side = ((i * 0.7548777) % 1 - 0.5) * 2 * SPREAD_SIDE, along = ((i * 0.5698403 + 0.5) % 1 - 0.5) * 2 * SPREAD_ALONG;
+        P[0] += (fxd * along - fyd * side) / fl; P[1] += (fyd * along + fxd * side) / fl;
+      }
       let target = TURN_OF_DIR[ws.dir[i]];
       // It faces its foe while it fights, and its weapon while it serves as crew.
       // Striking a door, a wall, a hut or a weapon (Attack) is drawn as trading blows too.
@@ -769,7 +884,8 @@ export function createFigureLayer(gl, world, look, fv = null) {
       let snapZ = false;
       if (seen[i] === 0 || d2 > SNAP * SNAP) {
         x = P[0]; y = P[1];
-        turn[i] = target; phase[i] = 0; gait[i] = 0;
+        turn[i] = target; phase[i] = ((hsh >>> 16) & 1023) / 1023 * TWO_PI; gait[i] = 0;
+        poseId[i] = 0; poseAmt[i] = 0;
         fall[i] = st === W_FALL ? 1 : 0; drown[i] = st === W_DROWN ? 1 : 0;
         digging[i] = st === W_DIG ? 1 : 0;
         fightK[i] = fs === FIGHT_STRIKE ? 1 : fs !== FIGHT_NONE ? 0.6 : 0;
@@ -780,7 +896,10 @@ export function createFigureLayer(gl, world, look, fv = null) {
         let moved;
         if (d2 > maxStep * maxStep) { const d = Math.sqrt(d2); x += ox * maxStep / d; y += oy * maxStep / d; moved = maxStep; }
         else { x = P[0]; y = P[1]; moved = Math.sqrt(d2); }
-        let ph = phase[i] + moved * STRIDE;
+        // A slower walker (more ticks a tile) takes shorter steps, a quicker one longer.
+        const pace = ws.pace ? ws.pace[i] : PACE_DEFAULT;
+        const k = pace > 0 ? Math.min(1.4, Math.max(0.7, pace / PACE_DEFAULT)) : 1;
+        let ph = phase[i] + moved * STRIDE * k;
         if (ph > TWO_PI) ph -= TWO_PI;
         phase[i] = ph;
         // Turn the short way; a full about-turn goes left or right by the slot number.
@@ -867,7 +986,26 @@ export function createFigureLayer(gl, world, look, fv = null) {
       const bt = fs === FIGHT_STRIKE ? (attacking && fightState[i] === FIGHT_NONE ? ws.actTimer[i] : ws.blowTimer[i]) - alpha : 0;
       ru8[ob + 10] = bt > 0 ? Math.min(255, (bt / BLOW_TICKS) * 255) : 0;
       ru8[ob + 11] = flash[i] * 255;
-      ru8[ob + 12] = 0; ru8[ob + 13] = vanish[i] * 255; ru8[ob + 14] = 0; ru8[ob + 15] = 0;
+      ru8[ob + 12] = 0; ru8[ob + 13] = vanish[i] * 255;
+      // The task pose (poses.js): what its action, or its step while it stands, looks like. A
+      // new pose waits until the old one has eased out.
+      let want = 0;
+      {
+        const a = ws.action[i];
+        let key = '';
+        const sl = ws.scroll[i];
+        if (sl >= 0 && ws.homeWhy[i] === 0 && ws.idle[i] === 0) {
+          const sc = world.scrolls[sl];
+          if (sc && ws.step[i] < sc.len[ws.list[i]]) key = KEY_OF(sc.steps[stepBase(ws.list[i], ws.step[i])]);
+        }
+        const objT = a !== 0 && ws.actTarget[i] >= 0 && ws.actTarget[i] < world.objects.count ? world.objects.type[ws.actTarget[i]] : 0;
+        const crew = cw >= 0 && cw < en.count && en.state[cw] === ENGINE_READY;
+        want = ws.idle[i] !== 0 ? POSE_IDLE : workerPose(a, objT, key, st === W_WALK && ws.moveTicks[i] > 0, crew);
+      }
+      if (want === poseId[i]) poseAmt[i] += (1 - poseAmt[i]) * poseInK;
+      else if (poseAmt[i] > 0.04) poseAmt[i] = Math.max(0, poseAmt[i] - poseOutStep);
+      else { poseId[i] = want; poseAmt[i] = 0; }
+      ru8[ob + 14] = poseId[i]; ru8[ob + 15] = poseAmt[i] * 255;
       n++;
     }
     lastCount = ws.count;
@@ -928,6 +1066,15 @@ export function createFigureLayer(gl, world, look, fv = null) {
     stats.ms = performance.now() - t0;
   }
 
+  /**
+   * In the cutaway the figures (and their pins) are cut one tile nearer the camera than the
+   * ground: the workers in the ghost row in front of the cut face are drawn, behind its veil
+   * (renderer.js, underground.js). Their blob shadows keep the cut's own plane.
+   */
+  function figurePlane(u, view) {
+    if (u.uCut && view.figurePlane) gl.uniform4fv(u.uCut, view.figurePlane);
+  }
+
   /** The figures themselves: opaque, with the ground's depth. view: see renderer.js. */
   function drawFigures(cam, time, rstats, view = null) {
     if (figureCount === 0) return;
@@ -937,7 +1084,7 @@ export function createFigureLayer(gl, world, look, fv = null) {
     gl.uniform1f(fu.uPxPerUnit, pxPerUnit);
     gl.uniform1f(fu.uTime, time);
     setLightUniforms(gl, fu, cam, look);
-    if (view && view.variant !== VARIANT_PLAIN) setViewUniforms(gl, fu, view);
+    if (view && view.variant !== VARIANT_PLAIN) { setViewUniforms(gl, fu, view); figurePlane(fu, view); }
     gl.bindVertexArray(figVao);
     gl.drawElementsInstanced(gl.TRIANGLES, MESH.indices.length, gl.UNSIGNED_SHORT, 0, figureCount);
     gl.bindVertexArray(null);
@@ -971,7 +1118,7 @@ export function createFigureLayer(gl, world, look, fv = null) {
     gl.uniform1f(fu.uSeeThrough, 1);
     gl.uniform1f(fu.uPlayer, player);
     gl.uniform3f(fu.uEye, cam.eye[0], cam.eye[1], cam.eye[2]);
-    if (view.variant !== VARIANT_PLAIN) setViewUniforms(gl, fu, view);
+    if (view.variant !== VARIANT_PLAIN) { setViewUniforms(gl, fu, view); figurePlane(fu, view); }
     gl.depthFunc(gl.GREATER);
     gl.bindVertexArray(figVao);
     gl.drawElementsInstanced(gl.TRIANGLES, MESH.indices.length, gl.UNSIGNED_SHORT, 0, figureCount);
@@ -1007,7 +1154,7 @@ export function createFigureLayer(gl, world, look, fv = null) {
     if (pinCount === 0) return;
     const { program: pp, u: pu } = view ? pinProgs.get(view.variant) : pinProgs.get(VARIANT_PLAIN);
     gl.useProgram(pp);
-    if (view && view.variant !== VARIANT_PLAIN) setViewUniforms(gl, pu, view);
+    if (view && view.variant !== VARIANT_PLAIN) { setViewUniforms(gl, pu, view); figurePlane(pu, view); }
     gl.uniformMatrix4fv(pu.uViewProj, false, cam.viewProj);
     gl.uniform1f(pu.uPxPerUnit, pxPerUnit);
     gl.uniform2f(pu.uPinNdc, (2 * PIN_W) / cssWidth, (2 * PIN_H) / cssHeight);

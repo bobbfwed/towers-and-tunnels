@@ -38,11 +38,12 @@
 import {
   LEVELS, MATERIALS, W_NONE, W_WALK, W_FALL, W_DIG, DIG_NONE, DIG_UP, FALL_TICKS_PER_LEVEL,
   MAX_STEPS, LISTS, TOOL_NONE, DOOR, PUSH_UP_LEVELS, WORKER_HEALTH, WEAPON_HANDS, TRAIL_MAX,
-  DIR_OPPOSITE,
+  DIR_OPPOSITE, EV_DIED, WHY_NONE, WHY_DIED_CRUSHED,
 } from './constants.js';
 import { markKnownByWorker, KNOWN_NOWHERE } from './known.js';
 import { releaseScroll } from './scrolls.js';
 import { doorBlocks } from './piece-store.js';
+import { logEvent } from './events.js';
 
 const WORKERS_START = 256; // first capacity; doubles when full
 // Handles keep the slot in the low 16 bits, so there can be at most this many slots, and the
@@ -225,6 +226,21 @@ export function createWorkers(capacity = WORKERS_START) {
     trailLen: new Uint16Array(capacity),  // how many steps it remembers (0..TRAIL_MAX)
     handBlows: new Uint8Array(capacity),  // blows with bare hands at wooden pieces since the last
                                           //   one that landed (one in HAND_WEAPONS[0].pieceEvery)
+
+    // --- keep archers (0.1.01, archers.js) ---
+    inKeep: new Uint8Array(capacity),     // 0: on the map; k + 1: inside the keep of world.castles[k]
+                                          //   (off the map: nothing strikes, shoots, crushes it)
+    keepSince: new Int32Array(capacity),  // the tick it went into the keep (the first in is the
+                                          //   first a siege hit fells); 0 when not inside
+
+    // --- the event log (0.1.01, events.js): its last trouble, for the selection line; never read
+    // by the rules and not in the checksum ---
+    troubleKind: new Uint8Array(capacity), // EV_STEP_END or EV_GAVE_UP; 0: none yet
+    troubleWhy: new Uint8Array(capacity),  // WHY_*
+    troubleAt: new Int32Array(capacity).fill(-1), // the tile (y * width + x), -1 for none
+    troubleTick: new Int32Array(capacity).fill(-1), // when it was last written to the log
+    troubleSeen: new Uint16Array(capacity), // the reasons last logged (low byte) and before (high byte)
+    blockWhy: new Uint8Array(capacity),    // what blocked its last step (WHY_WALL, WHY_STEP_HIGH...)
   };
 }
 
@@ -270,7 +286,8 @@ const FIELDS = ['state', 'owner', 'dir', 'x', 'y', 'z', 'tx', 'ty', 'tz', 'moveT
   'loadRes', 'loadAmount', 'halted', 'idle', 'homeward', 'stuckTimer', 'pacing', 'repeat',
   'toolKind', 'toolTier', 'toolUses', 'seekKind', 'seekAt', 'seekMiss', 'aimDir',
   'health', 'weapon', 'weaponBlows', 'foe', 'fight', 'blowTimer', 'post', 'crewOf', 'crewShots',
-  'homeWhy', 'homeCompass', 'resumeList', 'trail', 'trailHead', 'trailLen', 'handBlows'];
+  'homeWhy', 'homeCompass', 'resumeList', 'trail', 'trailHead', 'trailLen', 'handBlows',
+  'inKeep', 'keepSince', 'troubleKind', 'troubleWhy', 'troubleAt', 'troubleTick', 'troubleSeen', 'blockWhy'];
 
 
 /** A full independent copy of a worker store (for cloneWorld). */
@@ -313,6 +330,8 @@ function resetMind(ws, i) {
   ws.foe[i] = NO_FOE; ws.fight[i] = FIGHT_NONE; ws.blowTimer[i] = 0; ws.post[i] = -1;
   ws.crewOf[i] = -1; ws.crewShots[i] = 0;
   ws.homeWhy[i] = HOME_NONE; ws.homeCompass[i] = 0; ws.resumeList[i] = 0; ws.handBlows[i] = 0;
+  ws.inKeep[i] = 0; ws.keepSince[i] = 0;
+  ws.troubleKind[i] = 0; ws.troubleWhy[i] = 0; ws.troubleAt[i] = -1; ws.troubleTick[i] = -1; ws.troubleSeen[i] = 0; ws.blockWhy[i] = 0;
   clearTrail(ws, i);
 }
 
@@ -396,7 +415,7 @@ export function dropUnsupported(world, x, y, before) {
   const b = (y * world.width + x) * LEVELS;
   for (let j = 0; j < before; j++) {
     const s = ws.state[j];
-    if (s === W_NONE || s === W_FALL || ws.x[j] !== x || ws.y[j] !== y) continue;
+    if (s === W_NONE || s === W_FALL || ws.x[j] !== x || ws.y[j] !== y || ws.inKeep[j] !== 0) continue;
     if (isSolidCell(cells[b + ws.z[j] - 1])) continue;
     if (s === W_DIG) abandonWorkerDig(world, j);
     ws.state[j] = W_FALL;
@@ -430,13 +449,14 @@ export function settleWorkersAt(world, x, y) {
   const b = (y * world.width + x) * LEVELS;
   for (let j = 0; j < ws.count; j++) {
     const s = ws.state[j];
-    if (s === W_NONE || ws.x[j] !== x || ws.y[j] !== y) continue;
+    // An archer inside a keep is off the map: cells changing there do not touch it.
+    if (s === W_NONE || ws.x[j] !== x || ws.y[j] !== y || ws.inKeep[j] !== 0) continue;
     const owner = ws.owner[j];
     let z = ws.z[j];
     if (solidFor(world, b, z, owner) || solidFor(world, b, z + 1, owner)) {
       let f = z + 1;
       while (f <= z + PUSH_UP_LEVELS && f < LEVELS && (solidFor(world, b, f, owner) || solidFor(world, b, f + 1, owner))) f++;
-      if (f > z + PUSH_UP_LEVELS || f >= LEVELS) { killWorker(world, j); continue; }
+      if (f > z + PUSH_UP_LEVELS || f >= LEVELS) { killWorker(world, j, WHY_DIED_CRUSHED); continue; }
       if (s === W_DIG) abandonWorkerDig(world, j);
       ws.z[j] = f;
       ws.tx[j] = x; ws.ty[j] = y; ws.tz[j] = f;
@@ -454,10 +474,11 @@ export function settleWorkersAt(world, x, y) {
   }
 }
 
-/** Frees the slot of worker i. Returns true if it was alive. */
-export function killWorker(world, i) {
+/** Frees the slot of worker i (how: WHY_DIED_*, for the event log). Returns true if it was alive. */
+export function killWorker(world, i, how = WHY_NONE) {
   const ws = world.workers;
   if (i < 0 || i >= ws.count || ws.state[i] === W_NONE) return false;
+  logEvent(world, EV_DIED, how, i, 0, -1, -1, 0, 0);
   // Its scroll loses a follower (a custom scroll with none left goes).
   if (ws.scroll[i] >= 0) releaseScroll(world, ws.scroll[i]);
   ws.state[i] = W_NONE;

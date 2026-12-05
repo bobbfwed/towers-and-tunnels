@@ -271,12 +271,22 @@ async function main() {
   }
   await check('a tap on a castle wall does not select a worker behind it', async () => js(`(async () => {
     const T = __tt, W = T.world, c = W.castles[0], wk = await import('/src/sim/workers.js');
-    // A worker of ours just inside the north wall, the camera outside looking at the wall's face.
+    // A worker of ours just inside a wall away from the gate, the camera outside looking at the
+    // wall's face. (Castles are no longer mirror images, so the wall is found, not assumed.)
     const pc = W.pieces; let s = -1;
-    for (let k = 0; k < pc.count; k++) if (pc.castle[k] === 0 && pc.kind[k] === 2 && pc.sx[k] === 4 && pc.y[k] < c.y) { s = k; break; }
-    const x = pc.x[s] + 2, y = pc.y[s] + 1;
+    for (let k = 0; k < pc.count; k++) {
+      if (pc.castle[k] !== 0 || pc.kind[k] !== 2 || pc.state[k] !== 1) continue;
+      const mx = pc.x[k] + pc.sx[k] / 2, my = pc.y[k] + pc.sy[k] / 2;
+      if (Math.hypot(mx - c.gateX, my - c.gateY) < 7) continue;
+      s = k; break;
+    }
+    const mx = pc.x[s] + pc.sx[s] / 2, my = pc.y[s] + pc.sy[s] / 2;
+    const along = pc.sx[s] >= pc.sy[s];          // the wall runs east-west
+    const ox = along ? 0 : Math.sign(mx - c.x), oy = along ? Math.sign(my - c.y) : 0; // outward
+    const x = Math.floor(mx - ox * 1.5), y = Math.floor(my - oy * 1.5);
     const i = wk.spawnWorker(W, 0, x, y, 2);
-    T.setCamera({ x: x + 0.5, y: y - 3, distance: 18, turn: 0, tilt: 25 }); await T.frames(4);
+    const turn = Math.atan2(-ox, oy) * 180 / Math.PI;
+    T.setCamera({ x: x + 0.5 + ox * 4, y: y + 0.5 + oy * 4, distance: 18, turn, tilt: 25 }); await T.frames(4);
     window.__wallWorker = i;
     return true;
   })()`).then(async () => {
@@ -285,6 +295,9 @@ async function main() {
     const hidden = p === null;
     if (p) await click(p[0], p[1]);
     const ok = !(await js('__tt.selected.includes(window.__wallWorker)'));
+    // (It goes again: later checks look for a worker standing apart on screen, and this one,
+    // behind a wall, cannot take a card dropped on it.)
+    await js('(async () => { const wk = await import("/src/sim/workers.js"); wk.killWorker(__tt.world, window.__wallWorker); await __tt.frames(2); })()');
     return { ok, note: hidden ? 'worker not drawn on screen at all' : '' };
   }));
   await check('a tap on empty ground clears the selection', async () => {
@@ -301,12 +314,27 @@ async function main() {
   const halted = () => js(`!!__tt.world.workers.halted[${w[0]}]`);
   if (!touch) {
     await check('key H halts, H again resumes', async () => { await js(`__tt.select([${w[0]}])`); await key('KeyH', 'h'); const a = await halted(); await key('KeyH', 'h'); return a && !(await halted()); });
-    await check('key T turns round', async () => { const d = await js(`__tt.world.workers.dir[${w[0]}]`); await key('KeyT', 't'); return (await js(`__tt.world.workers.dir[${w[0]}]`)) === ((d + 4) & 7); });
-    await check('key G sends home', async () => { await key('KeyG', 'g'); const r = await js(`__tt.world.workers.homing[${w[0]}]`); await js(`__tt.issue({ t: 'quick', p: 0, workers: [__tt.world.workers.gen[${w[0]}] * 65536 + ${w[0]}], order: 'resume' })`); return r === 2; });
+    // "Turn around" is no longer offered (the owner, 2026-12-05): T does nothing to a worker.
+    await check('key T gives no order (Turn around was removed)', async () => { const d = await js(`[__tt.world.workers.dir[${w[0]}], __tt.world.workers.homing[${w[0]}]].join()`); await key('KeyT', 't'); return (await js(`[__tt.world.workers.dir[${w[0]}], __tt.world.workers.homing[${w[0]}]].join()`)) === d; });
+    // (0.1.01: Go home ends the round: the worker walks home as at the end of a round, not halted.)
+    await check('key G sends home', async () => { await key('KeyG', 'g'); const r = await js(`[__tt.world.workers.homeWhy[${w[0]}], __tt.world.workers.halted[${w[0]}]]`); return { ok: r[0] !== 0 && r[1] === 0, note: `walking home for reason ${r[0]}, halted ${r[1]}` }; });
   }
   await check('the Halt button halts, Resume resumes', async () => { await js(`__tt.select([${w[0]}])`); await frames(3); await press('.sel-orders [data-order="halt"]'); const a = await halted(); await press('.sel-orders [data-order="halt"]'); return a && !(await halted()); });
-  await check('the Turn button turns round', async () => { const d = await js(`__tt.world.workers.dir[${w[0]}]`); await press('.sel-orders [data-order="turn"]'); return (await js(`__tt.world.workers.dir[${w[0]}]`)) === ((d + 4) & 7); });
-  await check('the Home button sends home', async () => { await press('.sel-orders [data-order="home"]'); const r = await js(`__tt.world.workers.homing[${w[0]}]`); await press('.sel-orders [data-order="halt"]'); await press('.sel-orders [data-order="halt"]'); return r === 2; });
+  await check('the quick orders are Halt and Home only, on one line', async () => {
+    const o = await js('(() => { const bs = [...document.querySelectorAll(".sel-orders button")].filter((b) => b.offsetParent); const tops = new Set(bs.map((b) => Math.round(b.getBoundingClientRect().top))); return { orders: bs.map((b) => b.dataset.order).join(), rows: tops.size }; })()');
+    return { ok: o.orders === 'halt,home' && o.rows === 1, note: JSON.stringify(o) };
+  });
+  // 0.1.01: Go home ends the round; the worker walks home, unloads and starts again by itself
+  // (it is not left halted at home). Its hint says so.
+  await check('Go home: its hint, and the worker is not left halted at home', async () => {
+    const hint = await js('document.querySelector(".sel-orders [data-order=home]").title');
+    await js(`__tt.select([${w[0]}])`); await frames(2);
+    await press('.sel-orders [data-order="home"]');
+    await js('__tt.runTicks(900)'); await frames(2);
+    const st = await js(`({ halted: !!__tt.world.workers.halted[${w[0]}], homing: __tt.world.workers.homing[${w[0]}], alive: __tt.list().some((x) => x.slot === ${w[0]}) })`);
+    return { ok: hint.startsWith('Go home: ends the round now.') && st.alive && !st.halted, note: `${JSON.stringify(st)} "${hint}"` };
+  });
+  await check('the Home button sends home', async () => { await js(`__tt.select([${w[0]}])`); await frames(2); await press('.sel-orders [data-order="home"]'); const r = await js(`[__tt.world.workers.homeWhy[${w[0]}], __tt.world.workers.halted[${w[0]}]]`); return { ok: r[0] !== 0 && r[1] === 0, note: `walking home for reason ${r[0]}, halted ${r[1]}` }; });
 
   // --- pause ---
   await check('the pause button stops and restarts the clock', async () => { await js('__tt.pause(false)'); await press('.tools .pause'); const a = await js('__tt.ticker.paused'); await press('.tools .pause'); const b = await js('__tt.ticker.paused'); return a && !b; });
@@ -342,8 +370,10 @@ async function main() {
   await check('a card\'s count selects its workers', async () => { await js('__tt.select([])'); await sleep(500); await frames(3); await press('.card:not(.card-new) .count'); return (await js('__tt.selected.length')) > 0; });
   await check('a card\'s Hand out gives the scroll to the selection', async () => {
     await js(`__tt.select([${w[0]}])`); await frames(2);
-    const name = await js('document.querySelectorAll(".shelf-cards .card")[1].querySelector(".card-name").textContent');
-    await press('.shelf-cards .card:nth-child(2) .hand');
+    // (A card whose job the worker does not have yet: the card of its own job shows no Hand out.)
+    const id = await js(`(() => { const own = __tt.world.scrolls[__tt.world.workers.scroll[${w[0]}]]?.id; const c = [...document.querySelectorAll(".shelf-cards .card")].find((e) => Number(e.dataset.id) !== own); return c ? c.dataset.id : null; })()`);
+    const name = await js(`document.querySelector('.shelf-cards .card[data-id="${id}"] .card-name').textContent`);
+    await press(`.shelf-cards .card[data-id="${id}"] .hand`);
     const s = await js(`__tt.world.scrolls[__tt.world.workers.scroll[${w[0]}]]?.name`);
     return { ok: s === name, note: `${s} / ${name}` };
   });
@@ -356,6 +386,94 @@ async function main() {
     await drag(c[0], c[1], p[1], p[2], { steps: 14 });
     const s = await js(`__tt.world.scrolls[__tt.world.workers.scroll[${p[0]}]]?.name`);
     return { ok: s === name, note: `${s} / ${name}` };
+  });
+
+  // --- 0.1.01: a tap on a card selects its workers; shares in the roster; naming custom orders ---
+  await check('a tap on a card selects its workers; a second tap clears them', async () => {
+    await key('Escape', 'Escape').catch(() => {}); await js('__tt.select([])'); await sleep(450); await frames(3);
+    const id = await js('__tt.scrollId("Farmer")');
+    const want = await js(`__tt.list().filter((w) => w.scroll === "Farmer").length`);
+    await press(`.card[data-id="${id}"] .card-name`);
+    const a = await js('__tt.selected.length');
+    const current = await js(`document.querySelector('.card[data-id="${id}"]').classList.contains('current')`);
+    await sleep(450);
+    await press(`.card[data-id="${id}"] .card-name`);
+    const b = await js('__tt.selected.length');
+    const ts = await js('JSON.stringify(__tt.shelf.tapStats)');
+    return { ok: a === want && a > 0 && current && b === 0, note: `${a} of ${want} selected (card marked ${current}), then ${b}; taps ${ts}` };
+  });
+  await check('the card\'s plus does not select; Hand out gives the job to the workers chosen first', async () => {
+    // (With workers selected the share control gives way to Hand out: plus is pressed with none.)
+    await js('__tt.select([])'); await frames(3);
+    const id = await js('__tt.scrollId("Stone miner")');
+    const before = await js('__tt.scrolls.find((s) => s.name === "Stone miner").want');
+    await press(`.card[data-id="${id}"] .want-plus`);
+    const selAfterPlus = await js('__tt.selected.length');
+    const after = await js('__tt.scrolls.find((s) => s.name === "Stone miner").want');
+    const w0 = await js('__tt.list().find((x) => x.scroll === "Woodcutter")?.slot ?? -1');
+    await js(`__tt.select([${w0}])`); await frames(3);
+    await press(`.card[data-id="${id}"] .hand`);
+    const s = await js(`__tt.world.scrolls[__tt.world.workers.scroll[${w0}]]?.name`);
+    const sel = await js('__tt.selected.join()');
+    return { ok: selAfterPlus === 0 && after > before && s === 'Stone miner' && sel === String(w0), note: `after plus ${selAfterPlus} selected, share ${before} -> ${after}; worker now on ${s}, selection ${sel}` };
+  });
+  await check('the roster\'s share plus and minus change the share, and the card shows it', async () => {
+    await js('__tt.select([])');
+    await press('.shelf-roster'); await sleep(600); await frames(3);
+    const id = await js('__tt.scrollId("Woodcutter")');
+    const a = await js('__tt.scrolls.find((s) => s.name === "Woodcutter").want');
+    await press(`.ro-row[data-id="${id}"] .want-plus`);
+    await press(`.ro-row[data-id="${id}"] .want-plus`);
+    await press(`.ro-row[data-id="${id}"] .want-minus`);
+    await frames(4);
+    const b = await js('__tt.scrolls.find((s) => s.name === "Woodcutter").want');
+    const card = await js(`document.querySelector('.card[data-id="${id}"] .want-v b').textContent`);
+    const row = await js(`document.querySelector('.ro-row[data-id="${id}"] .want-v b').textContent`);
+    return { ok: b === a + 1 && card === String(b) && row === String(b), note: `${a} -> ${b}; card ${card}, roster ${row}` };
+  });
+  await check('a share changed on a card shows in the open roster at once', async () => {
+    const id = await js('__tt.scrollId("Farmer")');
+    const a = await js('__tt.scrolls.find((s) => s.name === "Farmer").want');
+    // As the card's own control does it (shelf.setWant), with the roster open.
+    await js(`__tt.setWant("Farmer", ${a < 0 ? 2 : a + 2})`);
+    await frames(3);
+    const row = await js(`document.querySelector('.ro-row[data-id="${id}"] .want-v b').textContent`);
+    await press('.ro-close');
+    return { ok: row === String(a < 0 ? 2 : a + 2), note: `roster shows ${row}` };
+  });
+  await check('custom orders: the name field and "Add to my scrolls" put them on the shelf, workers kept', async () => {
+    // (Not the farmers: a later check makes runners of two of them.)
+    await js('__tt.selectWhere((w) => w.scroll && w.scroll !== "Farmer", 2)'); await frames(3);
+    const handles = await js('__tt.selected.map((i) => __tt.world.workers.gen[i] * 65536 + i)');
+    await press('.sel-custom');
+    await press('.ed-tabs [data-tab="palette"]'); await press('.pal[data-d="0"]');
+    await press('.ed-save');
+    await frames(3);
+    const onCustom = await js('__tt.selected.every((i) => __tt.world.scrolls[__tt.world.workers.scroll[i]].custom)');
+    const nameBtn = await js('!document.querySelector(".sel-name").hidden');
+    await press('.sel-name');
+    const field = await centre('.ed-keep-name');
+    if (!field) throw new Error('no name field');
+    await click(field[0], field[1]);
+    await js('document.querySelector(".ed-keep-name").value = ""');
+    for (const ch of 'Kept list') await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, text: ch, code: ch === ' ' ? 'Space' : `Key${ch.toUpperCase()}` }).then(() => send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, code: ch === ' ' ? 'Space' : `Key${ch.toUpperCase()}` }));
+    const typed = await js('document.querySelector(".ed-keep-name").value');
+    await press('.ed-keep-btn');
+    await frames(4);
+    const card = await js('__tt.scrollId("Kept list") >= 0');
+    const kept = await js(`${JSON.stringify(handles)}.map((h) => __tt.slotOf(h)).every((i) => i >= 0 && __tt.world.scrolls[__tt.world.workers.scroll[i]].name === "Kept list")`);
+    return { ok: onCustom && nameBtn && typed === 'Kept list' && card && kept && !(await js('__tt.editor.isOpen')), note: `custom ${onCustom}, "Name this scroll" ${nameBtn}, typed "${typed}", card ${card}, workers kept ${kept}` };
+  });
+  await check('Move offers no limit or tiles (never time); a preset sets the tiles', async () => {
+    await js('__tt.select([])');
+    await press('.card-new'); await press('.tpl-pop [data-k="-1"]');
+    await press('.pal[data-d="0"]');
+    await press(`.ed-list.main .row:nth-last-child(1 of .row) .chip.lim`);
+    const kinds = await js('[...document.querySelectorAll(".ed-options .opt.lim .choices:not(.presets) button")].map((b) => b.textContent).join()');
+    await press('.ed-options .opt.lim .presets button[data-preset="5"]');
+    const st = await js('__tt.editor.model.lists[0].at(-1)');
+    await press('.ed-cancel');
+    return { ok: kinds === 'none,tiles' && st[4] === 2 && st[5] === 5, note: `${kinds}; step ${st}` };
   });
 
   // --- the editor with the castle choosers ---
@@ -415,7 +533,7 @@ async function main() {
     const chip = await js('(() => { const r = [...document.querySelectorAll(".ed-list.main .row")].at(-1); return r.querySelector(".chip.kind-heading").textContent.trim(); })()');
     await press('.ed-options .rose-dir[data-v="2"]');
     const b = await js('__tt.editor.model.lists[0].at(-1)');
-    return { ok: a[1] === 8 && chip === 'keep going' && b[1] === 2 && a[4] === 1, note: `${a} "${chip}" then ${b}` };
+    return { ok: a[1] === 8 && chip === 'keep going' && b[1] === 2 && a[4] === 2, note: `${a} "${chip}" then ${b}` };
   });
   await check('a last Go home gets the gentle note; the grey line says what follows', async () => {
     await press('.ed-tabs [data-tab="palette"]'); await press('.pal[data-d="1"]');
@@ -434,7 +552,9 @@ async function main() {
       __tt.setCamera({ x: pc.x[d] + 3, y: pc.y[d] + 1, distance: 30, turn: -90, tilt: 45 });
       __tt.pause(false);
       // (The door has 1000 health since jobs and rounds: a dozen blasts to bring it below half.)
-      for (let k = 0; k < 14; k++) __tt.issue({ t: 'blast', x: pc.x[d] + 2, y: pc.y[d], z: W.top[pc.y[d] * W.width + pc.x[d]] - 1, radius: 2 });
+      // (0.1.01: the door is stronger again: blast until the bar warns, at most 60 times.)
+      const warn = () => document.querySelector('.cl-item[data-part=door]').classList.contains('warn');
+      for (let k = 0; k < 60 && !warn(); k++, await __tt.frames(2)) __tt.issue({ t: 'blast', x: pc.x[d] + 2, y: pc.y[d], z: W.top[pc.y[d] * W.width + pc.x[d]] - 1, radius: 2 });
       await __tt.frames(20);
     })()`);
     return js('(() => { const e = document.querySelector(".cl-item[data-part=door]"); return { ok: e.classList.contains("warn"), note: e.textContent.trim() }; })()');
@@ -616,6 +736,19 @@ async function main() {
     const b = await js('JSON.stringify(__tt.view.cut)');
     await press('.ug-switch [data-mode="0"]');
     return { ok: a !== b, note: `${a} -> ${b}` };
+  });
+  await check('"Follow the diggers" follows the selected worker, and a new selection moves it', async () => {
+    const two = await js('__tt.list().slice(0, 2).map((w) => w.slot)');
+    await js(`__tt.select([${two[0]}])`); await frames(2);
+    await press('.ug-switch [data-mode="1"]'); await frames(3);
+    await press('.ug-follow');
+    const a = await js('__tt.view.followSlot');
+    await js(`__tt.select([${two[1]}])`); await frames(4); // (as the roster or a card would change it)
+    const b = await js('__tt.view.followSlot');
+    await press('.ug-follow');
+    const off = !(await js('__tt.view.following'));
+    await press('.ug-switch [data-mode="0"]');
+    return { ok: a === two[0] && b === two[1] && off, note: `followed ${a}, then ${b} (selected ${two.join(', ')}); off ${off}` };
   });
   if (!touch) await check('F3 shows the statistics', async () => { const a = await js('document.querySelector(".stats").hidden'); await key('F3', 'F3'); const b = await js('document.querySelector(".stats").hidden'); await key('F3', 'F3'); return a !== b; });
   await check('the statistics button shows them', async () => { const a = await js('document.querySelector(".stats").hidden'); await press('.stats-toggle'); const b = await js('document.querySelector(".stats").hidden'); await press('.stats-toggle'); return a !== b; });

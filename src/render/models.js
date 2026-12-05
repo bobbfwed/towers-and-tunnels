@@ -320,6 +320,50 @@ export const FIGURE = {
 // tool upright (the shader turns it about `hand`). Bands tell the shader which part is which
 // (figure-mesh.js): it shows the axe head or the shovel blade by the tool held, coloured by its
 // tier, and the bare pick head only when a worker with no tool digs. Same units as FIGURE.
+const LOAD_GROW = 1.35;
+// The loads by resource (index in RESOURCES): wood, stone, iron ore, food, sulfur, iron, shot,
+// fire pots. Each part: { load, colour (fixed, its own), min/max or spike }.
+const LOAD_SHAPES = [
+  // Wood: three logs across the arms, lighter cut ends.
+  { load: 0, rgb: [146, 96, 52], min: [-0.36, 0.27, 0.7], max: [0.36, 0.43, 0.84] },
+  { load: 0, rgb: [128, 82, 44], min: [-0.34, 0.41, 0.72], max: [0.34, 0.58, 0.86] },
+  { load: 0, rgb: [160, 108, 60], min: [-0.38, 0.33, 0.84], max: [0.38, 0.5, 0.99] },
+  { load: 0, rgb: [226, 190, 130], min: [0.38, 0.35, 0.86], max: [0.4, 0.48, 0.97] },
+  // Stone: a grey block, bevelled on top.
+  { load: 1, rgb: [176, 178, 184], min: [-0.25, 0.26, 0.68], max: [0.25, 0.64, 1.06], top: [0.2, 0.15] },
+  // Iron ore: a dark lump with rusty flecks.
+  { load: 2, rgb: [88, 66, 60], min: [-0.23, 0.27, 0.69], max: [0.23, 0.62, 1.02], top: [0.15, 0.13] },
+  { load: 2, rgb: [196, 104, 58], min: [0.06, 0.6, 0.8], max: [0.16, 0.65, 0.92] },
+  { load: 2, rgb: [196, 104, 58], min: [-0.18, 0.5, 1.0], max: [-0.06, 0.58, 1.04] },
+  // Food: a wicker basket heaped with red and green.
+  { load: 3, rgb: [176, 128, 66], min: [-0.27, 0.26, 0.68], max: [0.27, 0.64, 0.9], top: [0.29, 0.21] },
+  { load: 3, rgb: [222, 64, 56], min: [-0.2, 0.31, 0.9], max: [0.06, 0.55, 1.03] },
+  { load: 3, rgb: [96, 170, 64], min: [0.02, 0.36, 0.9], max: [0.22, 0.6, 1.0] },
+  // Sulfur: a yellow lump and a crystal standing out of it.
+  { load: 4, rgb: [242, 208, 60], min: [-0.22, 0.28, 0.7], max: [0.22, 0.6, 0.96], top: [0.15, 0.12] },
+  { load: 4, rgb: [255, 232, 110], spike: { from: [0.02, 0.44, 0.9], to: [0.08, 0.46, 1.24], width: 0.2 } },
+  // Iron: two bars.
+  { load: 5, rgb: [200, 208, 220], min: [-0.34, 0.3, 0.76], max: [0.34, 0.45, 0.85] },
+  { load: 5, rgb: [176, 184, 198], min: [-0.32, 0.36, 0.85], max: [0.32, 0.51, 0.94] },
+  // Shot: two dark balls (boxes cut to an octagon's look by their narrowed tops).
+  { load: 6, rgb: [104, 106, 114], min: [-0.22, 0.28, 0.7], max: [0.04, 0.56, 0.96], top: [0.08, 0.08] },
+  { load: 6, rgb: [90, 92, 100], min: [-0.02, 0.32, 0.7], max: [0.24, 0.6, 0.96], top: [0.08, 0.08] },
+  // A fire pot: a clay pot with a flame at its mouth.
+  { load: 7, rgb: [158, 84, 52], min: [-0.19, 0.28, 0.68], max: [0.19, 0.6, 1.0], top: [0.12, 0.1] },
+  { load: 7, rgb: [255, 168, 40], spike: { from: [0, 0.44, 0.98], to: [0, 0.44, 1.26], width: 0.16 } },
+].map(({ load, rgb, ...box }) => ({ part: 'body', colour: 'load', loadColour: rgb, load, ...grownLoad(box) }));
+
+/**
+ * A load part made LOAD_GROW times bigger about the point it is held at (the loads were too
+ * small to read from the usual camera height, the owner found), its back kept clear of the chest.
+ */
+function grownLoad(box) {
+  const o = [0, 0.43, 0.85], g = LOAD_GROW;
+  const at = (p) => [o[0] + (p[0] - o[0]) * g, o[1] + 0.05 + (p[1] - o[1]) * g, o[2] + (p[2] - o[2]) * g];
+  if (box.spike) return { spike: { from: at(box.spike.from), to: at(box.spike.to), width: box.spike.width * g } };
+  return { min: at(box.min), max: at(box.max), ...(box.top ? { top: [box.top[0] * g, box.top[1] * g] } : {}) };
+}
+
 export const PICK = {
   scale: FIGURE.scale,
   colours: {
@@ -332,7 +376,11 @@ export const PICK = {
     { part: 'armR', colour: 'iron', band: 'pickHead', min: [-0.25, 0.72, 0.38], max: [-0.15, 0.82, 0.98], top: [0.025, 0.03] }, // pick head
     { part: 'armR', colour: 'iron', band: 'axeHead', min: [-0.23, 0.54, 0.36], max: [-0.17, 0.8, 0.66], top: [0.03, 0.06] },   // axe blade
     { part: 'armR', colour: 'iron', band: 'shovelHead', min: [-0.33, 0.78, 0.62], max: [-0.07, 1.12, 0.7], top: [0.1, 0.17] }, // shovel blade
-    { part: 'body', colour: 'load', min: [-0.21, 0.27, 0.7], max: [0.21, 0.6, 1.0] },          // the load
+    // The load (0.1.01, the owner: "make it more obvious when a worker is carrying something"):
+    // a shape of its own per resource (load: the RESOURCES index; the shader shows only the one
+    // carried), held in front of the chest where the carrying arms hold it, wider than the body so
+    // it shows from above and from the side.
+    ...LOAD_SHAPES,
     // Milestone 5: the hand weapon, in the left hand (the tool is in the right). In the rest pose
     // both point forward from the hand; the shader turns them about `handL`: a spear carried
     // upright and levelled at the foe in a fight, a sword carried point down and swung.

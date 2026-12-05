@@ -63,9 +63,12 @@ export function buildFigureMesh(model) {
     const part = FIGURE_PARTS.indexOf(b.part);
     if (part < 0) throw new Error(`figure box with unknown part ${b.part}`);
     const role = b.colour in COLOUR_ROLES ? COLOUR_ROLES[b.colour] : COLOUR_ROLES.fixed;
-    const colour = role === COLOUR_ROLES.fixed ? model.colours[b.colour] : [255, 255, 255];
+    // A load part (0.1.01) carries its own colour and, in the band, the resource it belongs to
+    // (0 to 7), so the shader shows only the shape of the resource carried.
+    const colour = role === COLOUR_ROLES.fixed ? model.colours[b.colour] : b.loadColour || [255, 255, 255];
     if (!colour) throw new Error(`figure box with unknown colour ${b.colour}`);
-    const kind = part | (role << 3) | ((BANDS[b.band || 'none']) << 5);
+    const band = b.load !== undefined ? b.load & 7 : BANDS[b.band || 'none'];
+    const kind = part | (role << 3) | (band << 5);
     let corners, tris = [];
     if (b.spike) {
       corners = spikeCorners(b.spike);

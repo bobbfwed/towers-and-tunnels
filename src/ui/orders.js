@@ -65,6 +65,9 @@ export function copyScroll(ctx, id) {
  *   how 'custom'    a one-off list (not on the shelf) handed to `handles` at once
  *   how 'all'       changes scroll `id` for every follower
  *   how 'selected'  a copy under a new name, handed to `handles` only (the others keep `id`)
+ *   how 'named'     a new scroll on the shelf under the model's own name, handed to `handles`
+ * A custom scroll that already has followers joins the shelf with how 'all' and a model whose
+ * custom is false (the rules' editScroll turns it into a named scroll in place, followers kept).
  * Returns { ok, id } with the id of the scroll the change went to.
  */
 export function saveScroll(ctx, model, { how, id = -1, handles = [] }) {
@@ -81,10 +84,12 @@ export function saveScroll(ctx, model, { how, id = -1, handles = [] }) {
     const nid = world.lastScrollId;
     return { ok: issue({ t: 'assign', p, workers: handles, id: nid }), id: nid };
   }
-  if (how === 'selected') {
+  if (how === 'selected' || how === 'named') {
     def.custom = false;
-    const names = shelfNames(world, p);
-    def.name = copyName(def.name.trim() || 'Custom orders', names);
+    // 'named': one-off orders given a name before they were handed out: a scroll on the shelf
+    // under exactly that name, handed to `handles` at once.
+    if (how === 'selected') def.name = copyName(def.name.trim() || 'Custom orders', shelfNames(world, p));
+    else def.name = def.name.trim();
     if (!handles.length || !issue({ t: 'createScroll', p, scroll: def })) return { ok: false, id: -1 };
     const nid = world.lastScrollId;
     return { ok: issue({ t: 'assign', p, workers: handles, id: nid }), id: nid };

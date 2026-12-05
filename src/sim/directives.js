@@ -84,9 +84,14 @@ import {
   REINFORCE_HEALTH, REPAIR_HEALTH, W_NONE, HAND_WEAPONS, WEAPON_HANDS, BLOW_TICKS, ATTACK_ANY,
   ATTACK_HUTS, ATTACK_ENGINES, AMMUNITION, REINFORCE_GROUND, GROUND_REINFORCE_RANGE, TOPSOIL, DIRT,
   RUBBLE, PACKED_ROCK, RES_SHOT, RES_FIREPOT, DIR_KEEP, ROUND_RETRY_TICKS,
-  PIECE_HAND_MATERIALS,
+  PIECE_HAND_MATERIALS, ATTACK_BLOW_TICKS, ARCHERS_MAX, JOB_CHECK_TICKS,
+  EV_ROUND, EV_STEP_END, EV_GAVE_UP, EV_HOME, EV_UNLOAD, EV_JOB, WHY_DONE, WHY_LIMIT, WHY_NOTHING_NEAR,
+  WHY_HAND_CANNOT, WHY_STOCK_NONE, WHY_KEEP_FULL, WHY_NO_KEEP, WHY_ALREADY_HOLDS, WHY_CANNOT,
+  WHY_NO_LOAD, WHY_NO_ROOM, WHY_FULL_LOAD, WHY_ROUND_END, WHY_SHARES, WHY_HANDOUT, WHY_EDIT, WHY_ORDER,
+  WHY_NO_WEAPON, WHY_NOTHING_TO_DO, WHY_GAVE_UP, WHY_NEW_JOB, WHY_NO_JOB, WHY_BLOCKED, WHY_NONE,
 } from './constants.js';
-import { DIRECTIVES, DROP_HERE } from './directive-table.js';
+import { logEvent, noteTrouble } from './events.js';
+import { DIRECTIVES, DROP_HERE, D_KEEP_ARCHER, D_MOVE } from './directive-table.js';
 import { stepBase, holdScroll, releaseScroll, findScroll } from './scrolls.js';
 import {
   setCell, setObjectAmount, setObjectType, removeObject, addObject, setObjectGot, addStore,
@@ -102,17 +107,27 @@ import {
   ACT_MAKE_AMMO, ACT_SUPPLY, ACT_ORDERS, ACT_ATTACK_ENGINE, ACT_PACK, SEEK_ENGINE, SEEK_GROUND, CREW_GONE,
   abandonWorkerDig, dropUnsupported, ACT_UNLOAD_HOME, ACT_ROUND_WAIT, HOME_NONE, HOME_ROUND,
   HOME_GAVE_UP, HOME_ORDERED, HOME_NEW_JOB, HOME_GO_STEP, HOME_JOBLESS, HOME_RETRY, trailLast,
-  clearTrail,
+  clearTrail, killWorker,
 } from './workers.js';
-import { ringPlace, seekEnemy, wearWeapon, WEAPON_DAMAGE, WEAPON_BLOWS } from './fight.js';
+import { ringPlace, seekEnemy, wearWeapon, forgetFoe, nearTile, WEAPON_DAMAGE, WEAPON_BLOWS } from './fight.js';
 import { ENGINE_NONE, ENGINE_SITE, ENGINE_READY, damageEngine } from './engine-store.js';
 import {
   engineCost, engineNeeds, addEngineSite, deliverToEngine, setEngineOrders, ammoRoom, supplyEngine,
   engineArmed, ENGINE_CREW,
 } from './engines.js';
 import { pieceAtColumn } from './piece-store.js';
+import {
+  castleIndexOf, keepStands, archersIn, enterKeep, leaveKeep, archerTurn,
+} from './archers.js';
 
 const R_WALK = 0, R_STAND = 1, R_END = 2, R_GOTO = 3, R_CANNOT = 4;
+// 0.1.01, the event log: why the step that just answered R_END or R_CANNOT ended (WHY_*; 0: the
+// plain reason, WHY_DONE or WHY_CANNOT). Set by the run functions before they answer. Scratch.
+let stepWhy = 0;
+// Reasons that mean a step ended without doing anything: they are kept as the worker's last trouble.
+const D_COLLECT_ID = DIRECTIVES.findIndex((row) => row.key === 'collect');
+const NOTHING_DONE = new Uint8Array(64);
+NOTHING_DONE[WHY_NOTHING_NEAR] = 1; NOTHING_DONE[WHY_HAND_CANNOT] = 1; NOTHING_DONE[WHY_NOTHING_TO_DO] = 1;
 
 const RES_COUNT = RESOURCES.length;
 const NO_RES = 255;
@@ -515,6 +530,8 @@ const WEAPON_PIECE_EVERY = Uint8Array.from(HAND_WEAPONS, (w) => (w.pieceEvery > 
 const WEAPON_COST = new Uint16Array(HAND_WEAPONS.length * RES_COUNT);
 HAND_WEAPONS.forEach((w, k) => { for (let r = 0; r < RES_COUNT; r++) WEAPON_COST[k * RES_COUNT + r] = w.cost[r] || 0; });
 const FIGHTING = Uint8Array.from(DIRECTIVES, (row) => (row.key === 'fight' || row.key === 'guard' ? 1 : 0));
+// 0.1.01: the steps that do not end by themselves (the table's `endless`): see jobCheck.
+const ENDLESS = Uint8Array.from(DIRECTIVES, (row) => (row.endless ? 1 : 0));
 // Milestone 5b: ammunition by kind (the resource it is carried as, its cost by resource); piece
 // cells (skipped to find a tile's ground); the ground that can be packed.
 const AMMO_RES = Uint8Array.from(AMMUNITION, (a) => a.res);
@@ -657,6 +674,21 @@ function seekAttack(world, ws, i, what) {
   return best;
 }
 
+/**
+ * Is a standing piece of another player that hands cannot hurt (stone) within worker i's area?
+ * Only asked when Attack finds nothing, for the reason it records.
+ */
+function stoneNear(world, ws, i) {
+  const pc = world.pieces, p = ws.owner[i], zw = ws.z[i];
+  for (let s = 0; s < pc.count; s++) {
+    if (pc.state[s] !== P_STANDING || pc.owner[s] === p || HAND_MATERIAL[pc.material[s]] === 1) continue;
+    if (!levelsFit(zw, pc.z[s], pc.sz[s])) continue;
+    boxNear(ws, i, pc.x[s], pc.y[s], pc.sx[s], pc.sy[s]);
+    if (nearD <= SENSE_RADIUS) return true;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Siege weapons and packed ground (milestone 5b)
 // ---------------------------------------------------------------------------------------------
@@ -684,9 +716,10 @@ function engineFits(world, e, mode, arg, p, res) {
 /**
  * The nearest siege weapon (or site) that fits `mode` in worker i's area, its ground within one
  * level of the worker's feet (so one walked up to is always in reach), or -1. Nearest by the area
- * rule's order, ties to the lower slot. Leaves nearX, nearY, nearD measured to it, and engineKey.
+ * rule's order, ties to the lower slot. With `post` (a tile; Guard here, 0.1.01) only weapons also
+ * within SENSE_RADIUS of it. Leaves nearX, nearY, nearD measured to it, and engineKey.
  */
-function seekEngine(world, ws, i, mode, arg, res) {
+function seekEngine(world, ws, i, mode, arg, res, post = -1) {
   const en = world.engines, x = ws.x[i], y = ws.y[i], z = ws.z[i], p = ws.owner[i];
   let best = -1, bestKey = 0;
   for (let e = 0; e < en.count; e++) {
@@ -697,6 +730,7 @@ function seekEngine(world, ws, i, mode, arg, res) {
     if (d > SENSE_RADIUS) continue;
     const dz = world.top[en.y[e] * world.width + en.x[e]] + 1 - z;
     if (dz > 1 || dz < -1) continue;
+    if (post >= 0 && !nearTile(world, post, en.x[e], en.y[e])) continue;
     const key = d === 0 ? 0 : d * 64 + ringPlace(dx, dy, d);
     if (best < 0 || key < bestKey) { best = e; bestKey = key; nearX = en.x[e]; nearY = en.y[e]; nearD = d; }
   }
@@ -849,7 +883,7 @@ function defenceTile(world, ws, i, kind) {
   for (let z = base; z < base + sz; z++) if (SOLID[cells[b + z]] === 1) return -1;
   const all = world.workers;
   for (let j = 0; j < all.count; j++) {
-    if (all.state[j] === W_NONE) continue;
+    if (all.state[j] === W_NONE || all.inKeep[j] !== 0) continue;
     const here = all.x[j] === bx && all.y[j] === by, into = all.tx[j] === bx && all.ty[j] === by;
     if (!here && !into) continue;
     const zj = here ? all.z[j] : all.tz[j];
@@ -993,7 +1027,7 @@ function mayLook(ws, i) {
  * with the step. No room for the pile: the step cannot be done.
  */
 function unload(world, ws, i) {
-  if (freeTile(world, ws, i, ws.loadRes[i], ws.loadAmount[i]) < 0) return R_CANNOT;
+  if (freeTile(world, ws, i, ws.loadRes[i], ws.loadAmount[i]) < 0) { stepWhy = WHY_NO_ROOM; return R_CANNOT; }
   startAction(ws, i, ACT_UNLOAD, HANDOVER_TICKS, -1);
   return R_STAND;
 }
@@ -1017,7 +1051,11 @@ function beginMove(world, ws, i, steps, base) {
 
 function runMove(world, ws, i, steps, base, sc) {
   const kind = steps[base + 4];
-  if (kind === LIMIT_TILES) return ws.stepTiles[i] >= steps[base + 5] ? R_END : R_WALK;
+  if (kind === LIMIT_TILES) {
+    if (ws.stepTiles[i] < steps[base + 5]) return R_WALK;
+    stepWhy = WHY_LIMIT;
+    return R_END;
+  }
   if (kind === LIMIT_TICKS) return R_WALK;
   // No limit: the step only sets the way to face, so the next step walks that way. The last
   // step of all walks that way for ever.
@@ -1038,11 +1076,16 @@ function runWait() {
   return R_STAND; // its required time limit ends it
 }
 
+/**
+ * Collect: a wrong load is put down first; piles first, then natural objects, then cells in reach;
+ * else the nearest in its area, walked to; a full load ends the step; nothing left in its area ends
+ * the round (0.1.01, below).
+ */
 function runCollect(world, ws, i, steps, base) {
   const res = steps[base + 1];
   const amount = ws.loadAmount[i];
   if (amount > 0 && ws.loadRes[i] !== res) return unload(world, ws, i);
-  if (amount >= LOAD_MAX) return R_END;
+  if (amount >= LOAD_MAX) { stepWhy = WHY_FULL_LOAD; return R_END; }
   // Piles first (quick to take from), then natural objects, then cells.
   let t = objectInReach(world, ws, i, LOOK_COLLECT, res, true);
   if (t >= 0) { startAction(ws, i, ACT_TAKE_PILE, HANDOVER_TICKS, t); return R_STAND; }
@@ -1060,8 +1103,18 @@ function runCollect(world, ws, i, steps, base) {
     startAction(ws, i, ACT_GATHER_CELL, gatherTicks(units, helped, speed), t);
     return R_STAND;
   }
-  if (mayLook(ws, i)) seekObject(world, ws, i, LOOK_COLLECT, res, RESOURCES[res].cells.length > 0);
-  return R_WALK;
+  if (seekObject(world, ws, i, LOOK_COLLECT, res, RESOURCES[res].cells.length > 0)) return R_WALK;
+  // 0.1.01 (the owner: "it should always collect until full. If nothing is in the radius of where
+  // they are, they return immediately"): nothing of it left in its area. With something in its arms
+  // the round ends here and it walks home with it; with nothing, it found nothing: the step cannot
+  // be done (the stuck mark, "when stuck" or home and the wait before the next round). Until 0.1.01
+  // it walked on, looking, until its time limit (or for ever).
+  if (amount > 0) {
+    logEvent(world, EV_STEP_END, WHY_NOTHING_NEAR, i, 0, -1, -1, D_COLLECT_ID, 0);
+    leaveStep(ws, i); startWalkHome(ws, i, HOME_ROUND); return R_GOTO;
+  }
+  stepWhy = WHY_NOTHING_NEAR;
+  return R_CANNOT;
 }
 
 function beginDig(world, ws, i, steps, base) {
@@ -1071,7 +1124,7 @@ function beginDig(world, ws, i, steps, base) {
 }
 
 function runDig(world, ws, i, steps, base) {
-  if (steps[base + 4] === LIMIT_TILES && ws.stepTiles[i] >= steps[base + 5]) return R_END;
+  if (steps[base + 4] === LIMIT_TILES && ws.stepTiles[i] >= steps[base + 5]) { stepWhy = WHY_LIMIT; return R_END; }
   const until = steps[base + 3];
   if (until > 0 && until < MATERIAL_COUNT && cellInReach(world, ws, i, NO_RES, until) >= 0) return R_END;
   return R_WALK;
@@ -1086,7 +1139,7 @@ function runTake(world, ws, i, steps, base) {
     if (mayLook(ws, i)) seekStore(world, ws, i);
     return R_WALK;
   }
-  if (world.stock[ws.owner[i] * RES_COUNT + res] <= 0) return R_CANNOT;
+  if (world.stock[ws.owner[i] * RES_COUNT + res] <= 0) { stepWhy = WHY_STOCK_NONE; return R_CANNOT; }
   startAction(ws, i, ACT_TAKE, HANDOVER_TICKS, -1);
   return R_STAND;
 }
@@ -1095,7 +1148,7 @@ function runDrop(world, ws, i, steps, base) {
   const amount = ws.loadAmount[i];
   if (amount === 0) return R_END;
   if (steps[base + 1] === DROP_HERE) {
-    if (freeTile(world, ws, i, ws.loadRes[i], amount) < 0) return R_CANNOT;
+    if (freeTile(world, ws, i, ws.loadRes[i], amount) < 0) { stepWhy = WHY_NO_ROOM; return R_CANNOT; }
     startAction(ws, i, ACT_DROP_HERE, HANDOVER_TICKS, -1);
     return R_STAND;
   }
@@ -1129,12 +1182,12 @@ function runRepeat(world, ws, i, steps, base) {
 function runBuild(world, ws, i, steps, base) {
   const kind = steps[base + 1];
   const res = ws.loadRes[i];
-  if (ws.loadAmount[i] === 0 || BUILD_COST[kind * RES_COUNT + res] === 0) return R_CANNOT;
+  if (ws.loadAmount[i] === 0 || BUILD_COST[kind * RES_COUNT + res] === 0) { stepWhy = WHY_NO_LOAD; return R_CANNOT; }
   const site = objectInReach(world, ws, i, LOOK_SITE, kind, false);
   if (site >= 0) { startAction(ws, i, ACT_BUILD, HANDOVER_TICKS, site); return R_STAND; }
   if (mayLook(ws, i) && seekObject(world, ws, i, LOOK_SITE, kind, false)) return R_WALK;
   const t = freeTile(world, ws, i, NO_RES, 0);
-  if (t < 0) return R_CANNOT;
+  if (t < 0) { stepWhy = WHY_NO_ROOM; return R_CANNOT; }
   startAction(ws, i, ACT_FOUND, HANDOVER_TICKS, t);
   return R_STAND;
 }
@@ -1147,7 +1200,7 @@ function runSmelt(world, ws, i) {
     return R_WALK;
   }
   const base = ws.owner[i] * RES_COUNT;
-  if (world.stock[base + RES_IRON_ORE] < 1 || world.stock[base + RES_WOOD] < 1) return R_END;
+  if (world.stock[base + RES_IRON_ORE] < 1 || world.stock[base + RES_WOOD] < 1) { stepWhy = WHY_STOCK_NONE; return R_END; }
   startAction(ws, i, ACT_SMELT, SMELT_TICKS, smelter);
   return R_STAND;
 }
@@ -1163,8 +1216,11 @@ function runMakeTool(world, ws, i, steps, base) {
   // A tool of this kind still good (more than half its uses left, and no worse than what the
   // stock could pay for): nothing to do.
   if (ws.toolKind[i] === kind && ws.toolUses[i] * 2 > TIER_DURABILITY[ws.toolTier[i]] &&
-    ws.toolTier[i] >= best) return R_END;
-  if (best < 0) return R_CANNOT;
+    ws.toolTier[i] >= best) { stepWhy = WHY_ALREADY_HOLDS; return R_END; }
+  // 0.1.01: holding one of that kind (worn or not) and the stock cannot pay: it goes on with it, so
+  // a job that begins with Make tool works round after round.
+  if (best < 0 && ws.toolKind[i] === kind && ws.toolUses[i] > 0) { stepWhy = WHY_ALREADY_HOLDS; return R_END; }
+  if (best < 0) { stepWhy = WHY_STOCK_NONE; return R_CANNOT; }
   startAction(ws, i, ACT_MAKE_TOOL, HANDOVER_TICKS * 2, -1);
   return R_STAND;
 }
@@ -1176,9 +1232,9 @@ function runMakeTool(world, ws, i, steps, base) {
  */
 function runDefend(world, ws, i, steps, base) {
   const kind = DEFENCE_KIND[steps[base + 1]];
-  if (ws.loadAmount[i] < pieceCost(kind) || ws.loadRes[i] !== KIND_MATERIAL[kind]) return R_CANNOT;
+  if (ws.loadAmount[i] < pieceCost(kind) || ws.loadRes[i] !== KIND_MATERIAL[kind]) { stepWhy = WHY_NO_LOAD; return R_CANNOT; }
   const t = defenceTile(world, ws, i, kind);
-  if (t < 0) return R_CANNOT;
+  if (t < 0) { stepWhy = WHY_NO_ROOM; return R_CANNOT; }
   startAction(ws, i, ACT_DEFEND, BUILD_TICKS, t);
   return R_STAND;
 }
@@ -1191,9 +1247,9 @@ function runDefend(world, ws, i, steps, base) {
 function runReinforce(world, ws, i, steps, base) {
   if (steps[base + 1] === REINFORCE_GROUND) return runPackGround(world, ws, i);
   const res = ws.loadRes[i];
-  if (ws.loadAmount[i] === 0 || (res !== RES_WOOD && res !== RES_STONE)) return R_CANNOT;
+  if (ws.loadAmount[i] === 0 || (res !== RES_WOOD && res !== RES_STONE)) { stepWhy = WHY_NO_LOAD; return R_CANNOT; }
   const s = seekPiece(world, ws, i, FIND_REINFORCE, res, 0);
-  if (s < 0) return R_END;
+  if (s < 0) { stepWhy = WHY_NOTHING_TO_DO; return R_END; }
   const pc = world.pieces;
   boxNear(ws, i, pc.x[s], pc.y[s], pc.sx[s], pc.sy[s]);
   return approach(world, ws, i, ACT_REINFORCE, s, SEEK_PIECE);
@@ -1206,7 +1262,7 @@ function runReinforce(world, ws, i, steps, base) {
  */
 function runRebuild(world, ws, i, steps, base) {
   const res = ws.loadRes[i];
-  if (ws.loadAmount[i] === 0 || (res !== RES_WOOD && res !== RES_STONE)) return R_CANNOT;
+  if (ws.loadAmount[i] === 0 || (res !== RES_WOOD && res !== RES_STONE)) { stepWhy = WHY_NO_LOAD; return R_CANNOT; }
   const s = seekPiece(world, ws, i, FIND_REPAIR, res, steps[base + 1]);
   if (s >= 0) {
     const pc = world.pieces;
@@ -1214,7 +1270,7 @@ function runRebuild(world, ws, i, steps, base) {
     return approach(world, ws, i, ACT_REPAIR, s, SEEK_PIECE);
   }
   const r = seekRuin(world, ws, i, res);
-  if (r < 0) return R_END;
+  if (r < 0) { stepWhy = WHY_NOTHING_TO_DO; return R_END; }
   const ru = world.ruins;
   boxNear(ws, i, ru.x[r], ru.y[r], ru.sx[r], ru.sy[r]);
   return approach(world, ws, i, ACT_RUIN, r, SEEK_RUIN);
@@ -1247,9 +1303,13 @@ function runMakeWeapon(world, ws, i, steps, base) {
     return R_WALK;
   }
   const held = ws.weapon[i];
-  if (held !== WEAPON_HANDS && WEAPON_DAMAGE[held] >= WEAPON_DAMAGE[kind] &&
-    ws.weaponBlows[i] * 2 > WEAPON_BLOWS[held]) return R_END;
-  if (!canPayWeapon(world, ws.owner[i], kind)) return R_CANNOT;
+  const holds = held !== WEAPON_HANDS && WEAPON_DAMAGE[held] >= WEAPON_DAMAGE[kind];
+  if (holds && ws.weaponBlows[i] * 2 > WEAPON_BLOWS[held]) { stepWhy = WHY_ALREADY_HOLDS; return R_END; }
+  const pay = canPayWeapon(world, ws.owner[i], kind);
+  // 0.1.01: holding one that good (worn or not) and the stock cannot pay for a new one: it goes on
+  // with what it holds (a job that begins with Make weapon works round after round).
+  if (holds && !pay) { stepWhy = WHY_ALREADY_HOLDS; return R_END; }
+  if (!pay) { stepWhy = WHY_STOCK_NONE; return R_CANNOT; }
   startAction(ws, i, ACT_MAKE_WEAPON, HANDOVER_TICKS * 2, -1);
   return R_STAND;
 }
@@ -1257,15 +1317,19 @@ function runMakeWeapon(world, ws, i, steps, base) {
 /**
  * Fight (milestone 5a): the nearest enemy worker in the area becomes its foe, and fight.js does
  * the rest (walks to it, trades blows until one is dead or the foe leaves the area; then this
- * looks again). No enemy in the area: the step ends. On the pacing leg away from trouble it does
- * not look, and walks on.
+ * looks again). 0.1.01 (the owner: "guards and fighters can attack and destroy enemy siege
+ * weapons"): with no enemy worker in the area it goes for the nearest enemy siege weapon or site
+ * there and strikes it as Attack does (see enemyFirst: a worker coming into the area is fought
+ * first). Neither in the area: the step ends. On the pacing leg away from trouble it does not
+ * look, and walks on.
  */
 function runFight(world, ws, i) {
   if (!mayLook(ws, i)) return R_WALK;
   const j = seekEnemy(world, i);
-  if (j < 0) return R_END;
-  ws.foe[i] = workerHandle(world, j);
-  return R_STAND;
+  if (j >= 0) { ws.foe[i] = workerHandle(world, j); return R_STAND; }
+  const e = seekEngine(world, ws, i, FIND_ENEMY, 0, 0);
+  if (e < 0) return R_END; // nobody left in its area: the plain end of a Fight
+  return approach(world, ws, i, ACT_ATTACK_ENGINE, e, SEEK_ENGINE, ATTACK_BLOW_TICKS);
 }
 
 /** Guard here: the tile where the step begins is its post. */
@@ -1274,13 +1338,20 @@ function beginGuard(world, ws, i) {
 }
 
 /**
- * Guard here (milestone 5a): an enemy worker in the area is fought as by Fight; with none, the
- * worker walks straight back to its post (no roads) and stands there. Never ends by itself.
+ * Guard here (milestone 5a): an enemy worker in the area is fought as by Fight; with none, an enemy
+ * siege weapon or site in the area is struck until it is destroyed (0.1.01, as by Fight); with
+ * neither, the worker walks straight back to its post (no roads) and stands there. 0.1.01 (the
+ * owner: "Guards should not pursue beyond their 6-block radius"): only enemies and weapons within
+ * SENSE_RADIUS of its post count, and it never follows a foe further than that (fight.js). Never
+ * ends by itself (a time limit ends it; the editor gives it 60 seconds).
  */
 function runGuard(world, ws, i) {
   if (mayLook(ws, i)) {
-    const j = seekEnemy(world, i);
+    const post = ws.post[i];
+    const j = seekEnemy(world, i, post);
     if (j >= 0) { ws.foe[i] = workerHandle(world, j); return R_STAND; }
+    const e = seekEngine(world, ws, i, FIND_ENEMY, 0, 0, post);
+    if (e >= 0) return approach(world, ws, i, ACT_ATTACK_ENGINE, e, SEEK_ENGINE, ATTACK_BLOW_TICKS);
   }
   const post = ws.post[i], width = world.width;
   const px = post % width, py = (post / width) | 0;
@@ -1291,16 +1362,21 @@ function runGuard(world, ws, i) {
 
 /**
  * Attack what (milestone 5a): the nearest enemy piece or hut of that kind in the area; the worker
- * walks up to it and strikes it every BLOW_TICKS with its weapon's damage (a piece at zero health
+ * walks up to it and strikes it every ATTACK_BLOW_TICKS (0.1.01; BLOW_TICKS before) with its
+ * weapon's damage (a piece at zero health
  * breaks into rubble, a hut or site at zero is removed), then looks again. None in the area: the
  * step ends.
  */
 function runAttack(world, ws, i, steps, base) {
   const t = seekAttack(world, ws, i, steps[base + 1]);
-  if (t < 0) return R_END;
-  if (targetKind === TARGET_HUT) return approach(world, ws, i, ACT_ATTACK_HUT, t, SEEK_OBJECT, BLOW_TICKS);
-  if (targetKind === TARGET_ENGINE) return approach(world, ws, i, ACT_ATTACK_ENGINE, t, SEEK_ENGINE, BLOW_TICKS);
-  return approach(world, ws, i, ACT_ATTACK, t, SEEK_PIECE, BLOW_TICKS);
+  if (t < 0) {
+    // 0.1.01: why it found nothing, for the log: only stone pieces about (hands cannot hurt them).
+    stepWhy = stoneNear(world, ws, i) ? WHY_HAND_CANNOT : WHY_NOTHING_NEAR;
+    return R_END;
+  }
+  if (targetKind === TARGET_HUT) return approach(world, ws, i, ACT_ATTACK_HUT, t, SEEK_OBJECT, ATTACK_BLOW_TICKS);
+  if (targetKind === TARGET_ENGINE) return approach(world, ws, i, ACT_ATTACK_ENGINE, t, SEEK_ENGINE, ATTACK_BLOW_TICKS);
+  return approach(world, ws, i, ACT_ATTACK, t, SEEK_PIECE, ATTACK_BLOW_TICKS);
 }
 
 /**
@@ -1309,9 +1385,9 @@ function runAttack(world, ws, i, steps, base) {
  * stone is left. Ends when the stone is used up or nothing in the area is left to pack.
  */
 function runPackGround(world, ws, i) {
-  if (ws.loadAmount[i] === 0 || ws.loadRes[i] !== RES_STONE) return R_CANNOT;
+  if (ws.loadAmount[i] === 0 || ws.loadRes[i] !== RES_STONE) { stepWhy = WHY_NO_LOAD; return R_CANNOT; }
   const t = seekPackTile(world, ws, i);
-  if (t < 0) return R_END;
+  if (t < 0) { stepWhy = WHY_NOTHING_TO_DO; return R_END; }
   return approach(world, ws, i, ACT_PACK, t, SEEK_GROUND);
 }
 
@@ -1322,12 +1398,12 @@ function runPackGround(world, ws, i) {
  */
 function runAssemble(world, ws, i, steps, base) {
   const kind = steps[base + 1], res = ws.loadRes[i];
-  if (ws.loadAmount[i] === 0 || engineCost(kind, res) === 0) return R_CANNOT;
+  if (ws.loadAmount[i] === 0 || engineCost(kind, res) === 0) { stepWhy = WHY_NO_LOAD; return R_CANNOT; }
   const e = seekEngine(world, ws, i, FIND_SITE, kind, res);
   if (e >= 0 && nearD <= 1) { startAction(ws, i, ACT_ASSEMBLE, HANDOVER_TICKS, e); return R_STAND; }
   if (e >= 0 && mayLook(ws, i)) { aimAt(ws, i, SEEK_ENGINE, nearY * world.width + nearX, nearX, nearY); return R_WALK; }
   const t = engineFreeTile(world, ws, i);
-  if (t < 0) return R_CANNOT;
+  if (t < 0) { stepWhy = WHY_NO_ROOM; return R_CANNOT; }
   startAction(ws, i, ACT_FOUND_ENGINE, HANDOVER_TICKS, t);
   return R_STAND;
 }
@@ -1341,12 +1417,17 @@ function runMakeAmmo(world, ws, i, steps, base) {
   const a = steps[base + 1], res = AMMO_RES[a];
   const amount = ws.loadAmount[i];
   if (amount > 0 && ws.loadRes[i] !== res) return unload(world, ws, i);
-  if (amount >= LOAD_MAX) return R_END;
+  if (amount >= LOAD_MAX) { stepWhy = WHY_ALREADY_HOLDS; return R_END; }
   if (!atStore(world, i)) {
     if (mayLook(ws, i)) seekStore(world, ws, i);
     return R_WALK;
   }
-  if (ammoAffordable(world, ws.owner[i], a) < 1) return R_CANNOT;
+  if (ammoAffordable(world, ws.owner[i], a) < 1) {
+    // 0.1.01: some of it in its arms already and the stock cannot pay for more: it goes on with it.
+    if (amount > 0) { stepWhy = WHY_ALREADY_HOLDS; return R_END; }
+    stepWhy = WHY_STOCK_NONE;
+    return R_CANNOT;
+  }
   startAction(ws, i, ACT_MAKE_AMMO, HANDOVER_TICKS * 2, -1);
   return R_STAND;
 }
@@ -1358,9 +1439,9 @@ function runMakeAmmo(world, ws, i, steps, base) {
  */
 function runSupply(world, ws, i) {
   const res = ws.loadRes[i];
-  if (ws.loadAmount[i] === 0 || (res !== RES_SHOT && res !== RES_FIREPOT)) return R_CANNOT;
+  if (ws.loadAmount[i] === 0 || (res !== RES_SHOT && res !== RES_FIREPOT)) { stepWhy = WHY_NO_LOAD; return R_CANNOT; }
   const e = seekEngine(world, ws, i, FIND_SUPPLY, 0, res);
-  if (e < 0) return R_CANNOT;
+  if (e < 0) { stepWhy = WHY_NO_WEAPON; return R_CANNOT; }
   return approach(world, ws, i, ACT_SUPPLY, e, SEEK_ENGINE);
 }
 
@@ -1404,6 +1485,26 @@ function runFire(world, ws, i, steps, base) {
   return R_WALK;
 }
 
+/**
+ * Shoot from the keep (0.1.01, archers.js): away from home, or carrying something, the worker walks
+ * home as Go home does (HOME_GO_STEP; arriving, it unloads and this step runs again instead of the
+ * next). At home it goes into its own keep if the keep stands and has room for it (ARCHERS_MAX):
+ * from then on it is off the map and keepTurn runs it. No keep, a fallen one or a full one: the step
+ * cannot be done (it gives its round up, waits at home, and tries again).
+ */
+function runKeepArcher(world, ws, i) {
+  const c = castleOf(world, ws.owner[i]);
+  if (c !== null && (ws.loadAmount[i] > 0 || !nearPlace(world, ws, i, c.gateX, c.gateY))) {
+    startWalkHome(ws, i, HOME_GO_STEP);
+    return R_GOTO;
+  }
+  const k = castleIndexOf(world, ws.owner[i]);
+  if (k < 0 || !keepStands(world, k)) { stepWhy = WHY_NO_KEEP; return R_CANNOT; }
+  if (archersIn(world, k) >= ARCHERS_MAX) { stepWhy = WHY_KEEP_FULL; return R_CANNOT; }
+  enterKeep(world, i, k);
+  return R_STAND;
+}
+
 const FUNCTIONS = {
   move: [beginMove, runMove],
   home: [noBegin, runHome],
@@ -1429,6 +1530,7 @@ const FUNCTIONS = {
   supply: [noBegin, runSupply],
   orders: [noBegin, runOrders],
   fire: [noBegin, runFire],
+  keeparcher: [noBegin, runKeepArcher],
 };
 const BEGIN = DIRECTIVES.map((row) => FUNCTIONS[row.key][0]);
 const RUN = DIRECTIVES.map((row) => FUNCTIONS[row.key][1]);
@@ -1776,6 +1878,7 @@ function homeHere(world, ws, i) {
  */
 function startRound(world, ws, i) {
   enterStep(ws, i, LIST_MAIN, 0);
+  logEvent(world, EV_ROUND, WHY_NONE, i, 0, -1, -1, 0, 0);
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
   ws.resumeStep[i] = 0;
   ws.resumeList[i] = LIST_MAIN;
@@ -1786,9 +1889,10 @@ function startRound(world, ws, i) {
 }
 
 /** Worker i moves from its scroll to the scroll in `slot` (follower counts kept right). */
-function switchScroll(world, i, slot) {
+function switchScroll(world, i, slot, why = WHY_SHARES) {
   const ws = world.workers;
   const old = ws.scroll[i];
+  logEvent(world, EV_JOB, why, i, 0, -1, -1, old >= 0 ? world.scrolls[old].id : -1, world.scrolls[slot].id);
   holdScroll(world, slot);
   if (old >= 0) releaseScroll(world, old);
   ws.scroll[i] = slot;
@@ -1797,7 +1901,7 @@ function switchScroll(world, i, slot) {
 /** Worker i, at home with nothing to do, takes the job in `slot` and starts its first round. */
 function takeJob(world, i, slot) {
   const ws = world.workers;
-  switchScroll(world, i, slot);
+  switchScroll(world, i, slot, WHY_NEW_JOB);
   ws.idle[i] = 0;
   ws.homeward[i] = 0;
   ws.homeWhy[i] = HOME_NONE;
@@ -1884,6 +1988,7 @@ function arrive(world, ws, i, c) {
   ws.homing[i] = 0;
   ws.homeward[i] = 0;
   const why = ws.homeWhy[i];
+  logEvent(world, EV_HOME, HOME_REASON[why], i, 0, -1, -1, why, 0);
   ws.homeWhy[i] = HOME_NONE;
   switch (why) {
     case HOME_ORDERED:
@@ -1892,7 +1997,8 @@ function arrive(world, ws, i, c) {
       if (ws.scroll[i] >= 0) startRound(world, ws, i);
       return R_STAND;
     case HOME_GO_STEP:
-      finishStep(ws, i);
+      // Shoot from the keep walks home this way too; at home that step goes on (into the keep).
+      if (currentDirective(world, ws, i) !== D_KEEP_ARCHER) finishStep(ws, i);
       return R_END;
     case HOME_GAVE_UP:
       changeJob(world, i);
@@ -1920,13 +2026,29 @@ function arrive(world, ws, i, c) {
   }
 }
 
+/** The directive of worker i's current step, or -1 (no scroll, or past the end of its list). */
+function currentDirective(world, ws, i) {
+  const s = ws.scroll[i];
+  if (s < 0) return -1;
+  const sc = world.scrolls[s];
+  const list = ws.list[i], k = ws.step[i];
+  return k < sc.len[list] ? sc.steps[stepBase(list, k)] : -1;
+}
+
+// The reason an arrival home is logged with, by homeWhy (HOME_*).
+const HOME_REASON = Uint8Array.of(WHY_NONE, WHY_ROUND_END, WHY_GAVE_UP, WHY_ORDER, WHY_NEW_JOB, WHY_DONE,
+  WHY_NO_JOB, WHY_GAVE_UP);
+
 /** A standing action of the walk home has run its time. */
 function finishHomeAction(world, ws, i) {
   const action = ws.action[i];
   ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
   if (action === ACT_UNLOAD_HOME) {
     const amount = ws.loadAmount[i];
-    if (amount > 0) world.stock[ws.owner[i] * RES_COUNT + ws.loadRes[i]] += amount;
+    if (amount > 0) {
+      world.stock[ws.owner[i] * RES_COUNT + ws.loadRes[i]] += amount;
+      logEvent(world, EV_UNLOAD, WHY_NONE, i, 0, -1, -1, ws.loadRes[i], amount);
+    }
     ws.loadAmount[i] = 0;
     ws.loadRes[i] = 0;
     return; // the arrival goes on (walkHome finds it home)
@@ -1946,7 +2068,16 @@ function finishHomeAction(world, ws, i) {
  * tried again afterwards. Otherwise it gives its round up and walks home.
  */
 function trouble(world, ws, i, sc, blocked) {
+  // 0.1.01 (the owner's raiders that turned round at the enemy door): a Move that cannot go on is
+  // over, not failed. The step ends and the list goes on (the last step: the round ends and it
+  // walks home); no stuck mark, but the reason is kept as its last trouble and logged.
+  if (blocked && sc !== null && ws.homeWhy[i] === HOME_NONE && currentDirective(world, ws, i) === D_MOVE) {
+    noteTrouble(world, i, EV_STEP_END, ws.blockWhy[i] || WHY_BLOCKED, D_MOVE);
+    finishStep(ws, i);
+    return;
+  }
   ws.stuckTimer[i] = STUCK_SHOW;
+  const why = blocked ? (ws.blockWhy[i] || WHY_BLOCKED) : (stepWhy || WHY_CANNOT);
   if (ws.homeWhy[i] !== HOME_NONE || sc === null) {
     if (blocked) {
       turnAround(ws, i);
@@ -1958,11 +2089,13 @@ function trouble(world, ws, i, sc, blocked) {
   }
   const list = ws.list[i];
   if (list !== LIST_STUCK && sc.len[LIST_STUCK] > 0) {
+    noteTrouble(world, i, EV_STEP_END, why, currentDirective(world, ws, i));
     ws.resumeList[i] = list;
     ws.resumeStep[i] = ws.step[i];
     enterList(ws, i, LIST_STUCK);
     return;
   }
+  noteTrouble(world, i, EV_GAVE_UP, why, currentDirective(world, ws, i));
   leaveStep(ws, i);
   startWalkHome(ws, i, HOME_GAVE_UP);
 }
@@ -2004,17 +2137,36 @@ function evaluate(world, ws, i, ends) {
     const steps = sc.steps, base = stepBase(list, k), d = steps[base];
     if (ws.stepBegun[i] === 0) { ws.stepBegun[i] = 1; BEGIN[d](world, ws, i, steps, base); }
     if (steps[base + 4] === LIMIT_TICKS && ws.stepTicks[i] >= steps[base + 5]) {
+      logEvent(world, EV_STEP_END, WHY_LIMIT, i, 0, -1, -1, d, 0);
       finishStep(ws, i); ends++; continue;
     }
+    stepWhy = 0;
     const r = RUN[d](world, ws, i, steps, base, sc);
     if (r === R_WALK) { ws.moving[i] = 1; return; }
     if (r === R_STAND) return;
-    if (r === R_END) { finishStep(ws, i); ends++; continue; }
+    if (r === R_END) {
+      const why = stepWhy || WHY_DONE;
+      if (NOTHING_DONE[why] === 1) noteTrouble(world, i, EV_STEP_END, why, d);
+      else logEvent(world, EV_STEP_END, why, i, 0, -1, -1, d, 0);
+      finishStep(ws, i); ends++; continue;
+    }
     if (r === R_GOTO) { ends++; continue; }
     // R_CANNOT: "when stuck" if the scroll has one, otherwise the round is given up.
+    if (stepWhy === 0) stepWhy = WHY_CANNOT;
     trouble(world, ws, i, sc, false);
     ends++;
   }
+}
+
+/**
+ * Is worker i, busy striking a siege weapon, on a Fight or Guard step with an enemy worker now in
+ * its area (enemy workers come first)? Only workers striking a weapon pay for the look.
+ */
+function enemyFirst(world, ws, i, sc) {
+  if (sc === null || ws.homeWhy[i] !== HOME_NONE || ws.pacing[i] === 1) return false;
+  const list = ws.list[i], k = ws.step[i];
+  if (k >= sc.len[list] || FIGHTING[sc.steps[stepBase(list, k)]] !== 1) return false;
+  return seekEnemy(world, i, ws.post[i]) >= 0;
 }
 
 /**
@@ -2034,19 +2186,45 @@ export function think(world, i) {
   if (sc !== null && (why === HOME_NONE || why === HOME_GO_STEP) && ws.stepBegun[i] !== 0 && timeUp(sc, ws, i)) {
     // A time limit ends the step, whatever it was doing (also a Go home on its way).
     if (why === HOME_GO_STEP) { ws.homeWhy[i] = HOME_NONE; ws.homeCompass[i] = 0; ws.pacing[i] = 0; }
+    logEvent(world, EV_STEP_END, WHY_LIMIT, i, 0, -1, -1, currentDirective(world, ws, i), 0);
     finishStep(ws, i);
     ends = 1;
   } else if (ws.action[i] !== ACT_NONE) {
-    if (--ws.actTimer[i] > 0) return;  // still busy, standing
-    const action = ws.action[i];
-    if (action === ACT_UNLOAD_HOME || action === ACT_ROUND_WAIT) { finishHomeAction(world, ws, i); ends = 1; }
-    else if (finishAction(world, ws, i, sc)) { finishStep(ws, i); ends = 1; }
+    if (ws.action[i] === ACT_ATTACK_ENGINE && enemyFirst(world, ws, i, sc)) {
+      // 0.1.01: a Fight or Guard step striking a siege weapon turns to an enemy worker that came
+      // into its area: the blow is dropped and the step looks again (and finds the worker).
+      ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
+    } else {
+      if (--ws.actTimer[i] > 0) return;  // still busy, standing
+      const action = ws.action[i];
+      if (action === ACT_UNLOAD_HOME || action === ACT_ROUND_WAIT) { finishHomeAction(world, ws, i); ends = 1; }
+      else if (finishAction(world, ws, i, sc)) { finishStep(ws, i); ends = 1; }
+    }
   } else if (ws.blocked[i] !== 0) {
     trouble(world, ws, i, sc, true);
     ends = 1;
   }
   ws.blocked[i] = 0;
   evaluate(world, ws, i, ends);
+}
+
+/**
+ * The turn of worker i inside its keep (0.1.01; step.js calls it instead of the body). The keep
+ * gone: it dies with it. Its player beaten: it stops. Its step not Shoot from the keep any more
+ * (cannot happen through the rules; a safety net): it comes out. A time limit on the step: it comes
+ * out at the home tile and the list goes on. Otherwise it shoots when its time comes (archerTurn).
+ * (The shares reach it through jobCheck, as every worker on an endless step.)
+ */
+export function keepTurn(world, i) {
+  const ws = world.workers;
+  const k = ws.inKeep[i] - 1;
+  if (!keepStands(world, k)) { killWorker(world, i); return; }
+  if (world.beaten[ws.owner[i]] === 1) return;
+  const s = ws.scroll[i];
+  if (s < 0 || currentDirective(world, ws, i) !== D_KEEP_ARCHER) { leaveKeep(world, i); return; }
+  const sc = world.scrolls[s];
+  if (timeUp(sc, ws, i)) { leaveKeep(world, i); finishStep(ws, i); return; }
+  archerTurn(world, i);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2061,7 +2239,12 @@ export function think(world, i) {
  */
 export function assignScroll(world, i, slot) {
   const ws = world.workers;
+  if (ws.inKeep[i] !== 0) leaveKeep(world, i); // a new scroll brings an archer out at the home tile
+  // 0.1.01: whatever it was busy fighting by its old step is forgotten (struck again, it defends
+  // itself); it leaves its step at once.
+  forgetFoe(ws, i);
   const old = ws.scroll[i];
+  logEvent(world, EV_JOB, WHY_HANDOUT, i, 0, -1, -1, old >= 0 ? world.scrolls[old].id : -1, slot >= 0 ? world.scrolls[slot].id : -1);
   if (slot >= 0) holdScroll(world, slot);
   if (old >= 0) releaseScroll(world, old);
   abandonWorkerDig(world, i);
@@ -2087,10 +2270,14 @@ export function assignScroll(world, i, slot) {
 }
 
 /**
- * Worker i follows a scroll that was just edited. On a step: it stays on it if that step number
- * still exists in its list, otherwise it walks home and starts the round afresh. Walking home (or
- * waiting there) it goes on doing so; a Go home step on its way becomes a walk home before a fresh
- * round. Step timers and Repeat counters are cleared, and the step begins afresh.
+ * Worker i follows a scroll that was just edited. 0.1.01 (the owner: guards "get stuck with
+ * whatever orders they were given last"): on a step, it gives its current round up (whatever the
+ * step, endless ones such as Guard here included; an archer comes out of its keep, a fight it chose
+ * is forgotten) and starts the new lists: at once if it is home with nothing to unload, else after
+ * walking home. Walking home (or waiting there) it goes on doing so and starts the new lists on
+ * arrival; a Go home step on its way becomes a walk home before a fresh round. Until 0.1.01 a
+ * worker on a step stayed on the same step number of the new lists, so a guard went on guarding
+ * where it stood whatever the edit said.
  */
 export function refreshFollower(world, i) {
   const ws = world.workers;
@@ -2099,11 +2286,11 @@ export function refreshFollower(world, i) {
   abandonWorkerDig(world, i);
   ws.repeat.fill(0, i * REPEAT_SLOTS, (i + 1) * REPEAT_SLOTS);
   if (ws.resumeStep[i] >= sc.len[ws.resumeList[i]]) { ws.resumeStep[i] = 0; ws.resumeList[i] = LIST_MAIN; }
+  if (ws.inKeep[i] !== 0) leaveKeep(world, i);
+  logEvent(world, EV_JOB, WHY_EDIT, i, 0, -1, -1, sc.id, sc.id);
   const why = ws.homeWhy[i];
   if (why === HOME_NONE) {
-    if (k < sc.len[list]) { enterStep(ws, i, list, k); return; }
-    enterStep(ws, i, LIST_MAIN, 0);
-    startWalkHome(ws, i, HOME_NEW_JOB);
+    giveRoundUp(world, ws, i);
     return;
   }
   if (why === HOME_GO_STEP) ws.homeWhy[i] = HOME_NEW_JOB;
@@ -2111,9 +2298,46 @@ export function refreshFollower(world, i) {
   ws.stepBegun[i] = 0; ws.stepTicks[i] = 0; ws.stepTiles[i] = 0;
 }
 
+/**
+ * Worker i, on a step, gives its round up for a fresh one (an edit of its scroll, or a new job by
+ * the shares): what it chose to fight is forgotten, and the main list starts from its first step,
+ * at once if it is home with nothing to unload, else when it has walked home and unloaded.
+ */
+function giveRoundUp(world, ws, i) {
+  forgetFoe(ws, i);
+  enterStep(ws, i, LIST_MAIN, 0);
+  if (homeHere(world, ws, i) && (ws.loadAmount[i] === 0 || castleOf(world, ws.owner[i]) === null)) {
+    clearTrail(ws, i);
+    startRound(world, ws, i);
+    return;
+  }
+  startWalkHome(ws, i, HOME_NEW_JOB);
+}
+
+/**
+ * The shares reach workers that never come home (0.1.01; step.js calls this when the clock of
+ * worker i's step reaches a multiple of JOB_CHECK_TICKS): on an endless step (Guard here, Fight,
+ * Wait, Shoot from the keep) it is checked for a change of job exactly as if it had just arrived
+ * home (changeJob). Moved, it ends its round: an archer comes out of its keep and starts the new
+ * job at the home tile; any other walks home and takes it up there.
+ */
+export function jobCheck(world, i) {
+  const ws = world.workers;
+  const s = ws.scroll[i];
+  if (s < 0 || ws.homeWhy[i] !== HOME_NONE || ws.halted[i] !== 0) return;
+  const d = currentDirective(world, ws, i);
+  if (d < 0 || ENDLESS[d] !== 1) return;
+  changeJob(world, i);
+  if (ws.scroll[i] === s) return;
+  abandonWorkerDig(world, i);
+  if (ws.inKeep[i] !== 0) leaveKeep(world, i);
+  giveRoundUp(world, ws, i);
+}
+
 /** The quick orders, for commands.js. The worker must be alive. */
 export function orderHalt(world, i) {
   const ws = world.workers;
+  if (ws.inKeep[i] !== 0) leaveKeep(world, i); // every quick order brings an archer out first
   ws.halted[i] = 1;
   ws.blocked[i] = 0;
   abandonWorkerDig(world, i);
@@ -2125,6 +2349,7 @@ export function orderHalt(world, i) {
  */
 export function orderResume(world, i) {
   const ws = world.workers;
+  if (ws.inKeep[i] !== 0) leaveKeep(world, i);
   ws.halted[i] = 0;
   if (ws.homing[i] === HOME_ORDER) {
     ws.homing[i] = 0; ws.pacing[i] = 0; ws.homeWhy[i] = HOME_NONE; ws.homeCompass[i] = 0;
@@ -2135,21 +2360,39 @@ export function orderResume(world, i) {
 
 export function orderTurn(world, i) {
   const ws = world.workers;
+  if (ws.inKeep[i] !== 0) leaveKeep(world, i);
   turnAround(ws, i);
   if (ws.pacing[i] !== 0) ws.pacing[i] = 3 - ws.pacing[i];
 }
 
-/** Go home, the quick order: it walks home as at the end of a round and is halted there. */
+/**
+ * Go home, the quick order (0.1.01; the owner: "When 'go home' is chosen, the workers should
+ * automatically resume, or whatever they would normally do on their return trip"): the worker
+ * gives its current round up and walks home exactly as at the end of a round (HOME_ROUND); on
+ * arriving it unloads, the share rule may change its job, and the next round starts. It is not
+ * halted there (until 0.1.01 it was, and needed a Resume); a halted worker told to go home is no
+ * longer halted. A worker with no job walks home and waits there (HOME_JOBLESS). A worker with no
+ * brain (SCROLL_RAW, the page's test crowds) has no rounds: it walks home and is halted there, as
+ * before (HOME_ORDERED).
+ */
 export function orderHome(world, i) {
   const ws = world.workers;
+  if (ws.inKeep[i] !== 0) leaveKeep(world, i);
   abandonWorkerDig(world, i);
   ws.halted[i] = 0;
   ws.blocked[i] = 0;
-  // A standing action is dropped; the step itself is kept and begins afresh afterwards.
-  ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
-  ws.stepBegun[i] = 0;
   ws.crewOf[i] = -1; // it leaves the weapon it served
-  startWalkHome(ws, i, HOME_ORDERED);
+  if (ws.scroll[i] === SCROLL_RAW) {
+    ws.action[i] = ACT_NONE; ws.actTimer[i] = 0; ws.actTarget[i] = -1;
+    ws.stepBegun[i] = 0;
+    startWalkHome(ws, i, HOME_ORDERED);
+    return;
+  }
+  // Its round is given up: the step, its standing action and a fight it chose.
+  logEvent(world, EV_GAVE_UP, WHY_ORDER, i, 0, -1, -1, currentDirective(world, ws, i), 0);
+  forgetFoe(ws, i);
+  leaveStep(ws, i);
+  startWalkHome(ws, i, ws.scroll[i] >= 0 ? HOME_ROUND : HOME_JOBLESS);
 }
 
 /** For the body: how much faster worker i digs (its shovel's speed, or 1). */

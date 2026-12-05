@@ -62,9 +62,11 @@ const FIGHT = [D_FIGHT, 0, 0, 0, 0, 0];
 const GUARD = [D_GUARD, 0, 0, 0, 0, 0];
 
 test('the table: three hand weapons, health and the pace of blows; the new directives are rows', () => {
-  assert.equal(WORKER_HEALTH, 10);
+  // After the first play of 0.1 (weaker hand weapons): health 40 (was 10), a spear 4 (was 3), a
+  // sword lasts 150 blows (was 120).
+  assert.equal(WORKER_HEALTH, 40);
   assert.equal(BLOW_TICKS, 10);
-  assert.deepEqual(HAND_WEAPONS.map((h) => [h.key, h.damage, h.blows]), [['hands', 1, 0], ['spear', 3, 40], ['sword', 5, 120]]);
+  assert.deepEqual(HAND_WEAPONS.map((h) => [h.key, h.damage, h.blows]), [['hands', 1, 0], ['spear', 4, 40], ['sword', 5, 150]]);
   assert.deepEqual(HAND_WEAPONS[WEAPON_SPEAR].cost, [1, 1, 0, 0, 0, 0]);
   assert.deepEqual(HAND_WEAPONS[WEAPON_SWORD].cost, [1, 0, 0, 0, 0, 1]);
   assert.equal(DIRECTIVES[D_MAKE_WEAPON].key, 'weapon');
@@ -103,33 +105,40 @@ test('Fight: the other defends itself; a sword beats bare hands in health / dama
   assert.equal(w.workers.fight[a], FIGHT_STRIKE);
   assert.equal(w.workers.fight[b], FIGHT_STRIKE);
   assert.equal(w.workers.foe[b], workerHandle(w, a), 'b remembers who struck it');
-  assert.equal(w.workers.weaponBlows[a], 119, 'one blow used');
+  const full = HAND_WEAPONS[WEAPON_SWORD].blows;
+  assert.equal(w.workers.weaponBlows[a], full - 1, 'one blow used');
   run(w, BLOW_TICKS - 1);
-  assert.ok(alive(w, b), 'no second blow before BLOW_TICKS');
+  assert.equal(w.workers.health[b], WORKER_HEALTH - 5, 'no second blow before BLOW_TICKS');
   stepWorld(w);
-  assert.ok(!alive(w, b), `dead after ${Math.ceil(WORKER_HEALTH / 5)} blows`);
-  assert.equal(w.workers.weaponBlows[a], 118);
-  assert.equal(w.workers.health[a], WORKER_HEALTH - 1, 'health does not come back');
+  assert.equal(w.workers.health[b], WORKER_HEALTH - 10, 'the second blow');
+  const blows = Math.ceil(WORKER_HEALTH / 5); // 8: three and a half seconds
+  run(w, (blows - 3) * BLOW_TICKS + BLOW_TICKS - 1);
+  assert.ok(alive(w, b), `alive after ${blows - 1} blows`);
+  stepWorld(w);
+  assert.ok(!alive(w, b), `dead after ${blows} blows`);
+  assert.equal(w.workers.weaponBlows[a], full - blows);
+  assert.equal(w.workers.health[a], WORKER_HEALTH - (blows - 1), 'b struck back until it fell');
   // With no enemy left, Fight ends and the list goes on.
   stepWorld(w);
   assert.equal(w.workers.step[a], 1);
   assert.equal(w.workers.fight[a], FIGHT_NONE);
   assert.equal(w.workers.foe[a], NO_FOE);
   run(w, 200);
-  assert.equal(w.workers.health[a], WORKER_HEALTH - 1);
+  assert.equal(w.workers.health[a], WORKER_HEALTH - (blows - 1), 'health does not come back');
 });
 
-test('bare hands against bare hands take 10 blows; whoever strikes first wins', () => {
+test('bare hands against bare hands take 40 blows (almost 20 seconds); whoever strikes first wins', () => {
   const w = flatWorld();
   const a = spawnWorker(w, 0, 10, 10, DIR_E);
   const b = spawnWorker(w, 1, 11, 11, DIR_W); // diagonal neighbour: in blow range
   give(w, a, [FIGHT, STAY], 0);
   give(w, b, [STAY], 1);
-  run(w, 1 + 9 * BLOW_TICKS - 1);
+  run(w, 1 + (WORKER_HEALTH - 1) * BLOW_TICKS - 1);
   assert.ok(alive(w, b) && w.workers.health[b] === 1);
   stepWorld(w);
-  assert.ok(!alive(w, b), '10 blows of 1');
-  assert.equal(w.workers.health[a], 1, 'b struck back 9 times');
+  assert.ok(!alive(w, b), '40 blows of 1');
+  assert.equal(w.workers.health[a], 1, 'b struck back 39 times');
+  assert.equal(w.tick, 1 + (WORKER_HEALTH - 1) * BLOW_TICKS, 'the fight lasted 391 ticks');
 });
 
 test('a weapon loses a blow per strike and is gone at zero: then bare hands', () => {
@@ -142,15 +151,15 @@ test('a weapon loses a blow per strike and is gone at zero: then bare hands', ()
   give(w, b, [STAY], 1);
   w.workers.health[a] = 200; w.workers.health[b] = 200;
   stepWorld(w);
-  assert.equal(w.workers.health[b], 197);
+  assert.equal(w.workers.health[b], 196);
   assert.equal(w.workers.weaponBlows[a], 1);
   run(w, BLOW_TICKS);
-  assert.equal(w.workers.health[b], 194);
+  assert.equal(w.workers.health[b], 192);
   assert.equal(w.workers.weapon[a], WEAPON_HANDS, 'the spear is gone');
   assert.equal(w.workers.weaponBlows[a], 0);
   run(w, BLOW_TICKS);
-  assert.equal(w.workers.health[b], 193, 'now 1 a blow');
-  assert.equal(w.workers.weaponBlows[b], 117, 'b used its sword three times');
+  assert.equal(w.workers.health[b], 191, 'now 1 a blow');
+  assert.equal(w.workers.weaponBlows[b], HAND_WEAPONS[WEAPON_SWORD].blows - 3, 'b used its sword three times');
 });
 
 test('a worker that dies in a fight frees its slot, and what it carried is lost', () => {
@@ -162,7 +171,7 @@ test('a worker that dies in a fight frees its slot, and what it carried is lost'
   const h = workerHandle(w, b);
   give(w, a, [FIGHT, STAY], 0);
   give(w, b, [STAY], 1);
-  run(w, BLOW_TICKS + 1);
+  run(w, (Math.ceil(WORKER_HEALTH / 5) - 1) * BLOW_TICKS + 1);
   assert.ok(!alive(w, b));
   assert.equal(w.objects.count, 0, 'no pile left');
   assert.equal(w.workers.alive, 1);
@@ -193,7 +202,7 @@ test('a woodcutter struck from behind drops its gathering, fights, and goes back
   assert.equal(w.workers.action[cutter], ACT_NONE);
   assert.equal(w.workers.fight[cutter], FIGHT_STRIKE);
   assert.equal(w.workers.health[enemy], WORKER_HEALTH - 5);
-  runUntil(w, () => !alive(w, enemy), 40);
+  runUntil(w, () => !alive(w, enemy), 100);
   const during = w.workers.stepTicks[cutter];
   assert.ok(during - before <= 2, `the clock stood still while it fought (${before} -> ${during})`);
   assert.equal(w.workers.step[cutter], 0, 'still on its Collect step');
@@ -277,7 +286,7 @@ test('a halted worker, a raw walker and an idle one still defend themselves', ()
   assert.equal(w.workers.scroll[r], SCROLL_RAW);
   const e2 = spawnWorker(w, 1, 12, 20, DIR_W);
   give(w, e2, [FIGHT], 1);
-  run(w, 60);
+  run(w, 90);
   assert.ok(!alive(w, e1), 'the halted worker won');
   assert.equal(w.workers.halted[h], 1, 'and is still halted');
   assert.equal(w.workers.x[h], 10);
@@ -292,7 +301,7 @@ test('a halted worker, a raw walker and an idle one still defend themselves', ()
   assert.equal(w.workers.idle[idle], 1);
   const e3 = spawnWorker(w, 1, 31, 28, DIR_W);
   give(w, e3, [FIGHT], 1);
-  run(w, 30);
+  run(w, 90);
   assert.ok(!alive(w, e3), 'the idle worker won');
   assert.equal(w.workers.idle[idle], 1, 'and waits on');
   // The raw walker walks on east as before.
@@ -313,7 +322,7 @@ test('a digger that is struck stops digging and fights', () => {
   give(w, e, [FIGHT], 1);
   run(w, 3);
   assert.notEqual(w.workers.state[d], W_DIG);
-  runUntil(w, () => !alive(w, e), 40);
+  runUntil(w, () => !alive(w, e), 100);
   runUntil(w, () => w.workers.state[d] === W_DIG, 10); // back to digging
 });
 
@@ -380,7 +389,7 @@ test('Guard here fights whoever comes into its area, then walks back to its post
   give(w, e, [STAY], 1);
   stepWorld(w);
   assert.equal(w.workers.foe[g], workerHandle(w, e));
-  runUntil(w, () => !alive(w, e), 100);
+  runUntil(w, () => !alive(w, e), 200);
   assert.notEqual(w.workers.x[g], 10, 'it went out to fight');
   runUntil(w, () => w.workers.x[g] === 10 && w.workers.y[g] === 10, 100);
   run(w, 500);
@@ -430,7 +439,7 @@ test('Make weapon gives exactly the kind named and pays for it at a store', () =
   give(w, i, [[D_MAKE_WEAPON, WEAPON_SWORD, 0, 0, 0, 0], STAY], 0);
   run(w, HANDOVER_TICKS * 2 + 2);
   assert.equal(w.workers.weapon[i], WEAPON_SWORD, 'the spear is thrown away');
-  assert.equal(w.workers.weaponBlows[i], 120);
+  assert.equal(w.workers.weaponBlows[i], HAND_WEAPONS[WEAPON_SWORD].blows);
   assert.deepEqual([w.stock[RES_WOOD], w.stock[RES_STONE], w.stock[RES_IRON]], [3, 4, 0]);
   // Not at a store: it walks on (toward one in its area).
   const j = spawnWorker(w, 0, 14, 10, DIR_E);
@@ -450,7 +459,7 @@ test('Make weapon refuses when the stock cannot pay, and skips when a good one i
   assert.equal(w.stock[RES_WOOD], 10);
   // A sword held, more than half its blows left: a spear (or a sword) is not made.
   const k = spawnWorker(w, 0, 10, 11, DIR_E);
-  arm(w, k, WEAPON_SWORD, 61);
+  arm(w, k, WEAPON_SWORD, (HAND_WEAPONS[WEAPON_SWORD].blows >> 1) + 1);
   give(w, k, [[D_MAKE_WEAPON, WEAPON_SPEAR, 0, 0, 0, 0], STAY], 0);
   stepWorld(w);
   assert.equal(w.workers.step[k], 1, 'skipped at once');

@@ -53,6 +53,9 @@ console.log(`Simulation benchmark, Node ${process.version}, best of several runs
 
 const gen160 = best(5, () => generateMap({ seed: 1, width: 160, height: 160 }));
 line('generate 160 x 160 map', gen160.ms, `   checksum ${gen160.result.checksum}`);
+// 0.1.01: the match map is 256 by 256.
+const gen256 = best(5, () => generateMap({ seed: 1, width: 256, height: 256 }));
+line('generate 256 x 256 map', gen256.ms, `   checksum ${gen256.result.checksum}`);
 const gen512 = best(3, () => generateMap({ seed: 1, width: 512, height: 512 }));
 line('generate 512 x 512 map', gen512.ms, `   checksum ${gen512.result.checksum}`);
 
@@ -540,7 +543,7 @@ for (let run = 0; run < 4; run++) {
 // whatever huts and weapons the map has; best of several runs of 50 rebuilds, the first of each
 // run on a fresh copy (so new tiles are seen in it). It runs once every SIGHT_TICKS ticks, so the
 // cost added to a tick on average is the rebuild divided by SIGHT_TICKS.
-for (const map of [gen160.result, gen512.result]) {
+for (const map of [gen160.result, gen256.result, gen512.result]) {
   const REBUILDS = 50;
   let bestMs = Infinity, sw = null;
   for (let run = 0; run < 4; run++) {

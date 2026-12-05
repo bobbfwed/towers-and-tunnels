@@ -7,7 +7,7 @@
 // with a faster spawn until the crowd is complete. The markers are drawn for player 0, as on
 // the game page (with nobody selected: the "?" and "!" bubbles, the pills, the see-through pass). Every frame's time is recorded, and so is the simulation's time per tick; the
 // results are shown in large type and left in window.__bench for automated runs.
-// URL options: size (160 or 512), seed (1), seconds (20), workers (200; 0 for none), fixed=1
+// URL options: size (160, 256 or 512), seed (1), seconds (20), workers (200; 0 for none), fixed=1
 // (keep the resolution at full instead of letting it adapt), fog=1 (draw with the fog of war on; off by
 // default, so results stay comparable with earlier runs).
 
@@ -21,7 +21,10 @@ import { createTicker } from '../src/ticker.js';
 
 const DEG = Math.PI / 180;
 const params = new URLSearchParams(location.search);
-const size = (Number(params.get('size')) || 160) >= 400 ? 512 : 160;
+// Sizes: 160 (the first maps; kept so old numbers stay comparable), 256 (the match map since
+// 0.1.01) and 512 (the stress map).
+const asked = Number(params.get('size')) || 160;
+const size = asked >= 400 ? 512 : asked >= 200 ? 256 : 160;
 const seed = Number(params.get('seed')) || 1;
 const seconds = Math.max(5, Math.min(120, Number(params.get('seconds')) || 20));
 const fixed = params.get('fixed') === '1';
@@ -231,6 +234,7 @@ function show(r) {
     <div class="buttons">
       <button type="button" id="copy">Copy result</button>
       <button type="button" data-size="160">Run the 160 map</button>
+      <button type="button" data-size="256">Run the 256 map</button>
       <button type="button" data-size="512">Run the 512 map</button>
       <button type="button" data-workers="200">200 workers</button>
       <button type="button" data-workers="800">800 workers</button>
