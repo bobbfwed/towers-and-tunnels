@@ -43,6 +43,7 @@ import { standHeight } from './standing.js';
 import { groundTop } from './ground.js';
 import { FIGURE_HEIGHT } from './figures.js';
 import { TEAM_COLOURS } from './models.js';
+import { visibleTo, SEE_WORKER } from './fog.js';
 
 // ---------------------------------------------------------------------------------------------
 // What the badge shows
@@ -746,9 +747,10 @@ function fallsTooFar(world, ws, i) {
 }
 
 /**
- * The marker layer. scale: CSS-pixel size factor (a little bigger on touch screens).
+ * The marker layer. scale: CSS-pixel size factor (a little bigger on touch screens). fogView: the
+ * fog of war (fog.js): an enemy's health bar shows only where the player watches it.
  */
-export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
+export function createMarkerLayer(gl, world, { scale = 1, fogView = null } = {}) {
   const { canvas: sheetCanvas, cells } = paintSheet();
   const iconCells = BADGE_ICONS.map((n) => cells[n]);
   const digitCells = Array.from({ length: 10 }, (_, n) => cells[`digit${n}`]);
@@ -976,7 +978,7 @@ export function createMarkerLayer(gl, world, { scale = 1 } = {}) {
     for (let i = 0, end = ws.count; i < end; i++) {
       if (ws.state[i] === W_NONE || ws.owner[i] === player || health[i] >= WORKER_HEALTH) continue;
       const z = Z[i];
-      if (z !== z) continue;
+      if (z !== z || !visibleTo(fogView, SEE_WORKER, ws.owner[i], ws.x[i], ws.y[i])) continue;
       const x = X[i], y = Y[i];
       if (cut && plane[0] * x + plane[1] * y + plane[2] * (z + 0.85) > plane[3]) continue;
       if (surface && groundTop(world, ws.y[i] * W + ws.x[i]) > ws.z[i]) continue;

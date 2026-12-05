@@ -16,7 +16,8 @@
 // else the resource + 1), tool (0 for none, else 1 + kind * 3 + tier); then (milestone 5) four
 // more: its hand weapon (HAND_WEAPONS index), the fighting pose (0 to 255: 255 trading blows,
 // about 150 walking at its foe), how far its blow has gone (255 at the blow, running down to 0
-// before the next), the flash of being struck; and four more: dying (0 to 255) and three spare.
+// before the next), the flash of being struck; and four more: dying (0 to 255), vanishing (the fog
+// of war, milestone 6: 255 when gone from sight) and two spare.
 //
 // Fighting (milestone 5): a worker with a foe turns to face it; the left arm, which holds the
 // weapon (a spear levelled at the foe, a sword raised and brought down, or a fist), strikes in
@@ -56,6 +57,7 @@ import { FIGURE, PICK, figureTeamColours, RESOURCE_COLOURS } from './models.js';
 import { buildFigureMesh, FIGURE_VERTEX_BYTES } from './figure-mesh.js';
 import { standHeight, floorBelow } from './standing.js';
 import { groundTop } from './ground.js';
+import { visibleTo, SEE_WORKER } from './fog.js';
 
 export const RECORD_BYTES = 48;
 
@@ -86,6 +88,7 @@ const FIGHT_RATE = 9;      // per second: the fighting pose in and out
 const FLASH_FADE = 3.2;    // per second: the red flash of a blow fades
 const GHOSTS = 24;         // dying figures drawn at once at most (a fixed budget)
 const GHOST_LIFE = 0.85;   // seconds a dying figure takes to tip over and fade
+const VANISH_SECONDS = 0.4; // another player's worker dissolves away this fast at the edge of sight
 
 const TWO_PI = 2 * Math.PI;
 // The figure faces +y in its own space; turn t sends +y to (-sin t, cos t).
@@ -139,6 +142,7 @@ flat out float vUnder;
 flat out vec3 vTeam;
 flat out float vFlash;
 flat out float vDie;
+flat out float vVanish;
 
 // Swing about the side axis through o: a positive angle moves what hangs below o forward.
 vec3 swing(vec3 p, vec3 o, float a) {
@@ -162,6 +166,7 @@ void main() {
   vTeam = uHood[team];
   vFlash = iFight.w;
   vDie = iDie.x;
+  vVanish = iDie.y;
   if (uSeeThrough > 0.5 && (float(team) != uPlayer || iPose.y > 0.5 || iDie.x > 0.0)) {
     // The see-through pass shows only the player's own workers above ground.
     vWorld = vec3(0.0); vLocal = vec3(0.0); vBand = 0.0; vDetail = 0.0; vUnder = 0.0;
@@ -316,6 +321,7 @@ flat in float vUnder;
 flat in vec3 vTeam;
 flat in float vFlash;
 flat in float vDie;
+flat in float vVanish;
 uniform float uSeeThrough;
 uniform float uTool;
 out vec4 outColour;
@@ -323,6 +329,12 @@ ${VIEW_GLSL}
 ${LIGHT_GLSL}
 void main() {
   CUT_AWAY(vWorld);
+  // Leaving the player's sight (the fog of war): the figure dissolves in small specks fixed on
+  // its body, more of them as it goes.
+  if (vVanish > 0.0) {
+    vec3 q = floor(vLocal * 9.0);
+    if (fract(sin(dot(q, vec3(12.9898, 78.233, 37.719))) * 43758.5453) < vVanish) discard;
+  }
   if (uSeeThrough > 0.5) { outColour = vec4(mix(vTeam, vec3(1.0), 0.3), 0.36); return; }
   // A dying figure darkens as it sinks away.
   float dim = 1.0 - 0.45 * smoothstep(0.45, 1.0, vDie);
@@ -374,7 +386,7 @@ void main() {
 #endif
   // Fainter and wider the higher the worker is above it; none in the water.
   float h = max(iPlace.z - iMore.y, 0.0);
-  float a = 0.42 / (1.0 + 0.3 * h) * k * (1.0 - iFlags.w) * (1.0 - iDie.x);
+  float a = 0.42 / (1.0 + 0.3 * h) * k * (1.0 - iFlags.w) * (1.0 - iDie.x) * (1.0 - iDie.y);
   vUv = aCorner;
   vAlpha = a;
   if (a < 0.01 || iMore.y < -100.0) { vWorld = vec3(0.0); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
@@ -431,7 +443,7 @@ void main() {
   // As the figure shrinks away, the pin grows in over it and turns solid quickly: a half-
   // transparent pin over grass would read as a different colour.
   float pin = 1.0 - k;
-  vAlpha = clamp(pin * 3.0, 0.0, 1.0);
+  vAlpha = clamp(pin * 3.0, 0.0, 1.0) * (1.0 - iDie.y);
 #ifdef GHOST
   // X-ray: pins of workers on the surface are faint, those underground bright.
   if (iPose.y < 0.5) { vColour = mix(uGhost, vColour, 0.45); vAlpha *= 0.6; }
@@ -474,7 +486,11 @@ const QUAD = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
 const PIN_QUAD = new Float32Array([-0.5, 0, 0.5, 0, 0.5, 1, -0.5, 1]);
 const QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
-export function createFigureLayer(gl, world, look) {
+/**
+ * fv: the fog view (fog.js), or null: another player's worker shows only where the player watches
+ * the tile it stands on; it dissolves away over a moment as it leaves (and in as it comes).
+ */
+export function createFigureLayer(gl, world, look, fv = null) {
   /** Player p's castle (for drawing its waiting workers in front of the door), or null. */
   const castleOfOwner = (p) => {
     const cs = world.castles;
@@ -621,9 +637,10 @@ export function createFigureLayer(gl, world, look) {
   // The smoothed drawing state of every worker slot.
   let slots = 0;
   let dx, dy, dz, turn, phase, gait, fall, drown, digging, seen, genSeen;
-  let fightK, flash, lastHealth, lastTeam, lastWeapon;
+  let fightK, flash, lastHealth, lastTeam, lastWeapon, vanish;
   function growSlots(n) {
     const grow = (Old, T) => { const a = new T(n); if (Old) a.set(Old); return a; };
+    vanish = grow(vanish, Float32Array);
     dx = grow(dx, Float32Array); dy = grow(dy, Float32Array); dz = grow(dz, Float32Array);
     turn = grow(turn, Float32Array); phase = grow(phase, Float32Array);
     gait = grow(gait, Float32Array); fall = grow(fall, Float32Array); drown = grow(drown, Float32Array);
@@ -672,6 +689,7 @@ export function createFigureLayer(gl, world, look) {
     const turnK = 1 - Math.exp(-TURN_RATE * dt), gaitK = 1 - Math.exp(-GAIT_RATE * dt);
     const poseK = 1 - Math.exp(-POSE_RATE * dt);
     const fightRate = 1 - Math.exp(-FIGHT_RATE * dt), flashFade = FLASH_FADE * dt;
+    const fogOn = !!(fv && fv.on), vanishStep = dt / VANISH_SECONDS;
     const foe = ws.foe, fightState = ws.fight, health = ws.health, crewOf = ws.crewOf, en = world.engines;
     const planes = cam.planes, e = cam.eye, fw = cam.forward;
     const fogEnd = cam.fogEnd;
@@ -688,6 +706,15 @@ export function createFigureLayer(gl, world, look) {
       if (st === W_NONE) { if (seen[i]) addGhost(i); seen[i] = 0; continue; }
       // A new worker in the slot (it died and another came out between two frames): start afresh.
       if (genSeen[i] !== gen[i]) { if (seen[i]) addGhost(i); seen[i] = 0; genSeen[i] = gen[i]; }
+      // The fog of war (fog.js): another player's worker outside the watched area dissolves away
+      // (vanish runs from 0 to 1) and is then not drawn at all; coming into sight, it dissolves in.
+      if (fogOn && ws.owner[i] !== fv.player) {
+        const shown = visibleTo(fv, SEE_WORKER, ws.owner[i], ws.x[i], ws.y[i]);
+        let vn = seen[i] === 0 ? 1 : vanish[i];
+        vn = shown ? Math.max(0, vn - vanishStep) : Math.min(1, vn + vanishStep);
+        vanish[i] = vn;
+        if (vn >= 1) { seen[i] = 0; dz[i] = NaN; continue; }
+      } else vanish[i] = 0;
       workerPosition(world, i, alpha, P);
       // Crew standing within their weapon's frame (on its tile, or in front of or behind it along
       // its length) are drawn beside it instead: moved out sideways, square to the way it throws.
@@ -840,7 +867,7 @@ export function createFigureLayer(gl, world, look) {
       const bt = fs === FIGHT_STRIKE ? (attacking && fightState[i] === FIGHT_NONE ? ws.actTimer[i] : ws.blowTimer[i]) - alpha : 0;
       ru8[ob + 10] = bt > 0 ? Math.min(255, (bt / BLOW_TICKS) * 255) : 0;
       ru8[ob + 11] = flash[i] * 255;
-      ru8[ob + 12] = 0; ru8[ob + 13] = 0; ru8[ob + 14] = 0; ru8[ob + 15] = 0;
+      ru8[ob + 12] = 0; ru8[ob + 13] = vanish[i] * 255; ru8[ob + 14] = 0; ru8[ob + 15] = 0;
       n++;
     }
     lastCount = ws.count;

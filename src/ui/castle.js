@@ -9,6 +9,8 @@
 //     colour on the castle line, a message, and a red countdown ring round the keep in the 3D view;
 //     the same in a friendly colour while the player's fighters hold an enemy keep;
 //   - "Your door has fallen" when the door breaks.
+//   - (milestone 6) the enemy keep's health on the castle line, only while the player watches one
+//     of its tiles (the fog of war); otherwise "not in sight".
 // Nothing here changes the world. Everything is written to the page only when it changed.
 
 import { PIECES, RESOURCES, PIECE_DOOR, PIECE_KEEP, TICKS_PER_SECOND } from '../sim/constants.js';
@@ -18,6 +20,7 @@ import { P_STANDING } from '../sim/piece-store.js';
 import { pieceWords } from '../render/pieces.js';
 import { createWorldLabel } from './labels.js';
 import { esc } from './shelf.js';
+import { visibleTo, SEE_INFO, SEE_PIECE } from '../render/fog.js';
 
 const REFRESH_MS = 250;
 const MESSAGE_MS = 5000;       // a message stays this long, then fades
@@ -57,6 +60,7 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam, 
   line.innerHTML = `
     <button type="button" class="cl-item" data-part="keep" title="The keep: tap to look at it">${pic('keep', 18)}<span class="cl-name">Keep</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>
     <button type="button" class="cl-item" data-part="door" title="The door: tap to look at it">${pic('door', 18)}<span class="cl-name">Door</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>
+    <button type="button" class="cl-item cl-enemy" data-part="enemy" hidden title="The enemy keep">${pic('keep', 18)}<span class="cl-name">Enemy keep</span><span class="cl-bar"><i></i></span><b class="cl-text"></b></button>
     <button type="button" class="cl-item cl-hold" data-part="held" hidden title="Enemy fighters stand by your keep: drive them off before the time runs out. Tap to look.">${pic('blades', 18)}<b class="cl-text"></b></button>
     <button type="button" class="cl-item cl-hold friend" data-part="theirs" hidden title="Your fighters hold the enemy keep. Tap to look.">${pic('blades', 18)}<b class="cl-text"></b></button>`;
   row.appendChild(line);
@@ -83,6 +87,12 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam, 
   line.addEventListener('click', (e) => {
     const b = e.target.closest('.cl-item');
     if (!b) return;
+    if (b.dataset.part === 'enemy') {
+      // Only once the player has seen it: the line must not show him the way.
+      if (enemySeen) focus(enemyAt[0], enemyAt[1]);
+      b.blur();
+      return;
+    }
     if (b.dataset.part === 'held' || b.dataset.part === 'theirs') {
       const c = world.castles[b.dataset.part === 'held' ? k : enemyHeld];
       if (c) focus(c.x + 0.5, c.y + 0.5);
@@ -116,6 +126,47 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam, 
         ? `The ${p.key}: ${pc.health[s]} of ${pc.full[s]} health${share > 1 ? ' (reinforced)' : ''}. Tap to look at it.`
         : `The ${p.key} is gone. Rebuild damage can raise it again. Tap to look.`;
     }
+    refreshEnemy();
+  }
+
+  // --- the enemy keep (milestone 6): its health only while the player watches one of its tiles ---
+  const enemyEl = line.querySelector('[data-part="enemy"]');
+  const enemyPart = { fill: enemyEl.querySelector('.cl-bar i'), text: enemyEl.querySelector('.cl-text'), shown: '' };
+  const enemyInfo = createCastleInfo(), enemyAt = [0, 0];
+  let enemySeen = false;
+  function refreshEnemy() {
+    const e = world.castles.findIndex((c) => c.owner !== player);
+    if (enemyEl.hidden !== (e < 0)) enemyEl.hidden = e < 0;
+    if (e < 0) return;
+    castleInfo(world, e, enemyInfo);
+    const pc = world.pieces, s = enemyInfo.keep;
+    const alive = s >= 0 && pc.state[s] === P_STANDING;
+    const fv = renderer ? renderer.fogView : null;
+    let watched, seen;
+    if (alive) {
+      const x0 = pc.x[s], y0 = pc.y[s], x1 = x0 + pc.sx[s] - 1, y1 = y0 + pc.sy[s] - 1;
+      watched = visibleTo(fv, SEE_INFO, pc.owner[s], x0, y0, x1, y1);
+      seen = visibleTo(fv, SEE_PIECE, pc.owner[s], x0, y0, x1, y1);
+      enemyAt[0] = x0 + pc.sx[s] / 2; enemyAt[1] = y0 + pc.sy[s] / 2;
+    } else {
+      const c = world.castles[e];
+      watched = visibleTo(fv, SEE_INFO, c.owner, c.x, c.y);
+      seen = visibleTo(fv, SEE_PIECE, c.owner, c.x, c.y);
+      enemyAt[0] = c.x + 0.5; enemyAt[1] = c.y + 0.5;
+    }
+    enemySeen = seen;
+    const share = alive && watched ? healthShare(pc.health[s], pc.full[s]) : 0;
+    const pct = Math.round(share * 100);
+    const words = !watched ? 'not in sight' : alive ? `${pct}%` : 'fallen';
+    const key = `${words}|${Math.min(100, pct)}`;
+    if (key === enemyPart.shown) return;
+    enemyPart.shown = key;
+    enemyPart.fill.style.width = watched ? `${Math.min(100, pct)}%` : '0%';
+    enemyPart.text.textContent = words;
+    enemyEl.classList.toggle('unseen', !watched);
+    enemyEl.title = !watched
+      ? (seen ? 'The enemy keep: not in sight now. Tap to look where it stands.' : 'The enemy keep: not found yet. Send workers to look for it.')
+      : alive ? `The enemy keep: ${pc.health[s]} of ${pc.full[s]} health. Tap to look at it.` : 'The enemy keep has fallen.';
   }
 
   // --- keeps being held (milestone 5) ---
@@ -241,7 +292,9 @@ export function createCastlePanels(root, bar, { world, player, pic, focus, cam, 
     get messages() { return shownMsgs.map((m) => m.el.querySelector('span').textContent); },
     get ruinLabels() { return ruinCount; },
     /** Presses the keep's or the door's part of the line (for the automated checks). */
-    press(key) { const p = parts.find((q) => q.key === key); if (p) p.el.click(); return !!p; },
+    press(key) { if (key === 'enemy') { enemyEl.click(); return true; } const p = parts.find((q) => q.key === key); if (p) p.el.click(); return !!p; },
+    /** The words shown for the enemy keep ("85%", "not in sight"). */
+    get enemyKeep() { return enemyPart.shown.split('|')[0]; },
     /** Taps the newest message (for the automated checks). */
     tapMessage() { if (!shownMsgs.length) return false; shownMsgs[0].el.click(); return true; },
   };

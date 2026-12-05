@@ -89,7 +89,51 @@ vec3 hazed(vec3 colour, vec3 world) {
   float f = smoothstep(uFog.x, uFog.y, d);
   return mix(colour, uHaze, f * f * (3.0 - 2.0 * f) * 0.5 + f * 0.5);
 }
+
+// The fog of war (milestone 6, cloud.js): with FOG defined (the fog is on), fogged(c, p) greys a
+// colour where the player does not watch the tile under world point p now, and turns it into the
+// cloud's colour where he has never seen it. The texture's linear filtering blends one tile into
+// the next, so the edges are soft; uFogInfo.z eases the old state (rg) into the new (ba).
+#ifdef FOG
+uniform highp sampler2D uFogTex;
+uniform vec3 uFogInfo; // map width, height, easing 0..1
+vec2 fogAt(vec2 p) {
+  // The place read is wobbled by up to most of a tile, so the edges of sight (squares in the
+  // rules) wander like the edge of a mist instead of running in straight lines.
+  p += vec2(sin(p.y * 0.83 + p.x * 0.31), sin(p.x * 0.77 - p.y * 0.36 + 1.7)) * 0.7;
+  vec4 f = texture(uFogTex, p / uFogInfo.xy);
+  return mix(f.rg, f.ba, uFogInfo.z);
+}
+vec3 fogged(vec3 c, vec3 world) {
+  vec2 f = fogAt(world.xy);
+  float seen = smoothstep(0.3, 0.97, f.x);
+  float watched = smoothstep(0.15, 0.85, f.y);
+  float l = dot(c, vec3(0.3, 0.59, 0.11));
+  vec3 grey = mix(vec3(l), c, FOG_KEEP) * FOG_DIM + FOG_TINT;
+  c = mix(grey, c, watched);
+  return mix(FOG_CLOUD, c, seen);
+}
+#else
+vec3 fogged(vec3 c, vec3 world) { return c; }
+#endif
 `;
+
+/**
+ * The fog's state for this frame, shared by every program that reads the fog texture (set by
+ * cloud.js before drawing, read by setLightUniforms): the texture unit it stays bound to, the
+ * map's size and the easing.
+ */
+export const FOG_FRAME = { unit: 7, width: 1, height: 1, t: 1 };
+
+// Lines added after "#version" in every program made by createVariants (setShaderDefines).
+let extraDefines = '';
+/**
+ * Defines for every program made from now on by createVariants (the fog's switch and colours).
+ * Called once by the renderer before it makes its layers.
+ */
+export function setShaderDefines(text) {
+  extraDefines = text;
+}
 
 // Variants of one program for the three ways the world is seen. The plain variant is the
 // surface view, exactly as before: no cut test in it at all, because a shader that can discard
@@ -135,10 +179,11 @@ export const VIEW_UNIFORMS = ['uCut', 'uGhost', 'uGhostMix'];
 export function createVariants(gl, vertexSource, fragmentSource, names, init = null) {
   const made = [null, null, null];
   const inject = (src, d) => (d ? src.replace('#version 300 es\n', `#version 300 es\n${d}`) : src);
+  const defines = extraDefines;
   return {
     get(v) {
       if (!made[v]) {
-        const d = VARIANT_DEFINES[v];
+        const d = defines + VARIANT_DEFINES[v];
         const program = createProgram(gl, inject(vertexSource, d), inject(fragmentSource, d));
         made[v] = { program, u: uniformLocations(gl, program, [...names, ...VIEW_UNIFORMS]) };
         if (init) {
@@ -172,6 +217,10 @@ export function setLightUniforms(gl, u, camera, look) {
   gl.uniform3fv(u.uGroundLight, look.groundLight);
   gl.uniform3f(u.uHaze, look.haze[0] / 255, look.haze[1] / 255, look.haze[2] / 255);
   gl.uniform2f(u.uFog, camera.fogStart, camera.fogEnd);
+  if (u.uFogInfo) {
+    gl.uniform1i(u.uFogTex, FOG_FRAME.unit);
+    gl.uniform3f(u.uFogInfo, FOG_FRAME.width, FOG_FRAME.height, FOG_FRAME.t);
+  }
 }
 
-export const LIGHT_UNIFORMS = ['uEye', 'uSun', 'uSunColour', 'uSkyLight', 'uGroundLight', 'uHaze', 'uFog'];
+export const LIGHT_UNIFORMS = ['uEye', 'uSun', 'uSunColour', 'uSkyLight', 'uGroundLight', 'uHaze', 'uFog', 'uFogTex', 'uFogInfo'];

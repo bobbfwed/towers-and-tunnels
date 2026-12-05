@@ -190,6 +190,38 @@ async function main() {
   }
   await check('compass turns north-up', async () => { await js('__tt.setCamera({ turn: 70 })'); await press('.compass'); await sleep(600); return Math.abs((await camera()).turn) < 0.05; });
 
+  // --- milestone 6: the minimap and the fog ---
+  const mmPoint = (x, y) => js(`__tt.minimap.clientPoint(${x}, ${y})`);
+  await check('a tap on the minimap moves the view there', async () => {
+    await js('__tt.setCamera({ x: 80, y: 80 })');
+    const p = await mmPoint(30, 120);
+    const under = await js(`document.elementFromPoint(${p[0]}, ${p[1]}).className`);
+    await click(p[0], p[1]);
+    const c = await camera();
+    return { ok: Math.hypot(c.x - 30, c.y - 120) < 3, note: `goal ${c.x.toFixed(1)}, ${c.y.toFixed(1)}; under the point: ${under}` };
+  });
+  await check('a drag on the minimap moves the view along', async () => {
+    const a = await mmPoint(40, 40), b = await mmPoint(120, 60);
+    if (touch) await swipe([a], [b], { steps: 8 }); else await drag(a[0], a[1], b[0], b[1], { steps: 8 });
+    const c = await camera();
+    return { ok: Math.hypot(c.x - 120, c.y - 60) < 3, note: `goal ${c.x.toFixed(1)}, ${c.y.toFixed(1)}` };
+  });
+  await check('the minimap\'s button folds it away and back', async () => {
+    await press('.mm-fold');
+    const a = await js('__tt.minimap.folded && getComputedStyle(document.querySelector(".mm-map")).display === "none"');
+    await press('.mm-fold');
+    const b = await js('!__tt.minimap.folded && getComputedStyle(document.querySelector(".mm-map")).display !== "none"');
+    return { ok: a && b, note: `folded ${a}, back ${b}` };
+  });
+  await check('the castle line: the enemy keep is "not in sight", and a tap does not show the way', async () => {
+    await js('__tt.setCamera({ x: 40, y: 40 })');
+    const words = await js('__tt.castlePanels.enemyKeep');
+    const a = await camera();
+    await press('.cl-item[data-part="enemy"]');
+    const c = await camera();
+    return { ok: words === 'not in sight' && !moved(a, c, ['x', 'y']), note: `"${words}"` };
+  });
+
   // --- selecting ---
   const w = await workerOnScreen();
   await check('a tap on a worker selects it', async () => { if (!w) throw new Error('no worker on screen'); await js('__tt.select([])'); const under = await js(`(() => { const e = document.elementFromPoint(${w[1]}, ${w[2]}); return e ? e.tagName + '.' + e.className : ''; })()`); await click(w[1], w[2]); return { ok: await js(`__tt.selected.includes(${w[0]})`), note: `at ${w.map(Math.round)}, under the point: ${under}` }; });

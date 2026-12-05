@@ -312,6 +312,19 @@ export const DIG_NONE = 0, DIG_DOWN = 1, DIG_LEVEL = 2, DIG_UP = 3;
 export const KNOW_RADIUS = 2;
 
 // ---------------------------------------------------------------------------------------------
+// What each player sees on the surface (milestone 6, sight.js): the fog of war
+// ---------------------------------------------------------------------------------------------
+
+// A player watches the square of tiles this far each way around each of his live workers, and
+// around each of his standing castle pieces, huts, building sites and siege weapons. No line of
+// sight: hills hide nothing (the owner asked for basic).
+export const SIGHT_WORKER = 9;
+export const SIGHT_PIECE = 12;
+// Ticks between two rebuilds of what is watched (half a second): cheap, and a worker walks less
+// than two tiles in that time.
+export const SIGHT_TICKS = 10;
+
+// ---------------------------------------------------------------------------------------------
 // Scrolls, directives, loads and stores (the workers' brains: directives.js, scrolls.js)
 // ---------------------------------------------------------------------------------------------
 

@@ -17,6 +17,7 @@ import { createWorkers, cloneWorkers } from './workers.js';
 import { cloneScrolls } from './scrolls.js';
 import { createPieces, createRuins, clonePieces, cloneRuins } from './piece-store.js';
 import { createEngines, createShots, cloneEngines, cloneShots } from './engine-store.js';
+import { createSightFields } from './sight.js';
 
 // Lookup tables built once from MATERIALS, so the per-cell functions read a byte instead of
 // an object property.
@@ -91,6 +92,10 @@ export function createWorld(width, height) {
     engines: createEngines(tiles),
     shots: createShots(),
     rng: createRng(0),
+    // Milestone 6 (sight.js): what each player has seen on the surface and watches now (one
+    // byte per tile, bit p for player p), a running checksum of the seen bits, a version per
+    // chunk and player (for drawing), and scratch for the rebuilds.
+    ...createSightFields(tiles, chunksX * chunksY),
     // When recording is true, every accepted command is appended as { tick, command }.
     recording: false,
     commandLog: [],
@@ -471,6 +476,10 @@ export function cloneWorld(world) {
     engines: cloneEngines(world.engines),
     shots: cloneShots(world.shots),
     rng: world.rng.slice(),
+    // Sight (seenSum and sightOn come with the spread; the scratch arrays may be shared).
+    seen: world.seen.slice(),
+    watch: world.watch.slice(),
+    sightVersion: world.sightVersion.slice(),
     over: world.over ? { ...world.over } : null,
     rules: { ...world.rules, startStock: world.rules.startStock ? world.rules.startStock.slice() : undefined },
     // Log entries are never changed once written, so the copy may share them.

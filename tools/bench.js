@@ -7,7 +7,8 @@
 // the game page (with nobody selected: the "?" and "!" bubbles, the pills, the see-through pass). Every frame's time is recorded, and so is the simulation's time per tick; the
 // results are shown in large type and left in window.__bench for automated runs.
 // URL options: size (160 or 512), seed (1), seconds (20), workers (200; 0 for none), fixed=1
-// (keep the resolution at full instead of letting it adapt).
+// (keep the resolution at full instead of letting it adapt), fog=1 (draw with the fog of war on; off by
+// default, so results stay comparable with earlier runs).
 
 import { applyCommand } from '../src/sim/commands.js';
 import { createMatch } from '../src/match.js';
@@ -24,6 +25,7 @@ const size = (Number(params.get('size')) || 160) >= 400 ? 512 : 160;
 const seed = Number(params.get('seed')) || 1;
 const seconds = Math.max(5, Math.min(120, Number(params.get('seconds')) || 20));
 const fixed = params.get('fixed') === '1';
+const fog = params.get('fog') === '1'; // the fog of war: off unless asked for, so runs stay comparable
 const workerParam = params.get('workers');
 const workerCount = Math.max(0, Math.min(5000, workerParam === null ? 200 : Math.round(Number(workerParam)) || 0));
 const FILL_TICKS_PER_FRAME = 200; // how fast the crowd is run ahead before the clock starts
@@ -66,7 +68,7 @@ function start() {
   const mapMs = performance.now() - t0;
   let renderer;
   try {
-    renderer = createRenderer(canvas, world, { fixedScale: fixed ? 1 : 0, onContextLost: () => { status.textContent = 'The graphics were lost; reload the page.'; } });
+    renderer = createRenderer(canvas, world, { fixedScale: fixed ? 1 : 0, fog, onContextLost: () => { status.textContent = 'The graphics were lost; reload the page.'; } });
   } catch (err) {
     status.textContent = `Cannot start: ${err.message}`;
     window.__bench = { done: true, error: err.message };
@@ -164,7 +166,7 @@ function start() {
     const pct = (q) => times[Math.min(count - 1, Math.floor(q * count))];
     const rebuilds = s.rebuilds - rebuilds0;
     const r = {
-      done: true, size, seed, seconds, version: versionText(),
+      done: true, size, seed, seconds, version: versionText(), fog,
       frames: count,
       fps: count / seconds,
       typicalMs: pct(0.5),
@@ -197,7 +199,7 @@ function start() {
       + ` | ${r.drawCalls} draw calls | cpu ${r.cpuMs.toFixed(2)} ms | ${rebuilds} rebuilds at ${r.rebuildAvgMs.toFixed(2)} ms | scale ${Math.round(r.scale * 100)}%`
       + ` | ${r.workersAlive} workers (${r.figuresDrawn} drawn, figures ${r.figureMs.toFixed(2)} ms, markers ${r.markerMs.toFixed(3)} ms)`
       + ` | sim ${r.simMs.toFixed(3)} ms per tick, worst ${r.simWorstMs.toFixed(2)} ms`
-      + ` | ${r.canvas} | ${r.device}`;
+      + ` | fog ${fog ? 'on' : 'off'} | ${r.canvas} | ${r.device}`;
     window.__bench = r;
     show(r);
   }

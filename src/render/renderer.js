@@ -17,7 +17,9 @@ import { createEngineLayer } from './engines.js';
 import { createEffectsLayer } from './effects.js';
 import { createUnderground } from './underground.js';
 import { setAspect } from './camera.js';
-import { deviceName, VARIANT_PLAIN, VARIANT_CUT, VARIANT_GHOST } from './gl.js';
+import { deviceName, VARIANT_PLAIN, VARIANT_CUT, VARIANT_GHOST, setShaderDefines } from './gl.js';
+import { createFogView } from './fog.js';
+import { createCloudLayer, fogDefines } from './cloud.js';
 import { quarterForTurn, cutFor, createCut } from './cut.js';
 import { LOOK } from './palette.js';
 
@@ -33,9 +35,10 @@ const START_BUDGET_MS = 12;   // while the first build is still going
 
 /**
  * fixedScale: keep the resolution scale (0: adapt); onContextLost(): the graphics card was taken
- * back; markerScale: size factor of the markers (a little bigger on touch screens).
+ * back; markerScale: size factor of the markers (a little bigger on touch screens); fog: the fog
+ * of war (milestone 6) on or off, fixed for the renderer's life (the shaders are made with it).
  */
-export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = null, markerScale = 1 } = {}) {
+export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = null, markerScale = 1, fog = false } = {}) {
   const gl = canvas.getContext('webgl2', {
     antialias: true, alpha: false, depth: true, stencil: false,
     powerPreference: 'high-performance', preserveDrawingBuffer: false,
@@ -50,14 +53,19 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   });
 
   const look = LOOK;
+  // The fog of war (milestone 6): what the player at this screen may see (fog.js; every layer
+  // asks it), and with the fog on, every program made with the fog's defines and the cloud layer.
+  const fogView = createFogView(world, 0, fog);
+  setShaderDefines(fog ? fogDefines(look) : '');
   const terrain = createTerrain(gl, world, look);
-  const objects = createObjectLayer(gl, world, look);
-  const pieces = createPieceLayer(gl, world, look, objects.boxes); // castles, sharing the objects' solids
-  const figures = createFigureLayer(gl, world, look);
-  const markers = createMarkerLayer(gl, world, { scale: markerScale });
+  const objects = createObjectLayer(gl, world, look, fogView);
+  const pieces = createPieceLayer(gl, world, look, objects.boxes, fogView); // castles, sharing the objects' solids
+  const figures = createFigureLayer(gl, world, look, fogView);
+  const markers = createMarkerLayer(gl, world, { scale: markerScale, fogView });
   const trail = createTrailLayer(gl); // the scroll editor's marks on the ground (empty otherwise)
-  const engines = createEngineLayer(gl, world, look); // siege weapons and their sites (milestone 5)
-  const effects = createEffectsLayer(gl, world);      // shots, hits, landing rings, keep rings
+  const engines = createEngineLayer(gl, world, look, fogView); // siege weapons and their sites (milestone 5)
+  const effects = createEffectsLayer(gl, world, fogView);      // shots, hits, landing rings, keep rings
+  const cloud = fog ? createCloudLayer(gl, world, fogView, look) : null;
   let underground = null; // made the first time a view needs it
   const haze = look.haze;
 
@@ -93,7 +101,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     if (cutY !== undefined) view.cutY = Math.max(0, Math.min(world.height - 1, cutY | 0));
     if (depthLimit !== undefined) view.depthLimit = depthLimit;
     if ((player !== undefined && player !== view.player) || (allKnown !== undefined && allKnown !== view.allKnown)) {
-      if (player !== undefined) view.player = player;
+      if (player !== undefined) { view.player = player; fogView.player = player; }
       if (allKnown !== undefined) view.allKnown = allKnown;
       if (underground) underground.invalidate();
     }
@@ -164,6 +172,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
     setAspect(cam, canvas.width, canvas.height);
 
     stats.chunksDrawn = 0; stats.triangles = 0; stats.drawCalls = 0;
+    if (cloud) cloud.update(now);
     terrain.update(cam.x, cam.y, terrain.ready ? REBUILD_BUDGET_MS : START_BUDGET_MS, stats);
     objects.update(stats);
     pieces.update(time, alpha, view.player);
@@ -230,6 +239,8 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
       figures.drawFigures(cam, time, stats, view);
       gl.disable(gl.CULL_FACE);
     }
+    // The bank of cloud over land never seen, last of the solid things (one draw call).
+    if (cloud) cloud.draw(cam, time, stats, view);
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -270,7 +281,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
   }
 
   return {
-    gl, stats, draw, figures, markers, trail, pieces, engines, effects, setView, view,
+    gl, stats, draw, figures, markers, trail, pieces, engines, effects, setView, view, fogView, cloud,
     get underground() { return underground; },
     get ready() { return terrain.ready && objects.ready && pieces.ready; },
     get lost() { return lost; },

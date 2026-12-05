@@ -78,6 +78,17 @@ export const DAY_LOOK = {
     ruinOutline: [255, 255, 255, 0.5],     // the outline of a missing piece waiting to be rebuilt (any view)
     edge: [255, 244, 220],        // the outline around hollows
   },
+  // The fog of war (milestone 6: cloud.js, gl.js, the minimap).
+  fog: {
+    cloudLight: [248, 250, 253],  // the bank of cloud over land never seen: tops in the sun
+    cloudShade: [192, 201, 220],  // its flanks in their own shade
+    ground: [222, 228, 238],      // ground never seen, where it shows at the cloud's foot
+    // Ground (and what stands on it) seen before but not watched now: this share of its own
+    // colour kept beside its brightness, times `dim`, plus a cool `tint`.
+    keep: 0.3, dim: 0.82, tint: [10, 14, 26],
+    // The minimap: land never seen, and how land seen before is dimmed (share of its colour kept).
+    mapNever: [38, 42, 54], mapDim: 0.5,
+  },
   haze: [224, 233, 238],          // the far distance and the background
   sunDirection: [-0.42, 0.5, 0.76], // toward the sun: from the south-west, high (y grows south)
   sunColour: [1.0, 0.97, 0.9],

@@ -23,6 +23,7 @@ import { addCopy, clearBatch } from './boxes.js';
 import { createVariants, VIEW_GLSL } from './gl.js';
 import { boxVisible, boxDistance } from './mat.js';
 import { TEAM_COLOURS } from './models.js';
+import { visibleTo, SEE_PIECE, SEE_INFO } from './fog.js';
 import {
   buildPieceModel, createPartList, damageStage, isReinforced, frontAway, frontToward, PART_FLOATS,
   PIECE_COLOURS,
@@ -48,7 +49,15 @@ const mix = (h, v) => (Math.imul(h ^ (v | 0), 0x01000193) + 0x9e3779b1) | 0;
  * gl: the WebGL 2 context (null in tests: then no lines are drawn). boxes: the solids (boxes.js,
  * shared with the objects layer). look: the palette.
  */
-export function createPieceLayer(gl, world, look, boxes) {
+export function createPieceLayer(gl, world, look, boxes, fv = null) {
+  /**
+   * The fog of war (fog.js): a piece shows once any of its tiles has been seen (the ground's
+   * shader greys it where it is not watched); debris and dust only where its tiles are watched.
+   */
+  const pieceVisible = (s, kind = SEE_PIECE) => {
+    const pc = world.pieces;
+    return visibleTo(fv, kind, pc.owner[s], pc.x[s], pc.y[s], pc.x[s] + pc.sx[s] - 1, pc.y[s] + pc.sy[s] - 1);
+  };
   const castles = world.castles;
   const groups = Math.max(1, castles.length);
   const batches = [], sig = new Int32Array(groups), built = new Uint8Array(groups);
@@ -143,7 +152,8 @@ export function createPieceLayer(gl, world, look, boxes) {
     h = mix(h, pc.x[s] | (pc.y[s] << 16));
     h = mix(h, pc.z[s] | (pc.sx[s] << 8) | (pc.sy[s] << 16) | (pc.sz[s] << 24));
     h = mix(h, damageStage(pc.health[s], pc.full[s]) | (isReinforced(pc.health[s], pc.full[s]) ? 4 : 0)
-      | (pc.kind[s] === PIECE_PALISADE ? palisadeRow(s) << 3 : 0) | (pc.kind[s] === PIECE_DOOR && pc.owner[s] !== player ? 32 : 0));
+      | (pc.kind[s] === PIECE_PALISADE ? palisadeRow(s) << 3 : 0) | (pc.kind[s] === PIECE_DOOR && pc.owner[s] !== player ? 32 : 0)
+      | (pieceVisible(s) ? 64 : 0));
     return h;
   }
 
@@ -171,7 +181,7 @@ export function createPieceLayer(gl, world, look, boxes) {
     clearBatch(batch);
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     for (let s = 0; s < pc.count; s++) {
-      if (pc.state[s] !== P_STANDING || groupOf(s) !== g) continue;
+      if (pc.state[s] !== P_STANDING || groupOf(s) !== g || !pieceVisible(s)) continue;
       addPiece(batch, s, pc.z[s]);
       x0 = Math.min(x0, pc.x[s] - 1); y0 = Math.min(y0, pc.y[s] - 1); z0 = Math.min(z0, pc.z[s] - 1);
       x1 = Math.max(x1, pc.x[s] + pc.sx[s] + 1); y1 = Math.max(y1, pc.y[s] + pc.sy[s] + 1);
@@ -253,8 +263,11 @@ export function createPieceLayer(gl, world, look, boxes) {
       const was = seenState[s];
       const same = st !== P_NONE && was !== P_NONE && pc.kind[s] === seenKind[s] && pc.x[s] === seenX[s] && pc.y[s] === seenY[s] && pc.owner[s] === seenOwner[s];
       if (primed && was !== P_NONE && !same) {
-        // It broke (or the slot was reused at once): a burst where it was last drawn.
-        spawnDebris(seenX[s], seenY[s], seenDrawZ[s], seenSx[s], seenSy[s], seenSz[s], seenMat[s], seenKind[s]);
+        // It broke (or the slot was reused at once): a burst where it was last drawn (if the
+        // player watches the place).
+        if (visibleTo(fv, SEE_INFO, seenOwner[s], seenX[s], seenY[s], seenX[s] + seenSx[s] - 1, seenY[s] + seenSy[s] - 1)) {
+          spawnDebris(seenX[s], seenY[s], seenDrawZ[s], seenSx[s], seenSy[s], seenSz[s], seenMat[s], seenKind[s]);
+        }
         if (was === P_STANDING) events.push({ kind: seenKind[s], owner: seenOwner[s], x: seenX[s], y: seenY[s], z: seenZ[s], sx: seenSx[s], sy: seenSy[s], what: 'broke' });
       }
       if (primed && st === P_FALLING && !(was === P_FALLING && same)) {
@@ -304,7 +317,7 @@ export function createPieceLayer(gl, world, look, boxes) {
     clearBatch(moving);
     if (falling > 0) {
       for (let s = 0; s < pc.count; s++) {
-        if (pc.state[s] !== P_FALLING) continue;
+        if (pc.state[s] !== P_FALLING || !pieceVisible(s)) continue;
         const glide = pc.drop[s] * (1 - alpha);
         const fallen = Math.max(0, pc.fallen[s] - glide);
         const tilt = Math.min(TILT_MAX, TILT_PER_LEVEL * (fallen + 0.5));
@@ -388,7 +401,7 @@ export function createPieceLayer(gl, world, look, boxes) {
     ruinVerts = lineN;
     const pc = world.pieces;
     for (let s = 0; s < pc.count; s++) {
-      if (pc.state[s] !== P_STANDING) continue;
+      if (pc.state[s] !== P_STANDING || !pieceVisible(s)) continue;
       boxLines(pc.x[s], pc.y[s], pc.z[s], pc.sx[s], pc.sy[s], pc.sz[s], pcol, pcol[3]);
     }
     pieceVerts = lineN - ruinVerts;

@@ -64,7 +64,7 @@ void main() {
     c = vColour * (vec3(0.22, 0.2, 0.24) + uLantern * (0.3 + 0.65 * lamp) * facing) * (1.0 - 0.6 * vDark);
   }
 #endif
-  outColour = vec4(ghost(hazed(c, vWorld)), 1.0);
+  outColour = vec4(ghost(hazed(fogged(c, vWorld), vWorld)), 1.0);
 }`;
 
 const WATER_VS = `#version 300 es
@@ -105,7 +105,7 @@ void main() {
   float glint = pow(max(dot(reflect(-uSun, n), toEye), 0.0), 24.0);
   vec3 c = lit(vColour, n) + vec3(0.35) * glint;
   float a = mix(uAlpha, 1.0, (1.0 - abs(dot(n, toEye))) * 0.5 + vDepth * 0.15);
-  outColour = vec4(ghost(hazed(c, vWorld)), min(a, 1.0));
+  outColour = vec4(ghost(hazed(fogged(c, vWorld), vWorld)), min(a, 1.0));
 }`;
 
 export function createTerrain(gl, world, look) {

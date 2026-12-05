@@ -48,7 +48,8 @@ void main() {
   vec3 n = flatNormal(vWorld);
   // A little darker toward the foot of each piece: reads as contact shadow.
   vec3 c = lit(vColour, n) * (0.8 + 0.2 * vFoot);
-  outColour = vec4(ghost(hazed(c, vWorld)), 1.0);
+  // Greyed with the ground where the tile is not watched now (the fog of war, gl.js).
+  outColour = vec4(ghost(hazed(fogged(c, vWorld), vWorld)), 1.0);
 }`;
 
 // The unit solid: x and y from -0.5 to 0.5, z from 0 to 1. 8 corners, 12 triangles.

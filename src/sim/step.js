@@ -65,6 +65,7 @@ import { fightTurn, forgetFoe } from './fight.js';
 import { stepConquest } from './conquest.js';
 import { stepEngines, stepShots } from './engines.js';
 import { enginesChecksum } from './engine-store.js';
+import { stepSight } from './sight.js';
 
 // Lookup tables built once, so the rules read a byte instead of an object property.
 const SOLID = new Uint8Array(256);
@@ -123,6 +124,9 @@ export function stepWorld(world) {
   if (rules.workerCap > 0 && rules.spawnTicks > 0 && world.tick % rules.spawnTicks === 0) {
     spawnFromGates(world);
   }
+  // Last, what each player watches and has seen (milestone 6, sight.js): every SIGHT_TICKS ticks,
+  // from the state as this tick leaves it. The rules never read it.
+  stepSight(world);
 }
 
 /**
@@ -698,5 +702,7 @@ export function stateChecksum(world) {
   const over = world.over;
   h = hash32((h + (over === null ? -2 : over.tick)) | 0);
   h = hash32((h + (over === null ? -2 : over.winner)) | 0);
+  // Milestone 6: the tiles each player has seen (world.seenSum; what is watched now is derived).
+  h = hash32(h ^ world.seenSum);
   return h;
 }

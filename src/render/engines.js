@@ -22,6 +22,7 @@ import { createVariants, createBuffer, LIGHT_GLSL, LIGHT_UNIFORMS, setLightUnifo
 import { COLOURS, TEAM_COLOURS } from './models.js';
 import { ENGINE_MODELS, SITE_MODELS, siteStage } from './engine-models.js';
 import { surfaceCorners } from './mesher.js';
+import { visibleTo, SEE_WEAPON } from './fog.js';
 
 const FLOATS = 24;
 const BYTES = FLOATS * 4 + 4;
@@ -102,7 +103,9 @@ const CORNERS = new Float32Array([
 ]);
 const INDICES = new Uint16Array([0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]);
 
-export function createEngineLayer(gl, world, look) {
+/** fv: the fog view (fog.js), or null: other players' weapons show only where the player watches. */
+export function createEngineLayer(gl, world, look, fv = null) {
+  const engineVisible = (e) => visibleTo(fv, SEE_WEAPON, world.engines.owner[e], world.engines.x[e], world.engines.y[e]);
   const progs = createVariants(gl, VS, FS, ['uViewProj', 'uTick', ...LIGHT_UNIFORMS]);
   progs.get(0);
   gl.bindVertexArray(null);
@@ -157,7 +160,7 @@ export function createEngineLayer(gl, world, look) {
       const pct = st === ENGINE_READY ? ((en.shotsLeft[e] * 100) / ENGINES[kind].shots) | 0 : 100;
       const wear = pct < WEAR_LEAN_PCT ? 1 + ((pct / 5) | 0) : 0;
       const stage = st === ENGINE_READY ? 9 : siteStage(siteGot(e), COST_SUM[kind]);
-      const v = [e, st, kind, en.owner[e], en.x[e], en.y[e], en.dir[e], en.deg[e], en.fired[e], wear, stage, world.top[en.y[e] * W + en.x[e]]];
+      const v = [e, st, kind, en.owner[e], en.x[e], en.y[e], en.dir[e], en.deg[e], en.fired[e], wear, stage, world.top[en.y[e] * W + en.x[e]], engineVisible(e) ? 1 : 0];
       for (const x of v) h = (Math.imul(h, 31) + x) | 0;
     }
     return h;
@@ -168,7 +171,7 @@ export function createEngineLayer(gl, world, look) {
     count = 0;
     for (let e = 0; e < en.count; e++) {
       const st = en.state[e];
-      if (st === ENGINE_NONE) continue;
+      if (st === ENGINE_NONE || !engineVisible(e)) continue;
       const kind = en.kind[e], ready = st === ENGINE_READY, row = ENGINES[kind];
       const model = ready ? ENGINE_MODELS[kind] : SITE_MODELS[kind][siteStage(siteGot(e), COST_SUM[kind])];
       surfaceCorners(world, en.x[e], en.y[e], corners);

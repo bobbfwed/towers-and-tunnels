@@ -11,7 +11,7 @@
 //
 // URL options: seed (default 1), size (160 by default; 512 is the stress map), workers (in all,
 // half per castle; 30 per castle by default), view (surface, cut or xray: the view to start in),
-// known=all (every cell counts as discovered), debug=1 (the statistics panel), dev=1 (the
+// known=all (every cell counts as discovered), fog=0 (no fog of war), debug=1 (the statistics panel), dev=1 (the
 // development tools: a "Blast" toggle; while it is on a tap blasts a crater). For automated checks
 // it exposes window.__tt (see the end).
 
@@ -39,6 +39,8 @@ import { createCastlePanels } from './ui/castle.js';
 import { createSiegePanel } from './ui/siege.js';
 import { createEndPanel } from './ui/endpanel.js';
 import { createTemplateChooser } from './ui/templates.js';
+import { createMinimap } from './ui/minimap.js';
+import { visibleTo, SEE_WORKER } from './render/fog.js';
 import { groundTop } from './render/ground.js';
 import { handOut, setGate, shelfSlots } from './ui/orders.js';
 import { runPreview, workerStart, gateStart } from './ui/preview.js';
@@ -58,6 +60,7 @@ const dev = params.get('dev') === '1';
 const workerParam = params.get('workers');
 const workers = workerParam === null ? null : Math.max(0, Math.min(5000, Math.round(Number(workerParam)) || 0));
 const allKnown = params.get('known') === 'all';
+const fogOn = params.get('fog') !== '0'; // the fog of war (milestone 6); ?fog=0 switches it off
 const startView = params.get('view');
 const touch = matchMedia('(pointer: coarse)').matches;
 const PLAYER = 0; // the player at this screen
@@ -73,7 +76,7 @@ function fail(message) {
 let world, renderer;
 try {
   ({ world } = createMatch({ seed, size, workers, economy: true }));
-  renderer = createRenderer(canvas, world, { onContextLost: () => hud.showLost(), markerScale: touch ? 1.15 : 1 });
+  renderer = createRenderer(canvas, world, { onContextLost: () => hud.showLost(), markerScale: touch ? 1.15 : 1, fog: fogOn });
 } catch (err) {
   fail(`This page cannot start here: ${err.message}`);
   throw err;
@@ -302,6 +305,14 @@ function findDigger(x, y) {
 const underground = createUndergroundControl(hudRoot, { cam, renderer, world, findDigger, player: PLAYER });
 if (startView) underground.setMode(startView);
 
+// The minimap under the compass (milestone 6): a tap or a drag moves the camera there; its small
+// button folds it away (and back).
+const minimap = createMinimap(hudRoot, {
+  world, player: PLAYER, cam, fogView: renderer.fogView,
+  view: () => [canvas.clientWidth || 1, canvas.clientHeight || 1],
+  onMove: () => underground.userMoved(),
+});
+
 const o = new Float64Array(3), d = new Float64Array(3), hit = createPick();
 /**
  * The solid cell under a CSS-pixel point of the canvas, in `hit`; false if none. In the
@@ -428,6 +439,7 @@ function frame(now) {
   siege.update(now, cssW, cssH);
   endPanel.update();
   updateGateLabel(now, cssW, cssH);
+  minimap.update(now);
   if (!api.ready && renderer.ready) api.ready = true;
   requestAnimationFrame(frame);
 }
@@ -533,7 +545,16 @@ const api = {
   get undergroundStats() { return renderer.underground ? { ...renderer.underground.stats } : null; },
   // The order scrolls. These go through the interface's own functions (the ones its buttons
   // call), never the rules directly.
-  shelf, editor, roster, siege, castlePanels, endPanel,
+  shelf, editor, roster, siege, castlePanels, endPanel, minimap,
+  /** The fog of war: whether it is on, and how many tiles player 0 has seen, watches and has never seen. */
+  get fog() {
+    const bit = 1 << PLAYER, seen = world.seen, watch = world.watch;
+    let s = 0, w = 0;
+    for (let t = 0; t < seen.length; t++) { if (seen[t] & bit) s++; if (watch[t] & bit) w++; }
+    return { on: renderer.fogView.on, seen: s, watched: w, never: seen.length - s, cloudUnseen: renderer.cloud ? renderer.cloud.unseen : -1 };
+  },
+  /** Can player 0 see enemy worker slot i now (the one test every layer uses)? */
+  canSeeWorker(i) { const ws = world.workers; return visibleTo(renderer.fogView, SEE_WORKER, ws.owner[i], ws.x[i], ws.y[i]); },
   /** Selects player 0's siege weapon in slot e (-1: none), as a tap on it does. */
   selectEngine(e) { return siege.select(e); },
   /** Where weapon slot e is drawn on the screen (its middle), in CSS pixels, or null. */

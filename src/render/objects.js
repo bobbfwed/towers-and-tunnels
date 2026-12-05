@@ -4,12 +4,14 @@
 // removes trees, or moves the ground they stand on). So the whole 160 map costs about nine
 // draw calls for its objects, and a region is skipped when it is out of view.
 
-import { CHUNK, OBJECT_TYPES, OBJ_SITE, OBJ_SMELTER, BUILDINGS, RESOURCES, W_NONE } from '../sim/constants.js';
+import { CHUNK, OBJECT_TYPES, OBJ_SITE, OBJ_SMELTER, OBJ_PILE, BUILDINGS, RESOURCES, W_NONE } from '../sim/constants.js';
 import { ACT_SMELT } from '../sim/workers.js';
 import { createBoxes, addCopy, clearBatch } from './boxes.js';
 import { MODELS, COLOURS, TEAM_COLOURS, OBJECT_LOOKS, RESOURCE_COLOURS, pileSize, siteModel } from './models.js';
 import { surfaceCorners } from './mesher.js';
 import { boxVisible, boxDistance } from './mat.js';
+import { visibleTo, SEE_HUT, SEE_NATURE } from './fog.js';
+import { sightVersionOf } from '../sim/sight.js';
 
 const REGION_CHUNKS = 4;
 const REGION = REGION_CHUNKS * CHUNK;  // tiles along a region side
@@ -40,13 +42,19 @@ function hash(a, b, c) {
   return (h ^ (h >>> 15)) >>> 0;
 }
 
-export function createObjectLayer(gl, world, look) {
+/**
+ * fv: the fog view (fog.js), or null for none: objects the player may not see are left out
+ * (others' huts, sites and piles outside the watched area; trees, boulders and crops on land never
+ * seen), and a region is rebuilt when the player's sight in it changes.
+ */
+export function createObjectLayer(gl, world, look, fv = null) {
   const boxes = createBoxes(gl, look);
   const rx = Math.ceil(world.chunksX / REGION_CHUNKS), ry = Math.ceil(world.chunksY / REGION_CHUNKS);
   const n = rx * ry;
   const batches = [], builtSum = new Float64Array(n).fill(-1), maxZ = new Float32Array(n);
   for (let i = 0; i < n; i++) batches.push(boxes.createBatch(64));
   const corners = [0, 0, 0, 0];
+  const fogged = !!(fv && fv.on);
 
   function versionSum(r) {
     const cx0 = (r % rx) * REGION_CHUNKS, cy0 = Math.floor(r / rx) * REGION_CHUNKS;
@@ -57,6 +65,43 @@ export function createObjectLayer(gl, world, look) {
       }
     }
     return s;
+  }
+
+  // The fog: the player's sight versions summed over a region, and a hash of which of its objects
+  // are visible. When only the sight changed (every half second where workers walk), the hash is
+  // worked out again (a quick look at the region's tiles) and the region rebuilt only if it moved.
+  const builtSight = new Float64Array(n).fill(-1), builtVis = new Int32Array(n);
+  function sightSum(r) {
+    const cx0 = (r % rx) * REGION_CHUNKS, cy0 = Math.floor(r / rx) * REGION_CHUNKS;
+    let s = fv.player * 0.5;
+    for (let cy = cy0; cy < Math.min(cy0 + REGION_CHUNKS, world.chunksY); cy++) {
+      for (let cx = cx0; cx < Math.min(cx0 + REGION_CHUNKS, world.chunksX); cx++) {
+        s += sightVersionOf(world, fv.player, cy * world.chunksX + cx);
+      }
+    }
+    return s;
+  }
+  /** May the player see the object in `slot` on tile (x, y)? */
+  function objectVisible(slot, t, x, y) {
+    if (!fogged) return true;
+    // Buildings and sites belong to the player in `variant`; piles to nobody.
+    const kind = t >= OBJ_SITE || t === OBJ_PILE ? SEE_HUT : SEE_NATURE;
+    return visibleTo(fv, kind, t >= OBJ_SITE ? world.objects.variant[slot] : -1, x, y);
+  }
+  /** A hash of which objects of region r are visible now. */
+  function visHash(r) {
+    const x0 = (r % rx) * REGION, y0 = Math.floor(r / rx) * REGION;
+    const x1 = Math.min(x0 + REGION, world.width), y1 = Math.min(y0 + REGION, world.height);
+    const W = world.width, atTile = world.objectAtTile, type = world.objects.type;
+    let h = 0x2545f491;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const slot = atTile[y * W + x];
+        if (slot === -1 || !LOOK_BY_TYPE[type[slot]]) continue;
+        if (objectVisible(slot, type[slot], x, y)) h = Math.imul(h ^ (slot + 1), 0x01000193);
+      }
+    }
+    return h;
   }
 
   function buildRegion(r) {
@@ -73,7 +118,7 @@ export function createObjectLayer(gl, world, look) {
         const slot = atTile[y * W + x];
         if (slot === -1) continue;
         const t = type[slot], lk = LOOK_BY_TYPE[t];
-        if (!lk) continue;
+        if (!lk || !objectVisible(slot, t, x, y)) continue;
         surfaceCorners(world, x, y, corners);
         // Stand on the lowest corner of the tile, so nothing floats on a slope; buildings stand on
         // the highest, their footing reaching down, so none sinks into a slope.
@@ -172,7 +217,15 @@ export function createObjectLayer(gl, world, look) {
     if (frames++ % DYNAMIC_EVERY === 0) computeDynamic();
     for (let r = 0; r < n; r++) {
       const s = versionSum(r);
-      if (s === builtSum[r] && dynKey[r] === dynBuilt[r]) continue;
+      const same = s === builtSum[r] && dynKey[r] === dynBuilt[r];
+      if (fogged) {
+        const sv = sightSum(r);
+        if (same && sv === builtSight[r]) continue;
+        builtSight[r] = sv;
+        const vh = visHash(r);
+        if (same && vh === builtVis[r]) continue;
+        builtVis[r] = vh;
+      } else if (same) continue;
       buildRegion(r);
       builtSum[r] = s;
       dynBuilt[r] = dynKey[r];

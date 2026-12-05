@@ -1167,3 +1167,48 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
   .tpl-pop button small { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 }
 .ro-gate:empty + .ro-close { margin-left: auto; }
+
+/* ---- Milestone 6: the minimap under the compass (src/ui/minimap.js), the enemy keep on the castle line ---- */
+.minimap {
+  position: absolute;
+  top: calc(var(--gap) * 3 + 94px + var(--safe-t));
+  right: calc(var(--gap) + var(--safe-r));
+  width: 160px;
+  height: 160px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+.mm-map { display: block; width: 100%; height: 100%; border-radius: 7px; touch-action: none; cursor: crosshair; background: #262a36; }
+.mm-fold {
+  position: absolute; left: -9px; bottom: -9px; width: 24px; height: 24px; padding: 0;
+  display: grid; place-items: center; border-radius: 50%; cursor: pointer;
+  background: rgba(28, 32, 42, 0.95); border: 1px solid rgba(255, 255, 255, 0.3); color: var(--text);
+}
+.mm-fold svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.mm-fold .mm-i-map { display: none; }
+.minimap.folded { width: 34px; height: 34px; padding: 0; background: none; border: none; box-shadow: none; }
+.minimap.folded .mm-map { display: none; }
+.minimap.folded .mm-fold { position: static; width: 34px; height: 34px; border-radius: 10px; background: var(--panel); }
+.minimap.folded .mm-fold svg { width: 18px; height: 18px; }
+.minimap.folded .mm-i-fold { display: none; }
+.minimap.folded .mm-i-map { display: inline; }
+.minimap.folded { right: calc(var(--gap) + 13px + var(--safe-r)); }
+@media (max-height: 460px) {
+  .minimap { top: calc(var(--gap) * 3 + 82px + var(--safe-t)); width: 110px; height: 110px; padding: 2px; border-radius: 8px; }
+  .minimap.folded { width: 32px; height: 32px; right: calc(var(--gap) + 8px + var(--safe-r)); }
+  .minimap.folded .mm-fold { width: 32px; height: 32px; }
+}
+.cl-item.cl-enemy .cl-bar i { background: #e58a7a; }
+.cl-item.cl-enemy.unseen .cl-text { color: var(--muted); font-weight: 600; }
+.cl-item.cl-enemy.unseen .cl-bar { opacity: 0.35; }
+@media (max-height: 460px) {
+  /* A phone: the top row may run up to the pause button; the enemy keep shows its number or "?". */
+  .top-row { max-width: calc(100% - 2 * var(--gap) - 112px - var(--safe-l) - var(--safe-r)); }
+  .cl-enemy .cl-bar { display: none; }
+  .cl-enemy .cl-text { min-width: 0; }
+  .cl-enemy.unseen .cl-text { font-size: 0; }
+  .cl-enemy.unseen .cl-text::after { content: '?'; font-size: 12px; }
+}

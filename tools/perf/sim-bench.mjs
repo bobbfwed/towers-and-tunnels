@@ -32,6 +32,8 @@ import {
 } from '../../src/sim/directive-table.js';
 import { WEAPON_SPEAR, ENGINES, ENGINE_CATAPULT, ENGINE_TREBUCHET, SINE } from '../../src/sim/constants.js';
 import { addEngineSite, finishEngine, setEngineOrders } from '../../src/sim/engines.js';
+import { rebuildSight } from '../../src/sim/sight.js';
+import { SIGHT_TICKS } from '../../src/sim/constants.js';
 
 /** Runs fn `runs` times (after one warm-up) and returns the best time and the last result. */
 function best(runs, fn) {
@@ -532,6 +534,28 @@ for (let run = 0; run < 4; run++) {
   const perStep = (bestMs * 1e6) / N; // nanoseconds
   line('1,000,000 trail steps, 800 workers', bestMs, `   ${perStep.toFixed(1)} ns a step; ${brainSteps.toFixed(1)} steps a tick with 800 workers ` +
     `(brains run): ${((brainSteps * perStep) / 1000).toFixed(2)} us a tick`);
+}
+// Milestone 6, sight (the fog of war): one rebuild of what every player watches (and the OR into
+// what he has seen) with 800 workers of two players at seeded places, the castles' pieces and
+// whatever huts and weapons the map has; best of several runs of 50 rebuilds, the first of each
+// run on a fresh copy (so new tiles are seen in it). It runs once every SIGHT_TICKS ticks, so the
+// cost added to a tick on average is the rebuild divided by SIGHT_TICKS.
+for (const map of [gen160.result, gen512.result]) {
+  const REBUILDS = 50;
+  let bestMs = Infinity, sw = null;
+  for (let run = 0; run < 4; run++) {
+    sw = cloneWorld(map);
+    const rs = createRng(606);
+    for (let k = 0; k < 800; k++) spawnWorker(sw, k & 1, rngInt(rs, sw.width), rngInt(rs, sw.height), 0);
+    const t0 = performance.now();
+    for (let k = 0; k < REBUILDS; k++) rebuildSight(sw);
+    if (run > 0) bestMs = Math.min(bestMs, performance.now() - t0);
+  }
+  const each = bestMs / REBUILDS;
+  let seen0 = 0;
+  for (let t = 0; t < sw.seen.length; t++) seen0 += sw.seen[t] & 1;
+  console.log(`${`sight rebuild, 800 workers (${map.width} map)`.padEnd(34)} ${ms3(each)} ms a rebuild, ` +
+    `${(each / SIGHT_TICKS).toFixed(4)} ms a tick on average (every ${SIGHT_TICKS} ticks); player 0 has seen ${seen0} tiles, seenSum ${sw.seenSum}`);
 }
 line('100,000 markKnown, new bits', newMs, `   ${(newMs * 1000 / MARKS).toFixed(3)} us a call, knownSum ${markWorld.knownSum}`);
 line('100,000 markKnown, already known', oldMs, `   ${(oldMs * 1000 / MARKS).toFixed(3)} us a call`);

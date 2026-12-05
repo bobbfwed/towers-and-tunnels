@@ -271,6 +271,8 @@ export function cloneForPreview(world) {
   copy.rules.workerCap = 0;
   copy.recording = false;
   copy.commandLog = [];
+  // No sight rebuilds in the copy (milestone 6): the preview needs none, and they would cost.
+  copy.sightOn = false;
   // Every follower count belongs to workers the copy does not have.
   for (const rec of copy.scrolls) if (rec !== null) rec.followers = 0;
   return copy;
@@ -458,3 +460,7 @@ export function listShots(world, out = []) {
 }
 
 export { shotPosition } from './engines.js';
+
+// What a player sees on the surface (milestone 6): isWatched(world, p, x, y) (within sight of his
+// workers, pieces, huts or weapons now) and isSeen(world, p, x, y) (ever seen). See sight.js.
+export { isWatched, isSeen } from './sight.js';

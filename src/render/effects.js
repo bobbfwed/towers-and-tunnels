@@ -23,6 +23,7 @@ import { SHOT_FLYING } from '../sim/engine-store.js';
 import { shotPosition } from '../sim/engines.js';
 import { createVariants, createBuffer, VIEW_GLSL, setViewUniforms } from './gl.js';
 import { surfaceHeight } from './mesher.js';
+import { visibleTo, SEE_SHOT } from './fog.js';
 
 const FLOATS = 16;
 export const FX_BALL = 0, FX_BLOB = 1, FX_RING = 2, FX_FLAME = 3, FX_FLASH = 4, FX_DOT = 5,
@@ -152,7 +153,11 @@ void main() {
 const QUAD = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
 const QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
-export function createEffectsLayer(gl, world) {
+/**
+ * fv: the fog view (fog.js), or null: other players' shots and their hits show only where the
+ * player watches.
+ */
+export function createEffectsLayer(gl, world, fv = null) {
   const progs = createVariants(gl, VS, FS, ['uViewProj', 'uTick', 'uRight', 'uUp']);
   progs.get(0);
   gl.bindVertexArray(null);
@@ -183,7 +188,7 @@ export function createEffectsLayer(gl, world) {
 
   // What was flying last frame, to notice landings: per shot slot, its start and where it was.
   let known = new Int32Array(64).fill(-1), seenX0 = new Int32Array(64), seenDist = new Int32Array(64);
-  let seenAmmo = new Uint8Array(64);
+  let seenAmmo = new Uint8Array(64), seenOwner = new Uint8Array(64);
   const P = new Float64Array(3), G = new Float64Array(3);
 
   /** One record into array `a` at record `i`. */
@@ -260,6 +265,7 @@ export function createEffectsLayer(gl, world) {
       const a = new Int32Array(sh.capacity); a.set(seenX0); seenX0 = a;
       const b = new Int32Array(sh.capacity); b.set(seenDist); seenDist = b;
       const c = new Uint8Array(sh.capacity); c.set(seenAmmo); seenAmmo = c;
+      const o = new Uint8Array(sh.capacity); o.set(seenOwner); seenOwner = o;
     }
     // Landings: a shot seen last frame that is gone (or whose slot holds another shot now).
     for (let s = 0; s < known.length; s++) {
@@ -269,7 +275,7 @@ export function createEffectsLayer(gl, world) {
       // Where it went on to: one tick further along its arch, no lower than the ground there.
       if (lastPos[s * 3] >= 0) {
         const x = lastPos[s * 3], y = lastPos[s * 3 + 1];
-        if (x > 0 && y > 0 && x < world.width && y < world.height) {
+        if (x > 0 && y > 0 && x < world.width && y < world.height && visibleTo(fv, SEE_SHOT, seenOwner[s], x, y)) {
           const gz = ground(x, y);
           const z = Math.max(Math.min(lastPos[s * 3 + 2], LEVELS), gz);
           burst(x, y, z, lastRadius[s], seenAmmo[s] === AMMO_FIREPOT, tick);
@@ -280,7 +286,7 @@ export function createEffectsLayer(gl, world) {
     shotN = 0;
     for (let s = 0; s < sh.count; s++) {
       if (sh.state[s] !== SHOT_FLYING) continue;
-      if (known[s] < 0) { known[s] = 1; seenX0[s] = sh.x0[s]; seenDist[s] = sh.dist[s]; seenAmmo[s] = sh.ammo[s]; }
+      if (known[s] < 0) { known[s] = 1; seenX0[s] = sh.x0[s]; seenDist[s] = sh.dist[s]; seenAmmo[s] = sh.ammo[s]; seenOwner[s] = sh.owner[s]; }
       shotPosition(world, s, alpha, P);
       const x = P[0], y = P[1], z = P[2];
       // Remember where it goes next (for the hit, if it lands before the next frame).
@@ -289,6 +295,8 @@ export function createEffectsLayer(gl, world) {
       growLast(s);
       lastPos[s * 3] = G[0]; lastPos[s * 3 + 1] = G[1]; lastPos[s * 3 + 2] = G[2];
       lastRadius[s] = sh.radius[s];
+      // Another player's shot shows only over land the player watches (the fog of war).
+      if (!visibleTo(fv, SEE_SHOT, sh.owner[s], x, y)) continue;
       const pot = sh.ammo[s] === AMMO_FIREPOT;
       // Bigger than life, so it reads at the normal zoom; a trebuchet throws two units at once.
       const size = (pot ? 0.44 : 0.4) * (sh.arch[s] * 3 > sh.dist[s] ? 1.25 : 1);
