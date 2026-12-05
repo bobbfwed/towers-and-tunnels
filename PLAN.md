@@ -47,9 +47,44 @@ first thing to read and the first thing to update when something is decided.
 | 2026-12-05 | 0.0.07 | **Milestone 7 built: the bot.** A computer player that sends the same commands a person can: it writes its jobs from where the map put its wood, field, boulders and ore, sets wanted numbers, arms gate guards, mends its door, sends armed parties along the road to take the enemy keep, and assembles a catapult which it aims as a player must, by runners and by where its shots landed (it never reads a weapon's hidden numbers; a test guards that). It may see the whole map for now. `tools/botmatch.mjs` plays whole matches without the page. Replays of recorded commands are tested; a viewer for them is not built. |
 | 2026-12-05 | 0.0.07 | **An economy that lasts a match** (decided for the owner, section 3): crops and bushes grow back, boulders hold 120 stone, Collect no longer takes the floor beside the worker, and each further worker costs more food (10 plus 2 per live worker), so a castle reaches 30 workers after about 12 minutes instead of 6. The bot retuned to it: on seeds 1 to 5 it beats a player who does nothing at about minute 15, a scripted early attack beats it four times in five, and bot against bot ends with a winner every time (minute 15 to 33). 406 tests. |
 | 2026-12-05 | 0.1.00 | **The first playable version** (the owner asked for it as 0.1.0 while away). The bot plays the red castle in the page in place of the stand-in opponent, its commands recorded like the player's, its thinking kept out of the frames that draw (about 0.04 ms a think). A start screen with "Play" and "How to play" (ten points), and a menu button (pause, how to play, new match); each new match gets a new map unless `?seed=N` fixes it; `?play=1` skips the start screen. Job cards show a job's workers and its share. In land never seen the cutaway and the X-ray show nothing. A fifth ready-made job, "Stone miner 2", goes to other boulders. **Played through the page's own controls:** left alone, the player loses his keep to the bot's armed party after 15 minutes (seed 1); with an economy but no defence, the same; with an economy and then an armed party sent down the road at minute 6.5, the player takes the bot's keep after about 10 minutes (seed 2, won on the first try, so the bot's numbers were not eased); the lost and the won match again at phone size by touch. 59 to 60 frames a second throughout on the development PC, no command of the bot refused. 414 tests; controls 101 of 101 with mouse and keys and 78 of 78 by touch. Noted for balance: stone above ground runs out around minute 12 and ore around minute 9; wood piles up unused; a bot that has lost its party empties its castle onto the gate and is wiped out; in bot against bot the second castle won four of five. |
+| 2026-12-05 | 0.1.01 | **The owner played 0.1.00** and gave eighteen points (section 2, "After the first play of 0.1"): animations for every task, sound, a larger map with a road network where the enemy has to be found, small supplies near the castle and richer ones further out, distances in tiles, weaker hand weapons and a stronger door, keep archers, guards that destroy siege weapons, a ghosted row in the cutaway, and several fixes to selection, the roster and the following camera. Being built as 0.1.01. |
 
-Next step: the owner plays 0.1 and says what should change (how hard the bot is, how long a
-match lasts, the choices in section 3). Then balance, and network play with chat (0.2).
+Next step: build the points from the owner's first play (0.1.01): the rules, the map and the
+page side by side, then the bot (which must now explore), sound, and whole matches played
+again. After that: network play with chat (0.2).
+
+### After the first play of 0.1 (the owner, 2026-12-05)
+
+The owner played 0.1.00 and decided:
+
+- **Every task is animated.** A worker's motion shows what it is doing.
+- **Choosing a scroll on the shelf highlights its workers** at once. A custom scroll joins the
+  shelf as soon as it is given a name. The roster shows and changes shares too.
+- **The ready-made jobs lead to small supplies.** What lies near the castle is "significantly
+  limited compared to what is on the map elsewhere, forcing the player to explore and build
+  their own scrolls to gather resources further from their castle". The supplies near the
+  castle lie away from the road an attacker comes by, so an attack does not kill the
+  defender's economy as a matter of course.
+- **The map is larger** (256 by 256 for now) **and the other keep is harder to find.** Roads
+  form a network with forks and dead ends; every castle door is still on a road, but which
+  branch leads to the enemy has to be explored. **The bot has to explore too:** it may act
+  only on what its own workers and pieces have seen.
+- **Walking and digging are measured in tiles, not in time.** Other tasks keep their time
+  limits.
+- **Hand weapons are weaker,** against workers and against the castle, and **the door is
+  stronger,** so that a defender has time to respond. "Games should be won more with siege
+  weapons than with workers."
+- **Guards and fighters can attack and destroy enemy siege weapons.**
+- **Keep archers:** a new job. Archers stay in the keep and shoot from its windows; they
+  cannot be attacked directly. While archers are in a keep it cannot be taken by standing in
+  it: the attacker has to use siege weapons. (Field archers may follow later.)
+- **Sound effects** are needed now. **Later:** music that follows what is happening; some
+  ready-made maps, though "more value will come from procedurally created maps" (every map is
+  already made from a seed; more variety in the generator comes once balance is settled).
+- **The cutaway shows the row of blocks nearer the camera as a ghost,** so both sides of the
+  cut can be seen.
+- Faults to fix: "Follow the diggers" followed the worker clicked earlier instead of the
+  selected scroll's workers; the camera following a digger moves in jerks.
 
 ---
 
@@ -877,8 +912,9 @@ something that can be opened in a browser and judged, and with its tests.
    history; a whisper is sent only to the player it is meant for, so nobody else's browser
    ever holds it). Lobby, room codes, host and join; who computes is decided here
    (5.6). Maps for more than two castles.
-10. **After that,** in an order to be agreed: day and night, water that drains, sound, a
-    tutorial, balance, more directives, buildings and weapons.
+10. **After that,** in an order to be agreed: day and night, water that drains, a tutorial,
+    balance, more directives, buildings and weapons, field archers, music that follows what
+    is happening, some ready-made maps and more variety in the map generator.
 
 ---
 
