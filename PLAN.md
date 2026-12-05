@@ -90,6 +90,10 @@ The owner played 0.1.00 and decided:
   chase beyond its area** (6 tiles around its post).
 - **Collect always fills the load** and has no time limit. When nothing is left around the
   worker, it walks home at once.
+- **A carried load is obvious,** and so is its arrival: the load is drawn clearly per
+  resource, and a "+5" rises at the castle when a worker unloads. (The owner's stone miners
+  walked to the rocks and home and the stone count did not go up: the ready-made jobs must
+  work on every map, not only on the seeds they were checked on.)
 - **The quick order "Turn around" is removed:** with rounds it does the same as "Go home".
 - Faults to fix: "Follow the diggers" followed the worker clicked earlier instead of the
   selected scroll's workers; the camera following a digger moves in jerks.
