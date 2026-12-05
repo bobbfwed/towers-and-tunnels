@@ -26,6 +26,7 @@
 
 import { LEVELS, CHUNK, STONE, IRON_ORE, SULFUR, WATER } from '../sim/constants.js';
 import { groundTop, GROUND_SOLID } from './ground.js';
+import { isSeen } from '../sim/roster.js';
 
 export const XRAY_VERTEX_BYTES = 8;
 const QUAD_BYTES = 4 * XRAY_VERTEX_BYTES;
@@ -66,6 +67,8 @@ function grow(arr, need) {
 
 // What scanColumn found (module state: one column at a time, no objects per column).
 let hDepth = -1, hFloor = -1, hMore = 0, hWater = 0, pKind = 0, pDepth = 0, explored = 0;
+// With the fog of war on: the viewing player, whose never-seen columns show nothing (-1: off).
+let fogPlayer = -1;
 
 /**
  * Looks down column (x, y) for the hollow, pocket and explored marks (see the top of the file).
@@ -73,6 +76,11 @@ let hDepth = -1, hFloor = -1, hMore = 0, hWater = 0, pKind = 0, pDepth = 0, expl
  */
 function scanColumn(world, x, y, bit, wantAll) {
   const W = world.width, H = world.height, cells = world.cells, known = world.known;
+  // The fog of war: a column never seen on the surface shows nothing (every cell unknown).
+  if (fogPlayer >= 0 && !isSeen(world, fogPlayer, x, y)) {
+    hDepth = -1; hFloor = -1; hMore = 0; hWater = 0; pKind = 0; pDepth = 0; explored = 0;
+    return;
+  }
   // Ground tops (ground.js): a wall is not ground, and its cells are not looked at here (the
   // pieces get their own faint outlines over the plan, pieces.js).
   const column = y * W + x, b = column * LEVELS, T = groundTop(world, column);
@@ -129,11 +137,14 @@ function tileQuad(arr, q, lx, ly, z4, kind, depth, flags) {
 
 /**
  * Builds the X-ray layer of chunk (cx, cy) as player `player` knows the world (allKnown: every
- * cell counts as known). Returns out, with out.quads quads in out.data.
+ * cell counts as known). fog: the fog of war is on, so columns the player has never seen on the
+ * surface (isSeen) show nothing, whatever is known in them (a decision made for the owner,
+ * 2026-12-05). Returns out, with out.quads quads in out.data.
  */
-export function buildXrayChunk(world, cx, cy, player, out, allKnown = false) {
+export function buildXrayChunk(world, cx, cy, player, out, allKnown = false, fog = false) {
   const W = world.width, H = world.height;
   const bit = allKnown ? 0 : 1 << (player & 7);
+  fogPlayer = fog && !allKnown ? player : -1;
   const x0 = cx * CHUNK, y0 = cy * CHUNK;
   const floor = out.floor, depth = out.depth;
   // Hollow floors of the chunk's columns and of the ring around it (for the outline).

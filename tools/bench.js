@@ -1,6 +1,7 @@
-// The drawing benchmark (tools/bench.html). Starts a match as the game page does (src/match.js:
-// workers come out of the gates by the game's rule and follow the starter scrolls; the stand-in
-// bot turns the gate scroll of both players, so every job is in the crowd), then for 20 seconds
+// The drawing benchmark (tools/bench.html). Starts a match from src/match.js without the economy
+// and without a bot, so the crowd is simple and the same on every run: workers come out of both
+// gates by the game's rule and one is wanted on each of the four ready-made jobs, so they spread
+// evenly over them and every job is in the crowd. Then for 20 seconds
 // flies the camera along a fixed route across the whole map while turning, and blasts a crater
 // at a fixed list of places once a second. Before the clock starts, the simulation is run ahead
 // with a faster spawn until the crowd is complete. The markers are drawn for player 0, as on
@@ -12,7 +13,6 @@
 
 import { applyCommand } from '../src/sim/commands.js';
 import { createMatch } from '../src/match.js';
-import { createDemoBot } from '../src/bots/demo.js';
 import { createRenderer } from '../src/render/renderer.js';
 import { createCamera, placeCamera, updateCamera } from '../src/render/camera.js';
 import { versionText } from '../src/version.js';
@@ -75,8 +75,7 @@ function start() {
     return;
   }
   const issue = (command) => applyCommand(world, command);
-  const bots = world.castles.map((c) => createDemoBot({ world, player: c.owner, issue }));
-  const ticker = createTicker(world, () => { for (const b of bots) b.afterTick(); });
+  const ticker = createTicker(world);
   const overlay = { player: 0, selected: null, hover: -1 };
   // While the crowd fills: a worker from every gate every tick.
   const spawnTicks = world.rules.spawnTicks;

@@ -16,10 +16,14 @@ const MAX_TICKS_PER_FRAME = 4;
 const WINDOW_MS = 1000;
 
 /**
- * world: the simulation; afterTick(): called after every tick (the stand-in bot). Returns
- * { frame(dtMs) -> alpha, runTicks(n), paused, stats, resetTotals() }.
+ * world: the simulation; afterTick(bulk): called after every tick, with bulk true during
+ * runTicks (a fast-forward) and false in a frame; beforeTick(): called before every tick (the
+ * page runs a bot think still pending there). Returns { frame(dtMs) -> alpha, runTicks(n),
+ * paused, held, stats, resetTotals() }. `paused` is the player's pause; `held` keeps the clock
+ * standing as well, apart from it (the start screen: the match has not begun), so a key that
+ * toggles the pause cannot start the match.
  */
-export function createTicker(world, afterTick = null) {
+export function createTicker(world, afterTick = null, beforeTick = null) {
   let backlog = 0;
   const stats = {
     tick: 0,
@@ -31,11 +35,12 @@ export function createTicker(world, afterTick = null) {
   };
   let winMs = 0, winTicks = 0, winWorst = 0, winStart = performance.now();
 
-  function tick() {
+  function tick(bulk) {
+    if (beforeTick) beforeTick();
     const t0 = performance.now();
     stepWorld(world);
     const ms = performance.now() - t0;
-    if (afterTick) afterTick();
+    if (afterTick) afterTick(bulk);
     stats.tick = world.tick;
     winMs += ms; winTicks++;
     if (ms > winWorst) winWorst = ms;
@@ -51,14 +56,15 @@ export function createTicker(world, afterTick = null) {
 
   const api = {
     paused: false,
+    held: false,
     stats,
     /** Adds dtMs of real time, steps as many ticks as are due, returns alpha (0 to 1). */
     frame(dtMs) {
-      if (api.paused || (typeof document !== 'undefined' && document.hidden)) return backlog / TICK_MS;
+      if (api.paused || api.held || (typeof document !== 'undefined' && document.hidden)) return backlog / TICK_MS;
       backlog += dtMs > 0 ? dtMs : 0;
       let n = 0;
       while (backlog >= TICK_MS && n < MAX_TICKS_PER_FRAME) {
-        tick();
+        tick(false);
         backlog -= TICK_MS;
         n++;
       }
@@ -68,7 +74,7 @@ export function createTicker(world, afterTick = null) {
     },
     /** Steps n ticks at once (to show a later moment, or to fill the crowd before a benchmark). */
     runTicks(n) {
-      for (let k = 0; k < n; k++) tick();
+      for (let k = 0; k < n; k++) tick(true);
     },
     resetTotals() {
       stats.totalMs = 0; stats.totalTicks = 0; stats.totalWorstMs = 0;

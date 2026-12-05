@@ -7,8 +7,8 @@
 //            version with two digits: version 0.0, release 1 reads "0.0.01". It starts again
 //            at 0 when VERSION changes.
 // The full rules are in CLAUDE.md, section "Versioning".
-export const VERSION = '0.0';
-export const RELEASE = 7;
+export const VERSION = '0.1';
+export const RELEASE = 0;
 
 /** The whole thing as text, e.g. "0.0.01". */
 export const versionText = () => `${VERSION}.${String(RELEASE).padStart(2, '0')}`;

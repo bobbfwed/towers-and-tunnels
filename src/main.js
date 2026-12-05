@@ -1,26 +1,34 @@
-// The page: starts a match (src/match.js), runs the simulation at its fixed rate, draws it, and
+// The page: starts a match against the computer opponent (src/game.js: the match of src/match.js
+// and the bot of src/bots/bot.js, which plays the red castle), shows the start screen over it
+// (the clock stands still until "Play"), runs the simulation at its fixed rate, draws it, and
 // lets the player at this screen (player 0) look around, look underground (the "Underground"
 // panel), select his workers, give them the quick orders, and direct them with order scrolls:
-// the shelf along the bottom (hand out, gate, select by scroll), the editor (with the path
-// preview) and the roster. Player 1 is the stand-in bot.
+// the shelf along the bottom (hand out, gate, shares, select by scroll), the editor (with the path
+// preview) and the roster. The menu button and the end panel's "New match" lead back to the start
+// screen with a new match.
 //
 // Every player action is a command passed to issue() below, the one door into the world: the
 // interface never writes to the world itself. Online play will hook in there (send to the host
-// instead of applying here). Commands apply at once, also while the game is paused; the match
-// records them (world.commandLog), so a match can be replayed.
+// instead of applying here). The bot's commands go through the same door. Commands apply at once,
+// also while the game is paused; the match records them (world.commandLog), so a match can be
+// replayed.
 //
-// URL options: seed (default 1), size (160 by default; 512 is the stress map), workers (in all,
-// half per castle; 30 per castle by default), view (surface, cut or xray: the view to start in),
-// known=all (every cell counts as discovered), fog=0 (no fog of war), debug=1 (the statistics panel), dev=1 (the
-// development tools: a "Blast" toggle; while it is on a tap blasts a crater). For automated checks
-// it exposes window.__tt (see the end).
+// URL options: seed (fixes the map; without it every match gets a new one), play=1 (skip the start
+// screen: the checking tools and the benchmark use it), size (160 by default; 512 is the stress
+// map), workers (in all, half per castle; 30 per castle by default), view (surface, cut or xray:
+// the view to start in), known=all (every cell counts as discovered), fog=0 (no fog of war),
+// debug=1 (the statistics panel), dev=1 (the development tools: a "Blast" toggle; while it is on a
+// tap blasts a crater). For automated checks it exposes window.__tt (see the end).
 
 import { applyCommand } from './sim/commands.js';
 import { W_NONE, W_DIG, DIG_NONE, BLAST_RADIUS_MAX } from './sim/constants.js';
 import { workerHandle, workerFromHandle } from './sim/workers.js';
 import { createTicker } from './ticker.js';
-import { createMatch, scrollTemplates } from './match.js';
-import { createDemoBot } from './bots/demo.js';
+import { scrollTemplates } from './match.js';
+import { createGame, BOT_PLAYER } from './game.js';
+import { readPageOptions, newMatchUrl } from './options.js';
+import { createStartScreen } from './ui/start.js';
+import { createMenu } from './ui/menu.js';
 import { createRenderer, VIEW_CUT } from './render/renderer.js';
 import { createCamera, placeCamera, updateCamera, screenRay } from './render/camera.js';
 import { pickCell, createPick } from './render/pick.js';
@@ -52,19 +60,10 @@ import { versionText } from './version.js';
 const BLAST_RADIUS = Math.min(4, BLAST_RADIUS_MAX);
 const DEG = Math.PI / 180;
 
-const params = new URLSearchParams(location.search);
-const seed = Number(params.get('seed')) || 1;
-const size = Math.max(96, Math.min(1024, Math.round((Number(params.get('size')) || 160) / 16) * 16));
-const debug = params.get('debug') === '1';
-const dev = params.get('dev') === '1';
-const workerParam = params.get('workers');
-const workers = workerParam === null ? null : Math.max(0, Math.min(5000, Math.round(Number(workerParam)) || 0));
-const allKnown = params.get('known') === 'all';
-const fogOn = params.get('fog') !== '0'; // the fog of war (milestone 6); ?fog=0 switches it off
-const startView = params.get('view');
+const opts = readPageOptions(location.search);
+const { seed, size, workers, debug, dev, allKnown, fogOn, startView } = opts;
 const touch = matchMedia('(pointer: coarse)').matches;
-const PLAYER = 0; // the player at this screen
-const BOT = 1;
+const PLAYER = 0; // the player at this screen; the bot plays BOT_PLAYER (the red castle)
 
 const canvas = document.getElementById('view');
 const hudRoot = document.getElementById('hud');
@@ -73,9 +72,11 @@ function fail(message) {
   hudRoot.innerHTML = `<div class="panel lost"><p>${message}</p></div>`;
 }
 
-let world, renderer;
+let world, renderer, game;
 try {
-  ({ world } = createMatch({ seed, size, workers, economy: true }));
+  // The bot looks at the map once here, before the first tick (a few hundred milliseconds).
+  game = createGame({ seed, size, workers, issue: (c) => issue(c) });
+  world = game.world;
   renderer = createRenderer(canvas, world, { onContextLost: () => hud.showLost(), markerScale: touch ? 1.15 : 1, fog: fogOn });
 } catch (err) {
   fail(`This page cannot start here: ${err.message}`);
@@ -84,7 +85,8 @@ try {
 
 /**
  * THE way the interface acts on the world: every player action is a command, validated and
- * applied by the rules (and recorded). Returns whether it was accepted.
+ * applied by the rules (and recorded). Returns whether it was accepted. The bot's commands come
+ * through here too.
  */
 function issue(command) {
   return applyCommand(world, command);
@@ -93,13 +95,24 @@ function issue(command) {
 const cam = createCamera(world);
 // Start looking at the first castle from the side of the map's middle, as in the chosen look.
 const home = world.castles[0] || { x: size / 2, y: size / 2 };
-placeCamera(cam, { x: home.x + 22, y: home.y + 6, distance: 92, turn: 0, tilt: 50 * DEG });
+const PLAY_VIEW = { x: home.x + 22, y: home.y + 6, distance: 92, turn: 0, tilt: 50 * DEG };
+// Behind the start screen: the castle in the upper half of the screen, above the panel.
+if (opts.startHeld) placeCamera(cam, { x: home.x + 3, y: home.y + 14, distance: 70, turn: 0, tilt: 46 * DEG });
+else placeCamera(cam, PLAY_VIEW);
 
-const bot = createDemoBot({ world, player: BOT, issue });
-const ticker = createTicker(world, () => { bot.afterTick(); endPanel.afterTick(); });
+// The bot thinks at tick 0 (it writes its jobs), then every BOT_THINK_TICKS ticks: in a task of
+// its own after the frame, or at once during a fast-forward (game.js says why).
+const later = (fn) => setTimeout(fn, 0);
+const ticker = createTicker(world, (bulk) => {
+  if (bulk) { if (game.thinkDue()) game.think(); } else game.deferThink(later);
+  endPanel.afterTick();
+}, () => game.flush());
+if (game.thinkDue()) game.think();
+// The start screen holds the clock until "Play" (?play=1 skips it).
+ticker.held = opts.startHeld;
 renderer.setView({ player: PLAYER, allKnown });
 
-const hud = createHud(hudRoot, { cam, renderer, ticker, world, version: versionText(), debug, touch });
+const hud = createHud(hudRoot, { cam, renderer, ticker, world, version: versionText(), debug, touch, player: PLAYER, bot: game.stats });
 const selection = createSelection(world, PLAYER);
 const panels = createPanels(hudRoot, {
   world, player: PLAYER, selection, issue, ticker, dev, touch,
@@ -205,10 +218,34 @@ scrollButtons.querySelector('.sel-custom').addEventListener('click', (e) => {
 });
 
 // The end of the match: a panel with who won, how, how long, the workers lost (milestone 5).
-const endPanel = createEndPanel(hudRoot, {
-  world, player: PLAYER,
-  newMatch: () => { const u = new URL(location.href); u.searchParams.set('seed', String(seed + 1)); location.href = u.toString(); },
+const endPanel = createEndPanel(hudRoot, { world, player: PLAYER, newMatch: goNewMatch });
+
+/**
+ * A new match: the page starts afresh at the start screen (a new world and a fresh bot; a fixed
+ * ?seed= gives the same map again, otherwise a new one is picked).
+ */
+function goNewMatch() {
+  const next = newMatchUrl(location.href);
+  if (next === location.href) location.reload(); else location.assign(next);
+}
+
+// The start screen over the world of the new match, and the menu beside the pause button.
+let pausedBeforeReading = false;
+const start = createStartScreen(hudRoot, {
+  version: versionText(), mapText: `Map ${seed}`,
+  // The clock starts; the view glides out to where the match is played from.
+  onPlay: () => { ticker.held = false; Object.assign(cam.goal, PLAY_VIEW); },
+  onClose: () => { panels.setPaused(pausedBeforeReading); },
 });
+const menu = createMenu(hudRoot, {
+  tools: hudRoot.querySelector('.tools'),
+  paused: () => panels.paused,
+  setPaused: (on) => panels.setPaused(on),
+  // The clock stands still while the points are read; it goes on as it was when they close.
+  howTo: () => { pausedBeforeReading = panels.paused; panels.setPaused(true); start.showHowTo(); },
+  newMatch: goNewMatch,
+});
+if (opts.startHeld) start.showStart();
 
 // The area around one selected worker, and the labels over unfinished building sites.
 const area = createAreaView({ world, selection, renderer });
@@ -394,6 +431,8 @@ const input = createInput(canvas, cam, {
 // underground.js.)
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // The start screen (and "How to play") has its own buttons; Space and Enter press them.
+  if (start.open) return;
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') && e.target.type !== 'range') return;
   if (e.code === 'Escape') {
     // The topmost thing goes first: the editor, then the roster, then the selection.
@@ -490,8 +529,16 @@ const api = {
     if (x < 0 || y < 0 || x >= world.width || y >= world.height) return false;
     return issue({ t: 'blast', x, y, z: world.top[y * world.width + x], radius: BLAST_RADIUS });
   },
-  /** Runs n ticks at once (with the bot), to show a later moment. */
+  /** Runs n ticks at once (the bot thinks on the way), to show a later moment. */
   runTicks(n) { ticker.runTicks(n | 0); return world.workers.alive; },
+  /** The match against the bot: its memory, its think times, refused commands (game.js). */
+  game,
+  get bot() { return { status: game.bot ? game.bot.status : null, ...game.stats }; },
+  /** The start screen and the menu (their own buttons, for the checks). */
+  start, menu,
+  /** Whether the clock stands still for the start screen. */
+  get held() { return ticker.held; },
+  seed,
   /** Stops or restarts the game's clock, as the pause button does (drawing goes on). */
   pause(on = true) { return panels.setPaused(on); },
   get workers() { return world.workers.alive; },

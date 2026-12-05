@@ -259,3 +259,75 @@ test('the X-ray layer: a ramp is a run of shades with no outline between its ste
   assert.equal(at3.flags & XF_EDGE_E, 0);
   assert.equal(at4.flags & XF_EDGE_W, 0);
 });
+
+// ---------------------------------------------------------------------------------------------
+// The fog of war in the underground views (a decision made for the owner, 2026-12-05)
+// ---------------------------------------------------------------------------------------------
+
+/** Marks tiles x0..x1, y0..y1 as seen by player p (what the rules' sight does). */
+function see(w, p, x0, y0, x1, y1) {
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) w.seen[y * w.width + x] |= 1 << p;
+}
+
+test('the fog: in columns never seen the cut face shows every cell unknown, no rim, no castle piece; seen columns as before', async () => {
+  const { WALL_STONE } = await import('../src/sim/constants.js');
+  const w = flatWorld(32);
+  const ty = 8;
+  // Ore on a ravine wall at (20, 8): open to the sky beside a trench along row 9, so known to all.
+  for (let x = 16; x < 32; x++) for (let z = GROUND - 2; z <= GROUND; z++) setCell(w, x, 9, z, AIR);
+  setCell(w, 20, ty, GROUND - 1, IRON_ORE);
+  // A stone wall cell standing on (24, 8): the section of an enemy's wall.
+  setCell(w, 24, ty, GROUND + 1, WALL_STONE);
+  // A known tunnel at (5, 8), levels 7 and 8.
+  setCell(w, 5, ty, 7, AIR); setCell(w, 5, ty, 8, AIR); know(w, 0, 5, ty, 6, 7, 8);
+  see(w, 0, 0, 0, 12, 31); // the player has seen the west part only
+  const cut = cutFor(0, 5, ty, w, createCut());
+  const fogged = buildCutFace(w, cut, 0, createCutFaceOutput(), false, true);
+  // Seen: as before.
+  assert.equal(kindAt(fogged, cut, 5, 7), null, 'the known tunnel is open');
+  assert.equal(kindAt(fogged, cut, 5, GROUND), TOPSOIL);
+  assert.equal(quadsOfColumn(fogged, cut, 5).some((r) => r.kind === KIND_RIM), true);
+  // Never seen: one dark quad up to the surface; no ore, no rim, no wall.
+  for (const u of [20, 24, 28]) {
+    const col = quadsOfColumn(fogged, cut, u);
+    assert.equal(col.length, 1, `column ${u}: ${col.length} quads`);
+    assert.equal(col[0].kind, KIND_UNKNOWN);
+    assert.equal(col[0].z0, 0);
+  }
+  assert.equal(kindAt(fogged, cut, 20, GROUND - 1), KIND_UNKNOWN, 'the ore on the ravine wall is hidden');
+  assert.ok(!quadsOfColumn(fogged, cut, 24).some((r) => r.kind === WALL_STONE), 'no section of the wall');
+  // Without the fog (or with everything known) the ore and the wall show, as before.
+  const open = buildCutFace(w, cut, 0, createCutFaceOutput());
+  assert.equal(kindAt(open, cut, 20, GROUND - 1), IRON_ORE);
+  assert.ok(quadsOfColumn(open, cut, 24).some((r) => r.kind === WALL_STONE), 'the wall cell shows');
+  const all = buildCutFace(w, cut, 0, createCutFaceOutput(), true, true);
+  assert.equal(kindAt(all, cut, 20, GROUND - 1), IRON_ORE);
+  // Once seen, the column shows what is known in it.
+  see(w, 0, 13, 0, 31, 31);
+  const later = buildCutFace(w, cut, 0, createCutFaceOutput(), false, true);
+  assert.equal(kindAt(later, cut, 20, GROUND - 1), IRON_ORE);
+  assert.ok(quadsOfColumn(later, cut, 24).some((r) => r.kind === WALL_STONE));
+});
+
+test('the fog: in columns never seen the X-ray layer gives nothing, whatever is known there', () => {
+  const w = flatWorld(32);
+  // A known tunnel at (3, 3) and known ore at (5, 5), and an open trench at (8, 3) (known to all).
+  setCell(w, 3, 3, 6, AIR); setCell(w, 3, 3, 7, AIR); know(w, 0, 3, 3, 6, 7);
+  setCell(w, 5, 5, 4, IRON_ORE); know(w, 0, 5, 5, 4);
+  setCell(w, 8, 3, GROUND, AIR); setCell(w, 8, 3, GROUND - 1, AIR);
+  const fog = (p = 0) => {
+    const out = buildXrayChunk(w, 0, 0, p, createXrayOutput(), false, true);
+    const list = [];
+    for (let q = 0; q < out.quads; q++) list.push(readXrayQuad(out, q));
+    return list;
+  };
+  assert.equal(fog().length, 0, 'nothing seen: nothing shown');
+  see(w, 0, 0, 0, 4, 15); // the tunnel's side of the chunk
+  const half = fog();
+  assert.ok(half.some((r) => r.x === 3 && r.y === 3 && r.kind === XR_HOLLOW), 'the tunnel shows');
+  const tunnel = half.find((r) => r.x === 3 && r.y === 3 && r.kind === XR_HOLLOW);
+  assert.equal(tunnel.flags & (XF_EDGE_N | XF_EDGE_E | XF_EDGE_S | XF_EDGE_W), 15);
+  assert.ok(half.every((r) => r.x <= 4), 'nothing from the columns never seen (the ore, the trench walls)');
+  // Without the fog the ore shows.
+  assert.ok(xrayQuads(w, 0, 0).at(5, 5).length === 1);
+});

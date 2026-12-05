@@ -1,5 +1,5 @@
 // The roster (PLAN 4.4, the owner's mockup 5): a panel over the game listing the player's jobs,
-// each with how many workers are on it and how many it wants, how many are on each of its steps
+// each with how many workers are on it and its share, how many are on each of its steps
 // right now (scrollStepCounts), how many of them walk home (jobs and rounds: at the end of a round
 // or after giving it up), its stuck workers, and an Edit button; below, how many workers are
 // waiting at the castle with no job, walking home, halted, on custom orders and stuck. Tapping a number selects those
@@ -28,7 +28,7 @@ import { buildingName, siteLong } from './sites.js';
 import { stepIcon } from '../render/markers.js';
 import { shelfSlots, workersWhere } from './orders.js';
 import { stepWords } from './scroll-model.js';
-import { esc, GATE_SVG } from './shelf.js';
+import { esc, GATE_SVG, shareWords } from './shelf.js';
 
 const REFRESH_MS = 500;
 const LIST_MARKS = ['', '▲', '⚑'];
@@ -50,7 +50,7 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
     <div class="ro-table"></div>
     <div class="ro-foot"></div>
     <div class="ro-blds"></div>
-    <p class="ro-tip">Tap a number to select those workers. ▲ = in "when stuck", ⚑ = in "when complete", ↩ = walking home. Workers change job when they come home.</p>`;
+    <p class="ro-tip">Tap a number to select those workers. ▲ = in "when stuck", ⚑ = in "when complete", ↩ = walking home. Workers are divided between jobs in proportion to their shares; they change job when they come home.</p>`;
   root.appendChild(el);
   const table = el.querySelector('.ro-table'), foot = el.querySelector('.ro-foot'), bldEl = el.querySelector('.ro-blds');
   const blds = [];
@@ -99,7 +99,7 @@ export function createRosterPanel(root, { ctx, pic, select, edit, focus = () => 
       if (home) cells += `<button type="button" class="ro-step ro-home" data-sel="home" title="Walking home: ${home} now">↩ <span class="w">walking home</span><b>${home}</b></button>`;
       html += `<div class="ro-row${sc.id === gate ? ' gate' : ''}" data-slot="${s}" data-id="${sc.id}" style="--sc: var(--scroll-${sc.colour})">
         <div class="ro-name"><b>${esc(sc.name)}</b>${sc.id === gate ? `<span class="gate-mark" title="New workers get this">${GATE_SVG}</span>` : ''}</div>
-        <button type="button" class="ro-count" data-sel="all" title="${sc.want >= 0 ? `${counts.followers[s]} on it, ${sc.want} wanted` : 'Not managed'}: select everyone on it">${pic('hood', 13)}<b>${counts.followers[s]}</b>${sc.want >= 0 ? `<small> of ${sc.want}</small>` : ''}</button>
+        <button type="button" class="ro-count" data-sel="all" title="${counts.followers[s]} on it, share ${shareWords(sc.want)}: select everyone on it">${pic('hood', 13)}<b>${counts.followers[s]}</b><small class="ro-share"> · share ${shareWords(sc.want)}</small></button>
         <div class="ro-steps">${cells || '<span class="ro-none">no steps: its workers walk home and wait</span>'}</div>
         <div class="ro-end">${stuck ? `<button type="button" class="ro-stuck" data-sel="stuck" title="Select the stuck ones and go to them">▲ ${stuck} · go</button>` : ''}
         <button type="button" class="ro-edit" title="Edit this scroll">Edit</button></div>

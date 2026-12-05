@@ -4,7 +4,7 @@
 
 const STATS_EVERY_MS = 250; // the panel is rewritten a few times a second, not every frame
 
-export function createHud(root, { cam, renderer, ticker = null, world = null, version, debug = false, touch = false }) {
+export function createHud(root, { cam, renderer, ticker = null, world = null, version, debug = false, touch = false, player = 0, bot = null }) {
   root.innerHTML = `
     <button class="panel compass" type="button" title="North up" aria-label="Turn the view north-up">
       <svg viewBox="-30 -30 60 60" aria-hidden="true">
@@ -68,9 +68,11 @@ export function createHud(root, { cam, renderer, ticker = null, world = null, ve
       `draw calls  ${s.drawCalls}`,
       `resolution  ${(s.scale * 100).toFixed(0)} %  ${s.width}×${s.height}`,
       `rebuilds    ${s.rebuilds}  (${s.rebuilds ? (s.rebuildMs / s.rebuilds).toFixed(2) : '0'} ms each)`,
-      ...(world ? [`workers     ${world.workers.alive}  (${s.figures} drawn, ${s.figureMs.toFixed(2)} ms)`] : []),
+      // (Only the player's own workers are counted: the enemy's numbers are hidden by the fog.)
+      ...(world ? [`workers     ${ownWorkers(world, player)} yours  (${s.figures} drawn, ${s.figureMs.toFixed(2)} ms)`] : []),
       `markers     ${s.markerQuads} quads  (${s.markerMs.toFixed(3)} ms)`,
       ...(ticker ? [`sim tick    ${ticker.stats.avgMs.toFixed(3)} ms  (worst ${ticker.stats.worstMs.toFixed(2)})`] : []),
+      ...(bot && bot.thinks ? [`bot think   ${bot.avgMs.toFixed(3)} ms  (longest ${bot.maxMs.toFixed(2)}, ${bot.deferred} after the frame)`] : []),
       ...undergroundLines(renderer),
     ].join('\n');
   }
@@ -79,6 +81,14 @@ export function createHud(root, { cam, renderer, ticker = null, world = null, ve
     update,
     showLost() { lost.hidden = false; },
   };
+}
+
+/** Player p's live workers (counted only while the statistics are shown). */
+function ownWorkers(world, p) {
+  const ws = world.workers;
+  let n = 0;
+  for (let i = 0; i < ws.count; i++) if (ws.state[i] !== 0 && ws.owner[i] === p) n++;
+  return n;
 }
 
 /** Statistics lines for the underground views, once one has been used. */

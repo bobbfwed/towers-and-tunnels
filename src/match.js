@@ -19,6 +19,8 @@
 //                 lead into the ravine)
 //   Iron miner    beside the castle front, a ramp dug down, a level gallery until iron ore shows;
 //                 Collect iron ore
+//   Stone miner 2 as the Stone miner, toward other boulders (the first one's run dry in about ten
+//                 minutes)
 // Templates for "New scroll" (scrollTemplates): what used to be starter scrolls, adapted to
 // rounds, for the player to change before saving: Hut builder, Smelter crew, Wall mender, Moat
 // digger, Gate guard, Siege crew.
@@ -41,6 +43,7 @@ import { cloneForPreview } from './sim/roster.js';
 import { stepWorld } from './sim/step.js';
 import { compassDir } from './sim/directives.js';
 import { pieceAtCell } from './sim/pieces.js';
+import { rebuildSight } from './sim/sight.js';
 import {
   D_MOVE, D_HOME, D_WAIT, D_COLLECT, D_DIG, D_TAKE, D_REPEAT, D_BUILD, D_SMELT,
   D_REBUILD, D_MOAT, D_MAKE_WEAPON, D_GUARD, D_FIRE, D_MAKE_AMMO, D_SUPPLY,
@@ -237,12 +240,16 @@ function boulderRay(world, gx, gy, dirs, accept = () => true) {
   return best;
 }
 
-/** The nearest boulder to (gx, gy) at least 3 tiles away, relative to it, or null. */
-function nearestBoulder(world, gx, gy) {
+/**
+ * The nearest boulder to (gx, gy) at least 3 tiles away, relative to it, or null; with `avoid` (a
+ * direction, or -1) none lying that way.
+ */
+function nearestBoulder(world, gx, gy, avoid = -1) {
   let best = null, bestD = Infinity;
   for (const b of objectsNear(world, gx, gy, [OBJ_BOULDER])) {
     const d = b.dx * b.dx + b.dy * b.dy;
     if (d < 9 || d >= bestD) continue;
+    if (avoid >= 0 && DIR_DX[avoid] * b.dx + DIR_DY[avoid] * b.dy > 0) continue;
     best = b; bestD = d;
   }
   return best;
@@ -281,9 +288,10 @@ export function minePlans(world, castle, dirs, keepOff = null) {
     }
     return false;
   };
-  // No ore in the floor under a gallery tile or its four neighbours: a worker gathering ore may
-  // take "the ground of the next tile" (directives.js), and a gallery whose floor is ore turns
-  // into a staircase of pits, until one is two levels deep and the way home is closed.
+  // No ore in the floor under a gallery tile or its four neighbours. Collect no longer takes the
+  // floor of the next tile (the economy that lasts, 2026-12-05), so such ore is simply out of
+  // reach; the check stays because, measured on seeds 1 to 3, the galleries it picks bring more ore
+  // and their first load sooner (without it the seed 2 miner brought one load in 3,000 ticks).
   const floorClean = (x, y, f) => {
     if (at(x, y, f - 1) === IRON_ORE) return false;
     for (let s = 0; s < 8; s += 2) if (at(x + DIR_DX[s], y + DIR_DY[s], f - 1) === IRON_ORE) return false;
@@ -396,9 +404,8 @@ function minerSteps(castle, plan) {
 
 /**
  * The plan each castle's iron miner gets: the cheapest of its candidate plans that works when
- * tried. Collecting ore can take the floor of a gallery tile next to the worker (the rules let a
- * worker gather "the ground of the next tile"), so a gallery that looks fine on the map may turn
- * into a pit a worker cannot climb out of; whether it does is found out by trying: one worker per
+ * tried. A gallery that looks fine on the map may still fail (a floor that gives way, a cave
+ * the worker falls into, ore it cannot reach after all); whether it works is found out by trying: one worker per
  * castle on a copy of the world (cloneForPreview), MINER_TRY_TICKS ticks. A plan works when its
  * worker brings MINER_TRY_LOADS loads of ore home and is never stuck on its way home. Up to
  * MINER_TRIES plans per castle are tried, all castles at once; with none working, the one that
@@ -504,11 +511,15 @@ function woodcutterJob(L) {
  * the most boulders (never back toward the castle, never along the road to the enemy), to about
  * two tiles short of the first; Collect stone, giving up before walking on would reach a drop or
  * water. With no boulder on any straight walk: two legs to the nearest boulder.
+ * avoid (a direction, or -1): the second stone job (Stone miner 2) walks none of the directions
+ * within one step of the first one's, so it goes to other boulders (a boulder holds 24 loads, and
+ * two miners empty one in about four minutes: the first job's run dry in the first ten minutes).
  */
-function stoneJob(world, L) {
+function stoneJob(world, L, avoid = -1, name = 'Stone miner') {
   const back = (L.out + 4) & 7;
   const dirs = [];
-  for (let d = 0; d < 8; d++) if (d !== back && d !== ((back + 1) & 7) && d !== ((back + 7) & 7) && d !== L.out) dirs.push(d);
+  const near = (d) => avoid >= 0 && (((d - avoid) & 7) <= 1 || ((avoid - d) & 7) <= 1);
+  for (let d = 0; d < 8; d++) if (d !== back && d !== ((back + 1) & 7) && d !== ((back + 7) & 7) && d !== L.out && !near(d)) dirs.push(d);
   // Collect walks on the way it faces while nothing is in reach: it must be safe to walk on that
   // way for as long as Collect looks, from where the moves end in the first round or (starting a
   // little further out) in the later ones.
@@ -528,7 +539,7 @@ function stoneJob(world, L) {
     moves.push(move(dir, 0, walkTime(n, dir)));
     ex += DIR_DX[dir] * n; ey += DIR_DY[dir] * n;
   } else {
-    const b = nearestBoulder(world, L.jx, L.jy);
+    const b = nearestBoulder(world, L.jx, L.jy, avoid);
     if (b) {
       const legs = twoLegs(b.dx, b.dy);
       if (legs.straight > 0) { moves.push(move(legs.first, 0, walkTime(legs.straight, legs.first))); ex += DIR_DX[legs.first] * legs.straight; ey += DIR_DY[legs.first] * legs.straight; }
@@ -540,7 +551,14 @@ function stoneJob(world, L) {
   }
   const safe = Math.max(0, walkOn(ex, ey, dir));
   const ticks = Math.max(TICKS_PER_SECOND, Math.min(STONE_SECONDS * TICKS_PER_SECOND, walkTime(safe, dir)));
-  return { name: 'Stone miner', colour: 2, main: [...moves, step(D_COLLECT, RES_STONE, 0, 0, ...timed(ticks))] };
+  return { name, colour: 2, dir, main: [...moves, step(D_COLLECT, RES_STONE, 0, 0, ...timed(ticks))] };
+}
+
+/** Stone miner 2: the stone job toward other boulders than the first one's (see stoneJob). */
+function stoneJob2(world, L) {
+  const first = stoneJob(world, L);
+  const avoid = first.dir === L.out ? (L.out + 2) & 7 : first.dir;
+  return stoneJob(world, L, avoid, 'Stone miner 2');
 }
 
 /**
@@ -606,12 +624,12 @@ function minerJob(castle, plan) {
 
 /**
  * The ready-made jobs of the castle `castle` (from world.castles), as scroll definitions for
- * createScroll: Farmer, Woodcutter, Stone miner, Iron miner. Pure: reads the map only.
+ * createScroll: Farmer, Woodcutter, Stone miner, Iron miner, Stone miner 2. Pure: reads the map only.
  */
 export function starterScrolls(world, castle, minerPlan = null) {
   const L = castleLayout(world, castle);
   const plan = minerPlan || chooseMinerPlans(world, [minerCandidates(world, castle, L)])[0];
-  return [farmerJob(L), woodcutterJob(L), stoneJob(world, L), minerJob(castle, plan)];
+  return [farmerJob(L), woodcutterJob(L), stoneJob(world, L), minerJob(castle, plan), stoneJob2(world, L)].map(({ dir, ...def }) => def);
 }
 
 /** Every castle's ready-made jobs (as starterScrolls), the iron miners' plans tried all at once. */
@@ -688,6 +706,9 @@ export function buildMatchWorld({ seed = 1, size = 160, workers = null, economy 
       for (let k = 0; k < n; k++) spawnWorker(world, c.owner, c.gateX, c.gateY, dir);
     }
   }
+  // What each player sees from the start (the fog of war): the rules first work it out at the end
+  // of tick 1, and the page shows the world before that (the start screen).
+  rebuildSight(world);
   world.recording = true;
   return world;
 }

@@ -1,7 +1,7 @@
-// The match the page starts (src/match.js) and the stand-in bot (src/bots/demo.js), under jobs and
-// rounds (PLAN section 2): five workers at the start (four waiting, one farmer), the four
-// ready-made jobs written as timed Moves out and the work, wanted numbers by commands, the
-// economy growing the castle, and the recorded commands replaying to the same state.
+// The match the page starts (src/match.js), under jobs and rounds (PLAN section 2): five workers
+// at the start (four waiting, one farmer), the four ready-made jobs written as timed Moves out and
+// the work, wanted numbers by commands, the economy growing the castle, and the recorded commands
+// replaying to the same state. (The match with the bot: test/game.test.js.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { W_NONE, RES_WOOD, RES_STONE, RES_FOOD, RES_IRON_ORE, RESOURCES, DIR_DX, DIR_DY, OBJ_SMELTER, LIMIT_TILES, WANT_UNMANAGED } from '../src/sim/constants.js';
@@ -12,20 +12,19 @@ import { stepWorld, stateChecksum } from '../src/sim/step.js';
 import { applyCommand, replayCommands } from '../src/sim/commands.js';
 import { checkScrollDef } from '../src/sim/scrolls.js';
 import { createMatch, buildMatchWorld, starterScrolls, twoLegs, nearestDir, walkTime, ECONOMY } from '../src/match.js';
-import { createDemoBot } from '../src/bots/demo.js';
 
 const R = RESOURCES.length;
-const JOBS = ['Farmer', 'Woodcutter', 'Stone miner', 'Iron miner'];
+const JOBS = ['Farmer', 'Woodcutter', 'Stone miner', 'Iron miner', 'Stone miner 2'];
 const handle = (w, i) => w.workers.gen[i] * 65536 + i;
 const players = (w, p) => { const out = []; const ws = w.workers; for (let i = 0; i < ws.count; i++) if (ws.state[i] !== W_NONE && ws.owner[i] === p) out.push(i); return out; };
 
-test('the match starts with the four ready-made jobs per player, written as Moves out and the work, recorded', () => {
+test('the match starts with the five ready-made jobs per player, written as Moves out and the work, recorded', () => {
   const { world, scrollIds } = createMatch({ seed: 1, economy: true });
   assert.equal(world.recording, true);
   assert.equal(world.rules.workerCap, 30);
   for (const c of world.castles) {
     const p = c.owner;
-    assert.equal(scrollIds[p].length, 4);
+    assert.equal(scrollIds[p].length, 5);
     const own = world.scrolls.filter((s) => s && s.owner === p);
     assert.deepEqual(own.map((s) => s.name), JOBS);
     // Nothing is managed at the start: wanted numbers are the player's to set.
@@ -40,8 +39,8 @@ test('the match starts with the four ready-made jobs per player, written as Move
       for (const s of def.main) if (s[0] === D_MOVE && def.name !== 'Iron miner') assert.notEqual(s[4], LIMIT_TILES, `${def.name}: Moves are timed`);
     }
   }
-  // Four creations and two assignments (the farmer, and no job for the others) per player, all at tick 0.
-  assert.equal(world.commandLog.length, 12);
+  // Five creations and two assignments (the farmer, and no job for the others) per player, all at tick 0.
+  assert.equal(world.commandLog.length, 14);
   assert.ok(world.commandLog.every((e) => e.tick === 0));
   // ?workers=N: N in all, half per castle; without the economy one is wanted on each job.
   assert.equal(buildMatchWorld({ seed: 1, workers: 200 }).rules.workerCap, 100);
@@ -100,13 +99,13 @@ test('tick 0: four wait at the door, one farmer; untouched, the farmer brings fo
 for (const seed of [1, 2, 3]) {
   test(`seed ${seed}: each ready-made job brings its load home at least twice in 3,000 ticks`, () => {
     const { world, scrollIds } = createMatch({ seed, economy: true });
-    world.rules.workerCap = 5; // only the five: one on each job (and the farmer)
+    world.rules.workerCap = 5; // only the five: one on each job
     const ws = world.workers;
     const waiting = players(world, 0).filter((i) => ws.scroll[i] < 0);
-    const on = [1, 2, 3].map((j, k) => { assert.ok(applyCommand(world, { t: 'assign', p: 0, workers: [handle(world, waiting[k])], id: scrollIds[0][j] })); return waiting[k]; });
+    const on = [1, 2, 3, 4].map((j, k) => { assert.ok(applyCommand(world, { t: 'assign', p: 0, workers: [handle(world, waiting[k])], id: scrollIds[0][j] })); return waiting[k]; });
     const farmer = players(world, 0).find((i) => ws.scroll[i] >= 0 && !on.includes(i));
-    const workers = [farmer, ...on], wants = [RES_FOOD, RES_WOOD, RES_STONE, RES_IRON_ORE];
-    const loads = [0, 0, 0, 0], was = [0, 0, 0, 0];
+    const workers = [farmer, ...on], wants = [RES_FOOD, RES_WOOD, RES_STONE, RES_IRON_ORE, RES_STONE];
+    const loads = [0, 0, 0, 0, 0], was = [0, 0, 0, 0, 0];
     for (let t = 0; t < 3000; t++) {
       stepWorld(world);
       workers.forEach((i, k) => {
@@ -145,40 +144,6 @@ for (const seed of [1, 2, 3]) {
     const on = (k) => world.scrolls.find((s) => s && s.owner === 0 && s.id === ids[k]).followers;
     assert.ok(on(0) >= 2 && on(1) >= 2 && on(2) >= 1, `farmers ${on(0)}, woodcutters ${on(1)}, stone miners ${on(2)}`);
     const replay = replayCommands(buildMatchWorld({ seed, economy: true }), JSON.parse(JSON.stringify(world.commandLog)), 6000);
-    assert.equal(stateChecksum(replay), stateChecksum(world));
-  });
-}
-
-// ---------------------------------------------------------------------------------------------
-// Ten minutes with the stand-in opponent (player 1); player 0 untouched.
-// ---------------------------------------------------------------------------------------------
-
-for (const seed of [1, 2, 3]) {
-  test(`seed ${seed}: ten minutes; the stand-in opponent sets wanted numbers, grows, posts guards and sends raiders; player 0's farmer goes on; the log replays`, async () => {
-    const { GUARDS_FROM, RAID_FROM } = await import('../src/bots/demo.js');
-    const { world } = createMatch({ seed, economy: true });
-    const bot = createDemoBot({ world, player: 1, issue: (c) => applyCommand(world, c) });
-    const rises = new Int32Array(2 * R);
-    let prev = world.stock.slice(0, 2 * R);
-    for (let t = 0; t < 12000; t++) {
-      stepWorld(world);
-      bot.afterTick();
-      for (let k = 0; k < 2 * R; k++) if (world.stock[k] > prev[k]) rises[k]++;
-      prev = world.stock.slice(0, 2 * R);
-    }
-    assert.ok(players(world, 1).length >= 15, `player 1: ${players(world, 1).length} workers`);
-    for (const r of [RES_WOOD, RES_FOOD, RES_STONE]) assert.ok(rises[R + r] > 6, `player 1: no ${RESOURCES[r].name} coming in`);
-    assert.ok(rises[RES_FOOD] > 6, 'player 0: its farmer brings food');
-    assert.equal(world.over, null, 'the match runs on');
-    const log = world.commandLog;
-    assert.ok(log.some((e) => e.tick <= 1 && e.command.t === 'want' && e.command.p === 1), 'wanted numbers from the start');
-    const guard = log.find((e) => e.command.t === 'createScroll' && e.command.p === 1 && e.command.scroll.name === 'Gate guard');
-    assert.ok(guard && guard.tick >= GUARDS_FROM, 'a guard job written after four minutes');
-    assert.ok(world.scrolls.find((s) => s && s.owner === 1 && s.name === 'Gate guard').followers >= 1, 'and guards on it');
-    const raid = log.find((e) => e.command.t === 'createScroll' && e.command.p === 1 && e.command.scroll.name === 'Raiders');
-    assert.ok(raid && raid.tick >= RAID_FROM, 'a raiding party written');
-    assert.ok(log.some((e) => e.tick >= RAID_FROM && e.command.t === 'assign' && e.command.p === 1 && e.command.workers.length > 1), 'and sent');
-    const replay = replayCommands(buildMatchWorld({ seed, economy: true }), JSON.parse(JSON.stringify(log)), 12000);
     assert.equal(stateChecksum(replay), stateChecksum(world));
   });
 }

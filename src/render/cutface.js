@@ -22,6 +22,7 @@ import { LEVELS, WATER, TOPSOIL, FLAG_PATH, OBJ_CROP } from '../sim/constants.js
 import { LOOK } from './palette.js';
 import { surfaceCorners } from './mesher.js';
 import { groundTop, GROUND_SOLID, PIECE_CELL } from './ground.js';
+import { isSeen } from '../sim/roster.js';
 
 export const CUT_VERTEX_BYTES = 16;
 const QUAD_BYTES = 4 * CUT_VERTEX_BYTES;
@@ -102,10 +103,12 @@ function quadKind(u0, u1, z0, zl, zr, k) {
 
 /**
  * Builds the cut face for `cut` (from cut.js: axis, side, c, slice) as player `player` knows
- * the world. allKnown: treat every cell as known (a development switch). Returns out, with
- * out.quads quads in out.buffer.
+ * the world. allKnown: treat every cell as known (a development switch). fog: the fog of war is
+ * on, so a column the player has never seen on the surface (isSeen) shows nothing of what is in
+ * it: one dark quad up to the surface, no materials, no rim, no water, no castle pieces (a
+ * decision made for the owner, 2026-12-05). Returns out, with out.quads quads in out.buffer.
  */
-export function buildCutFace(world, cut, player, out, allKnown = false) {
+export function buildCutFace(world, cut, player, out, allKnown = false, fog = false) {
   const W = world.width, H = world.height, cells = world.cells;
   const known = world.known, flags = world.flags, objType = world.objects.type, atTile = world.objectAtTile;
   const bit = allKnown ? 0 : 1 << (player & 7);
@@ -126,6 +129,12 @@ export function buildCutFace(world, cut, player, out, allKnown = false) {
     // The ground's top (ground.js): the cells of a wall standing on it are drawn above it, in
     // their own colours, as the section of the wall.
     const column = y * W + x, b = column * LEVELS, T = groundTop(world, column);
+    if (fog && bit !== 0 && !isSeen(world, player, x, y)) {
+      // Never seen: every cell unknown, up to where the surface is drawn.
+      surfaceCorners(world, x, y, corners);
+      quadKind(u, u + 1, 0, corners[cl], corners[cr], KIND_UNKNOWN);
+      continue;
+    }
     // A cell below the top is open to the sky on a side (a cliff or ravine wall) when it is
     // above that side neighbour's top: isKnown's rule, worked out once per column.
     let open = T;

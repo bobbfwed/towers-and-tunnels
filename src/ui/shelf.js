@@ -2,13 +2,13 @@
 // one card per job (named scroll) of the player, in the order they were made, a "Roster" button
 // at the start, a line with the workers waiting at the castle, and a "New scroll" card at the end.
 // Jobs and rounds (PLAN section 2): a card shows the job's name, its steps as small squares in the
-// colours of their categories, "3 of 4" (workers on it and workers wanted), a small control for
-// the wanted number (minus, the number, plus; "not managed" below zero), an orange badge with how
+// colours of their categories, the workers on it, its share of the workers (the rules' wanted
+// number: minus, the number, plus; "none" below zero, not managed), an orange badge with how
 // many of its workers gave their round up or are pacing, and a gate mark on the job new workers
-// get when no wanted number places them.
+// get while no job has a share.
 //   - tap the count: its workers become the selection;
 //   - tap the stuck badge: those workers become the selection and the camera goes to them;
-//   - minus and plus set the wanted number (the want command); the first time, a line of help;
+//   - minus and plus set the share (the want command); the first time, a line of help;
 //   - with workers selected, "Hand out" gives them the job (they walk home first);
 //   - with a mouse, a card can be dragged onto the 3D view: onto a worker (that worker), onto the
 //     player's own keep or door (new workers get it), anywhere else (the selection);
@@ -19,7 +19,7 @@
 // lost to a refresh and nothing is written while nothing changes.
 
 import { DIRECTIVES } from '../sim/directive-table.js';
-import { STEP_SIZE, WANT_UNMANAGED } from '../sim/constants.js';
+import { STEP_SIZE, WANT_UNMANAGED, WANT_MAX } from '../sim/constants.js';
 import { stepBase } from '../sim/scrolls.js';
 import { createRoster, fillRoster } from '../sim/roster.js';
 import { shelfSlots, handOut, setGate, setWant, deleteScroll, copyScroll, workersWhere } from './orders.js';
@@ -28,18 +28,42 @@ import { ask } from './ask.js';
 
 const REFRESH_MS = 250;
 const DRAG_START_PX = 6;
-const HELP_MS = 14000;            // the help about wanted numbers stays this long
+const HELP_MS = 14000;            // the help about shares stays this long
 const HELP_KEY = 'tt.help.want';  // remembered once seen (localStorage)
-export const WANT_HELP = 'Workers change job when they come home. They go to the job that is shortest.';
+export const WANT_HELP = 'Workers are divided between jobs in proportion to their shares. They change job when they come home.';
 export const GATE_SVG = '<svg class="gate-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 14.5V3h2.2v1.8h1.8V3h5v1.8h1.8V3h2.2v11.5H10V11a2 2 0 0 0-4 0v3.5z"/></svg>';
 export const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
+// Wanted numbers read as shares (a decision made for the owner, 2026-12-05): the rules place a
+// worker coming home on the job with the smallest share of its wanted number even when every job
+// is "full", so the crowd is always divided in proportion to the numbers. A card therefore shows
+// the workers on the job and the number as its share ("3 workers, share 2"), never "11 of 3".
+
+/** The count of a card: the workers on the job. Pure, for the tests. */
+export function countWords(followers) {
+  return String(followers);
+}
+
+/** A job's share in words: the number, or "none" when the job is not managed. Pure. */
+export function shareWords(want) {
+  return want >= 0 ? String(want) : 'none';
+}
+
+/** The share control's tooltip. Pure. */
+export function shareTitle(want) {
+  return want >= 0
+    ? `Share ${want}: workers are divided between jobs in proportion to their shares`
+    : 'No share: its workers stay on it, and no others come to it';
+}
+
 /**
- * The count of a card in words: "3 of 4" (workers on the job, workers wanted), or "3" when the
- * job is not managed. Pure, for the tests.
+ * The share after a press of minus (d = -1) or plus (d = +1), or null when it stays: from none,
+ * plus starts at the workers the job has now (at least 1) and minus does nothing; minus below 0
+ * is none. Pure: the shelf issues a `want` command with it.
  */
-export function countWords(followers, want) {
-  return want >= 0 ? `${followers} of ${want}` : String(followers);
+export function nextShare(want, followers, d) {
+  const next = want < 0 ? (d > 0 ? Math.max(1, followers || 0) : WANT_UNMANAGED) : Math.min(WANT_MAX, Math.max(WANT_UNMANAGED, want + d));
+  return next === want ? null : next;
 }
 
 /**
@@ -64,7 +88,7 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2"/><path d="M2.5 8h15M2.5 12.5h15M8 3v14"/></svg>
       <span>Roster</span>
     </button>
-    <button type="button" class="shelf-waiting" hidden title="Workers waiting at the castle with no job: tap to select them">
+    <button type="button" class="shelf-waiting" hidden title="Workers waiting at the castle with no job (they wait while no job has a share): tap to select them">
       <span class="sw-n">${pic('hood', 14)}<b>0</b></span><span class="sw-t"><span class="long">waiting at the castle</span><span class="short">waiting</span></span>
     </button>
     <div class="shelf-cards"></div>
@@ -82,7 +106,7 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
   menu.setAttribute('role', 'menu');
   root.appendChild(menu);
 
-  // The help about wanted numbers, shown above the shelf the first time one is set.
+  // The help about shares, shown above the shelf the first time one is set.
   const help = document.createElement('div');
   help.className = 'panel want-help';
   help.hidden = true;
@@ -122,14 +146,14 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
     c.className = 'card';
     c.dataset.id = String(id);
     c.innerHTML = `
-      <div class="card-top"><span class="squares"></span><span class="gate-mark" title="New workers get this job when no wanted number places them">${GATE_SVG}</span>
+      <div class="card-top"><span class="squares"></span><span class="gate-mark" title="New workers get this job while no job has a share">${GATE_SVG}</span>
         <button type="button" class="stuck" title="Workers that gave their round up or are pacing: select them and go to them" hidden>▲ <b>0</b></button>
         <button type="button" class="card-more" aria-label="Job menu" title="Edit, copy, new workers, delete">⋯</button></div>
       <div class="card-name"></div>
       <div class="card-foot">
-        <button type="button" class="count" title="Select the workers on this job">${pic('hood', 12)}<b>0</b></button>
-        <span class="want" title="How many workers this job wants">
-          <button type="button" class="want-minus" aria-label="Fewer wanted">−</button><span class="want-v"></span><button type="button" class="want-plus" aria-label="More wanted">+</button>
+        <button type="button" class="count" title="Workers on this job: select them">${pic('hood', 12)}<b>0</b></button>
+        <span class="want" title="This job's share of the workers">
+          <button type="button" class="want-minus" aria-label="Smaller share">−</button><span class="want-v"></span><button type="button" class="want-plus" aria-label="Bigger share">+</button>
         </span>
         <button type="button" class="hand" title="Give this job to the selected workers: they walk home first, then start it">Hand out</button>
       </div>`;
@@ -184,19 +208,17 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
       if (sh.name !== sc.name) { sh.name = sc.name; c.name.textContent = sc.name; c.el.title = sc.name; }
       if (sh.colour !== sc.colour) { sh.colour = sc.colour; c.el.style.setProperty('--sc', `var(--scroll-${sc.colour})`); }
       const n = counts.followers[s], st = counts.stuck[s], w = sc.want;
-      const countText = countWords(n, w);
+      const countText = countWords(n);
       if (sh.count !== countText) {
         sh.count = countText;
-        c.count.innerHTML = w >= 0 ? `${n}<span class="of"> of ${w}</span>` : String(n);
-        c.count.parentElement.dataset.of = w >= 0 ? `/${w}` : '';
+        c.count.textContent = countText;
         c.el.classList.toggle('unfollowed', n === 0);
-        c.el.classList.toggle('short', w > 0 && n < w);
       }
       if (sh.want !== w) {
         sh.want = w;
-        c.wantV.innerHTML = w >= 0 ? `<b>${w}</b><small>wanted</small>` : '<small class="off">not managed</small>';
+        c.wantV.innerHTML = w >= 0 ? `<b>${w}</b><small>share</small>` : '<b class="none">none</b><small>share</small>';
         c.want.classList.toggle('off', w < 0);
-        c.want.title = w >= 0 ? `${w} wanted: workers coming home change to the job that is shortest` : 'Not managed: its workers stay on it, and no others come to it';
+        c.want.title = shareTitle(w);
       }
       if (sh.stuck !== st) { sh.stuck = st; c.stuckN.textContent = String(st); c.stuck.hidden = st === 0; }
       const gate = world.gateScroll[player] === sc.id;
@@ -210,7 +232,7 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
       waitingShown = counts.idle;
       waitingN.textContent = String(counts.idle);
       waitingBtn.hidden = counts.idle === 0;
-      waitingBtn.title = `${counts.idle} waiting at the castle with no job: tap to select them`;
+      waitingBtn.title = `${counts.idle} waiting at the castle with no job (they wait while no job has a share): tap to select them`;
     }
     if (menuFor >= 0 && !cards.has(menuFor)) closeMenu();
   }
@@ -249,21 +271,19 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
     return ok;
   }
 
-  /** Sets job `id`'s wanted number to n (below 0: not managed). */
+  /** Sets job `id`'s share (its wanted number) to n (below 0: none, not managed). */
   function wantFor(id, n) {
     const ok = setWant(ctx, id, n);
     if (ok) showHelp();
     soon();
     return ok;
   }
-  /** One more (+1) or one fewer (-1) wanted; one fewer than 0 is "not managed". */
+  /** A bigger (+1) or smaller (-1) share; smaller than 0 is none (not managed). */
   function stepWant(id, d) {
     const s = slotOfId(id);
     if (s < 0) return false;
-    const w = world.scrolls[s].want;
-    // From "not managed" a plus starts at the workers it has now (at least one).
-    const next = w < 0 ? (d > 0 ? Math.max(1, counts.followers[s] || 0) : WANT_UNMANAGED) : w + d;
-    if (next === w) return false;
+    const next = nextShare(world.scrolls[s].want, counts.followers[s] || 0, d);
+    if (next === null) return false;
     return wantFor(id, next);
   }
 
@@ -294,7 +314,7 @@ export function createShelf(root, { ctx, selection, pic, edit, newScroll = null,
       <button type="button" data-do="copy">Copy</button>
       ${selection.size ? `<button type="button" data-do="hand">Hand out to ${selection.size} selected <small>they walk home first</small></button>` : ''}
       <button type="button" data-do="followers">Select its workers</button>
-      <button type="button" data-do="gate" title="For new workers no wanted number places">${GATE_SVG}${gate ? 'New workers: wait at the castle' : 'New workers get this'}</button>
+      <button type="button" data-do="gate" title="For new workers while no job has a share">${GATE_SVG}${gate ? 'New workers: wait at the castle' : 'New workers get this'}</button>
       <button type="button" data-do="delete" class="danger">Delete…</button>`;
     menu.querySelector('.menu-title').textContent = world.scrolls[s].name;
     menu.hidden = false;

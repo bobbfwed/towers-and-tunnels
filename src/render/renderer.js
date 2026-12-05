@@ -95,7 +95,7 @@ export function createRenderer(canvas, world, { fixedScale = 0, onContextLost = 
       view.mode = mode;
       view.variant = mode === VIEW_CUT ? VARIANT_CUT : mode === VIEW_XRAY ? VARIANT_GHOST : VARIANT_PLAIN;
       if (mode === VIEW_XRAY) view.xrayFresh = true;
-      if (mode !== VIEW_SURFACE && !underground) underground = createUnderground(gl, world, look, terrain);
+      if (mode !== VIEW_SURFACE && !underground) underground = createUnderground(gl, world, look, terrain, fogView);
     }
     if (cutX !== undefined) view.cutX = Math.max(0, Math.min(world.width - 1, cutX | 0));
     if (cutY !== undefined) view.cutY = Math.max(0, Math.min(world.height - 1, cutY | 0));

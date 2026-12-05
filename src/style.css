@@ -1062,22 +1062,20 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
 }
 .match-over .help { opacity: 0; }
 
-/* ---- Jobs and rounds (2026-12-04): the shelf's wanted numbers, the waiting line, the templates ---- */
+/* ---- Jobs and rounds (2026-12-04): the shelf's shares (wanted numbers), the waiting line, the templates ---- */
 .card-top .stuck {
   flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 2px; height: 16px; padding: 0 5px;
   border-radius: 5px; border: 0; background: var(--stuck); color: #fff !important; font-size: 11px; font-weight: 750; line-height: 1;
 }
 .card-top .stuck[hidden] { display: none; }
 .card-top .stuck + .card-more { margin-left: 2px; }
-.card-foot .count .of { color: var(--muted); font-weight: 500; }
-.card.short .count .of { color: #ffcf7a; }
 .card-foot .want { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
 .card-foot .want button { width: 19px; padding: 0; justify-content: center; font-weight: 800; font-size: 14px; line-height: 1; }
 .card-foot .want button:hover { background: rgba(255, 255, 255, 0.16); }
 .want-v { display: inline-flex; flex-direction: column; align-items: center; min-width: 26px; line-height: 1; }
 .want-v b { font-size: 13px; }
 .want-v small { font-size: 8.5px; color: var(--muted); letter-spacing: 0.02em; }
-.want.off .want-v small { font-size: 9px; line-height: 1.05; text-align: center; width: 40px; white-space: normal; }
+.want-v b.none { font-size: 10.5px; font-weight: 600; color: var(--muted); }
 .want.off .want-minus { visibility: hidden; }
 .shelf.has-sel .card-foot .want { display: none; }
 .shelf-waiting {
@@ -1113,11 +1111,9 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
 @media (max-height: 460px) {
   .card-foot .want button { width: 17px; font-size: 13px; }
   .want-v { min-width: 18px; }
-  .want-v small { display: none; }
-  .want.off .want-v small { display: block; font-size: 8px; width: 30px; }
+  .want-v small { font-size: 7.5px; }
+  .want-v b.none { font-size: 9.5px; }
   .card-foot .count { padding: 0 4px; }
-  .card-foot .count .of { display: none; }
-  .card-foot .count::after { content: attr(data-of); color: var(--muted); }
   .shelf-waiting { width: 50px; font-size: 10px; }
   .shelf-waiting .long { display: none; }
   .shelf-waiting .short { display: inline; }
@@ -1211,4 +1207,85 @@ body.dragging-card, body.dragging-card * { cursor: grabbing !important; }
   .cl-enemy .cl-text { min-width: 0; }
   .cl-enemy.unseen .cl-text { font-size: 0; }
   .cl-enemy.unseen .cl-text::after { content: '?'; font-size: 12px; }
+}
+
+/* ---- The first playable version: the start screen, "How to play", the menu (src/ui/start.js, menu.js) ---- */
+.start-back {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+  background: linear-gradient(180deg, rgba(14, 18, 28, 0.15), rgba(14, 18, 28, 0.55));
+}
+.start-back[hidden] { display: none; }
+#hud.starting > :not(.start-back) { visibility: hidden; }
+.start {
+  width: min(440px, calc(100% - 32px)); padding: 22px 26px 14px; text-align: center;
+  background: rgba(28, 32, 42, 0.95); border: 1px solid rgba(217, 164, 65, 0.55);
+}
+.start h1 { margin: 0 0 6px; font-size: 30px; letter-spacing: 0.02em; color: #f6dfae; }
+.start h2 { margin: 0 0 8px; font-size: 19px; color: #f6dfae; }
+.start-line { margin: 0 0 18px; font-size: 15px; color: var(--text); }
+.start-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.start-btns button {
+  font: inherit; font-size: 15px; font-weight: 700; min-width: 130px; padding: 10px 18px; border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.08); color: var(--text); cursor: pointer;
+}
+.start-btns button.main { background: var(--gold); color: #2a1e08; border-color: transparent; }
+.start-btns button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.start-foot { display: flex; justify-content: space-between; margin: 16px 0 0; font-size: 11px; color: var(--muted); }
+.start.howto { width: min(620px, calc(100% - 24px)); text-align: left; padding: 16px 20px 12px; }
+.start.howto h2, .start.howto .start-btns { text-align: center; }
+.how-list {
+  margin: 0 0 12px; padding: 0 6px 0 22px; max-height: min(62vh, 520px); overflow-y: auto; touch-action: pan-y;
+  -webkit-user-select: text; user-select: text;
+}
+.how-list li { margin: 0 0 7px; line-height: 1.4; color: var(--text); }
+.how-list li b { color: #f6dfae; }
+#hud.reading .paused { visibility: hidden; }
+.menu-btn svg { fill: var(--text); }
+.menu-btn.on { background: rgba(217, 164, 65, 0.3); border-color: var(--gold); }
+.menu-pop { position: fixed; z-index: 45; display: flex; flex-direction: column; min-width: 170px; padding: 5px; background: rgba(28, 32, 42, 0.97); }
+.menu-pop[hidden] { display: none; }
+.menu-pop button {
+  font: inherit; font-size: 14px; text-align: left; padding: 9px 12px; border: 0; border-radius: 7px;
+  background: none; color: var(--text); cursor: pointer;
+}
+.menu-pop button:hover, .menu-pop button:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
+@media (max-height: 460px) {
+  .start { padding: 14px 18px 8px; }
+  .start h1 { font-size: 24px; margin-bottom: 4px; }
+  .start-line { margin-bottom: 12px; font-size: 14px; }
+  .start-foot { margin-top: 10px; }
+  .start.howto { width: min(720px, calc(100% - 16px)); padding: 10px 14px 8px; }
+  .start.howto h2 { margin-bottom: 4px; font-size: 16px; }
+  .how-list { max-height: calc(100vh - 110px); margin-bottom: 8px; font-size: 12.5px; }
+  .how-list li { margin-bottom: 4px; }
+  .start-btns button { padding: 8px 16px; font-size: 14px; }
+}
+/* The title page sits low, so the castle shows above it. */
+.start:not(.howto) { align-self: end; margin-bottom: 9vh; }
+@media (max-height: 460px) { .start:not(.howto) { margin-bottom: 4vh; } }
+/* The roster's count with the job's share ("4 · share 3", "0 · share none"). */
+.ro-row { grid-template-columns: 150px 104px 1fr auto; }
+@media (max-height: 460px) {
+  .ro-row { grid-template-columns: 96px 84px 1fr auto; }
+  .ro-count small { font-size: 9.5px; }
+}
+@media (max-height: 460px) {
+  /* A phone: room for the menu button beside the pause button; while a keep is held the keep's
+     and the door's bars give way to the countdown (it would not fit beside them). */
+  .top-row { max-width: calc(100% - 2 * var(--gap) - 152px - var(--safe-l) - var(--safe-r)); }
+  .castle-line:has(.cl-hold:not([hidden])) .cl-bar { display: none; }
+}
+@media (max-height: 460px) {
+  /* A phone: the whole roster scrolls, so the jobs (five at the start) are not squeezed into two
+     rows by the buildings, castle and siege parts below them. */
+  .roster { overflow-y: auto; }
+  .roster .ro-table { flex: none; overflow: visible; }
+  .roster .ro-blds { flex: none; }
+}
+@media (max-height: 460px) {
+  .roster .ro-head { position: sticky; top: -8px; z-index: 2; margin: -8px -10px 6px; padding: 8px 10px 4px; background: rgb(28, 32, 42); border-radius: 12px 12px 0 0; }
+}
+@media (max-height: 460px) {
+  /* Something scrolled into view in the roster is not left under its head. */
+  .roster { scroll-padding-top: 54px; }
 }

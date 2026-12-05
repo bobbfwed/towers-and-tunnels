@@ -34,8 +34,9 @@ export function setGate(ctx, id) {
 }
 
 /**
- * Sets how many workers job `id` wants (jobs and rounds): n -1 (not managed) to WANT_MAX, kept in
- * that range. Workers change job when they come home, to the job shortest of its wanted number.
+ * Sets job `id`'s share, the rules' wanted number (jobs and rounds): n -1 (none, not managed) to
+ * WANT_MAX, kept in that range. Workers are divided between jobs in proportion to their shares;
+ * they change job when they come home.
  */
 export function setWant(ctx, id, n) {
   const v = Math.max(WANT_UNMANAGED, Math.min(WANT_MAX, Math.round(Number(n)) || 0));

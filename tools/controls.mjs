@@ -3,8 +3,9 @@
 // own hit testing, focus and handlers run as for a player), then reads the result from
 // window.__tt. Prints one line per control, PASS or FAIL, and the page's errors.
 // Usage: node tools/controls.mjs [url] [--touch]     (the page must be served: tools/serve.mjs)
-//   default url: http://127.0.0.1:5174/?dev=1 ; --touch: a phone held sideways (844 by 390),
-//   touch gestures instead of the mouse.
+//   default url: http://127.0.0.1:5174/?dev=1&seed=1 (the start screen shows first: its buttons
+//   are checked, then "Play"); --touch: a phone held sideways (844 by 390), touch gestures instead
+//   of the mouse.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const touch = args.includes('--touch');
-const url = args.find((a) => !a.startsWith('--')) || 'http://127.0.0.1:5174/?dev=1';
+const url = args.find((a) => !a.startsWith('--')) || 'http://127.0.0.1:5174/?dev=1&seed=1';
 const W = touch ? 844 : 1600, H = touch ? 390 : 900;
 const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const port = 9800 + Math.floor(Math.random() * 150);
@@ -134,6 +135,26 @@ async function main() {
   await send('Page.navigate', { url });
   for (let i = 0; i < 120; i++) { await sleep(250); try { if (await js('!!(window.__tt && __tt.ready)')) break; } catch { /* loading */ } }
   await check('page ready', () => js('__tt.ready'));
+  // --- the start screen (the first playable version) ---
+  await check('the start screen shows over the world and holds the clock', async () => {
+    await sleep(600); await frames(10);
+    const st = await js('({ open: __tt.start.open, mode: __tt.start.mode, held: __tt.held, tick: __tt.world.tick, title: document.querySelector(".start h1")?.textContent })');
+    return { ok: st.open && st.mode === 'start' && st.held && st.tick === 0 && st.title === 'Towers and Tunnels', note: JSON.stringify(st) };
+  });
+  await check('"How to play" shows the ten points; "Back" goes back', async () => {
+    await press('.start-how');
+    const n = await js('document.querySelectorAll(".how-list li").length');
+    await press('.start-back-btn');
+    const mode = await js('__tt.start.mode');
+    return { ok: n === 10 && mode === 'start', note: `${n} points, then ${mode}` };
+  });
+  if (!touch) await check('Space on the start screen (no button focused) neither pauses nor starts the clock', async () => { await js('document.activeElement && document.activeElement.blur()'); await key('Space', ' '); await frames(6); return { ok: (await js('__tt.world.tick')) === 0 && !(await js('__tt.ticker.paused')) && (await js('__tt.start.open')) }; });
+  await check('"Play" closes the start screen and starts the clock', async () => {
+    await press('.start-play');
+    await sleep(400); await frames(6);
+    const st = await js('({ open: __tt.start.open, held: __tt.held, tick: __tt.world.tick })');
+    return { ok: !st.open && !st.held && st.tick > 0, note: JSON.stringify(st) };
+  });
   // Jobs and rounds: four wait at the door and one farmer walks out; the door's label says so.
   await check('the start: four waiting at the castle, the door label says so', async () => {
     await frames(8);
@@ -151,6 +172,9 @@ async function main() {
     const id = await js('__tt.scrollId("Woodcutter")');
     await press(`.card[data-id="${id}"] .want-plus`);
     const a = await js('__tt.scrolls.find((s) => s.name === "Woodcutter").want');
+    // (The four waiting go to the job at once and the "waiting" button leaves the shelf, so the
+    // cards move left: wait for that, as a person's eye does, before the next press.)
+    await sleep(500); await frames(4);
     await press(`.card[data-id="${id}"] .want-plus`);
     await press(`.card[data-id="${id}"] .want-plus`);
     const b = await js('__tt.scrolls.find((s) => s.name === "Woodcutter").want');
@@ -168,7 +192,7 @@ async function main() {
     await press(`.card[data-id="${id}"] .want-minus`); await press(`.card[data-id="${id}"] .want-minus`);
     const b = await js('__tt.scrolls.find((s) => s.name === "Iron miner").want');
     const words = await js(`document.querySelector('.card[data-id="${id}"] .want').textContent.trim()`);
-    return { ok: a === 1 && b === -1 && words.includes('not managed'), note: `${a} then ${b}: "${words}"` };
+    return { ok: a === 1 && b === -1 && words.includes('none') && words.includes('share'), note: `${a} then ${b}: "${words}"` };
   });
   await js('__tt.setWant("Farmer", 2); __tt.setWant("Woodcutter", 2); __tt.setWant("Stone miner", 1)');
   await js('__tt.runTicks(1200)'); // the workers spread out over their jobs
@@ -237,7 +261,12 @@ async function main() {
       return js(`(() => { const s = __tt.world.workers.scroll[${w[0]}]; let n = 0; for (const x of __tt.list()) if (__tt.world.workers.scroll[x.slot] === s) n++; return __tt.selected.length === n && n > 0; })()`);
     });
   } else {
-    await check('hold, then drag draws a selection box', async () => { await js('__tt.select([])'); await swipe([[w[1] - 50, w[2] - 50]], [[w[1] + 50, w[2] + 50]], { holdMs: 450 }); return js(`__tt.selected.includes(${w[0]})`); });
+    await check('hold, then drag draws a selection box', async () => {
+      await js('__tt.select([])');
+      const under = await js(`(() => { const e = document.elementFromPoint(${w[1] - 50}, ${w[2] - 50}); return e ? e.tagName + '.' + e.className : ''; })()`);
+      await swipe([[w[1] - 50, w[2] - 50]], [[w[1] + 50, w[2] + 50]], { holdMs: 450 });
+      return { ok: await js(`__tt.selected.includes(${w[0]})`), note: `worker ${w[0]} at ${w.slice(1).map(Math.round)}; ${await js('__tt.selected.length')} selected; under the start: ${under}; now at ${JSON.stringify(await js(`__tt.screenOf(${w[0]})`))}` };
+    });
     await check('double tap selects the same scroll', async () => { await js('__tt.select([])'); await tap(w[1], w[2]); await tap(w[1], w[2]); return js('__tt.selected.length >= 1'); });
   }
   await check('a tap on a castle wall does not select a worker behind it', async () => js(`(async () => {
@@ -282,6 +311,31 @@ async function main() {
   // --- pause ---
   await check('the pause button stops and restarts the clock', async () => { await js('__tt.pause(false)'); await press('.tools .pause'); const a = await js('__tt.ticker.paused'); await press('.tools .pause'); const b = await js('__tt.ticker.paused'); return a && !b; });
   if (!touch) await check('Space pauses and goes on', async () => { await key('Space', ' '); const a = await js('__tt.ticker.paused'); await key('Space', ' '); return a && !(await js('__tt.ticker.paused')); });
+  // --- the menu (the first playable version) ---
+  await check('the menu button opens the menu; "Pause" pauses, "Go on" goes on', async () => {
+    await js('__tt.pause(false)');
+    await press('.menu-btn');
+    const items = await js('[...document.querySelectorAll(".menu-pop button")].map((b) => b.textContent)');
+    await press('.menu-pop [data-do="pause"]');
+    const a = await js('__tt.ticker.paused');
+    await press('.menu-btn'); await press('.menu-pop [data-do="pause"]');
+    const b = await js('__tt.ticker.paused');
+    return { ok: items.join() === 'Pause,How to play,New match' && a && !b && !(await js('__tt.menu.isOpen')), note: items.join(', ') };
+  });
+  await check('the menu\'s "How to play" stops the clock; "Back to the match" lets it go on', async () => {
+    await press('.menu-btn'); await press('.menu-pop [data-do="howto"]');
+    const a = await js('({ open: __tt.start.open, mode: __tt.start.mode, paused: __tt.ticker.paused, n: document.querySelectorAll(".how-list li").length })');
+    await press('.start-back-btn');
+    const b = await js('({ open: __tt.start.open, paused: __tt.ticker.paused })');
+    return { ok: a.open && a.mode === 'match' && a.paused && a.n === 10 && !b.open && !b.paused, note: `${JSON.stringify(a)} ${JSON.stringify(b)}` };
+  });
+  await check('the menu\'s "New match" asks first; Cancel keeps the match', async () => {
+    await press('.menu-btn'); await press('.menu-pop [data-do="new"]');
+    const asked = await js('document.querySelector(".ask h2")?.textContent || ""');
+    await press('.ask-btn.cancel');
+    return { ok: asked === 'Start a new match?' && !(await js('!!document.querySelector(".ask")')) && (await js('__tt.world.tick')) > 0, note: asked };
+  });
+  if (!touch) await check('Escape closes the menu', async () => { await press('.menu-btn'); const a = await js('__tt.menu.isOpen'); await key('Escape', 'Escape'); return a && !(await js('__tt.menu.isOpen')); });
   await js('__tt.pause(true)');
 
   // --- the shelf ---
@@ -343,14 +397,14 @@ async function main() {
   });
   await check('Save keeps the scroll on the shelf', async () => {
     await press('.ed-save');
-    const ok = !(await js('__tt.editor.isOpen')) && (await js('__tt.scrolls.length')) === 5;
+    const ok = !(await js('__tt.editor.isOpen')) && (await js('__tt.scrolls.length')) === 6;
     return { ok, note: `${await js('__tt.scrolls.length')} jobs` };
   });
   await check('a template fills the editor (Hut builder); Cancel closes it unsaved', async () => {
     await press('.card-new'); await press('.tpl-pop [data-k="0"]');
     const m = await js('__tt.editor.isOpen && __tt.editor.model.name + ":" + __tt.editor.model.lists[0].map((st) => st[0]).join(",")');
     await press('.ed-cancel');
-    return { ok: !!m && m.startsWith('Hut builder:5,') && (await js('__tt.scrolls.length')) === 5, note: m };
+    return { ok: !!m && m.startsWith('Hut builder:5,') && (await js('__tt.scrolls.length')) === 6, note: m };
   });
   await check('Move\'s compass: "keep going" in the middle, a direction around it', async () => {
     await press('.card-new'); await press('.tpl-pop [data-k="-1"]');
@@ -423,7 +477,10 @@ async function main() {
     return { ok: open && items > 0 && Math.hypot(c.x - 100, c.y - 100) > 10 && !(await js('__tt.roster.isOpen')), note: `${items} castle items` };
   });
   await check('the roster\'s "Walking home" selects the workers walking home', async () => {
-    await press('.shelf-roster'); await js('__tt.select([])');
+    // (The world stands still between reading the count and the selection: it used to move on
+    // in between, now and then, and the check failed.)
+    await js('__tt.pause(true)');
+    await press('.shelf-roster'); await js('__tt.select([])'); await sleep(600); await frames(3);
     const b = await js('(() => { const e = document.querySelector(".ro-group[data-group=walking]"); return e ? Number(e.querySelector("b").textContent) : -1; })()');
     await press('.ro-group[data-group="walking"]');
     const n = await js('__tt.selected.length');
@@ -563,15 +620,19 @@ async function main() {
   if (!touch) await check('F3 shows the statistics', async () => { const a = await js('document.querySelector(".stats").hidden'); await key('F3', 'F3'); const b = await js('document.querySelector(".stats").hidden'); await key('F3', 'F3'); return a !== b; });
   await check('the statistics button shows them', async () => { const a = await js('document.querySelector(".stats").hidden'); await press('.stats-toggle'); const b = await js('document.querySelector(".stats").hidden'); await press('.stats-toggle'); return a !== b; });
 
-  await check('the end panel: New match starts again with another seed', async () => {
-    await js('__tt.endPanel.element.hidden = false');
+  await check('the end panel: New match leads back to the start screen with a fresh match (the fixed seed kept)', async () => {
+    await js('__tt.endPanel.element.hidden = false; window.__oldPage = 1');
     // (No frames waited for after the press: the page goes away.)
     const c = await centre('.end-new');
     if (!c) throw new Error('no New match button');
     if (touch) { await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touchPoint(c[0], c[1])] }); await sleep(40); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
     else { await mouse('mouseMoved', c[0], c[1]); await mouse('mousePressed', c[0], c[1], { button: 'left', buttons: 1, clickCount: 1 }); await mouse('mouseReleased', c[0], c[1], { button: 'left', clickCount: 1 }); }
-    for (let i = 0; i < 60; i++) { await sleep(250); try { if (await js('location.search.includes("seed=2") && !!(window.__tt && __tt.ready)')) return true; } catch { /* loading */ } }
-    return { ok: false, note: await js('location.search').catch(() => '?') };
+    for (let i = 0; i < 80; i++) {
+      await sleep(250);
+      try { if (await js('!window.__oldPage && !!(window.__tt && __tt.ready)')) break; } catch { /* loading */ }
+    }
+    const st = await js('({ start: __tt.start.open, held: __tt.held, tick: __tt.world.tick, over: __tt.world.over, seed: __tt.seed, search: location.search, bot: __tt.bot.thinks })').catch((e) => ({ error: e.message }));
+    return { ok: st.start && st.held && st.tick === 0 && st.over === null && st.seed === 1 && !st.search.includes('play'), note: JSON.stringify(st) };
   });
 
   let fail = 0;

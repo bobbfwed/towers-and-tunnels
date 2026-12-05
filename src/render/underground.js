@@ -234,7 +234,12 @@ void main() {
 
 // ---------------------------------------------------------------------------------------------
 
-export function createUnderground(gl, world, look, terrain) {
+export function createUnderground(gl, world, look, terrain, fogView = null) {
+  // With the fog of war on, columns never seen show nothing in either view (cutface.js, xray.js),
+  // so both are also rebuilt when what the player has seen changes (world.sightVersion).
+  const fogOn = () => !!(fogView && fogView.on);
+  const chunkCount = world.chunksX * world.chunksY;
+  const sightOf = (player, c) => world.sightVersion[(player & 7) * chunkCount + c];
   const cutProg = createProgram(gl, CUT_VS, cutFragment(look));
   const cu = uniformLocations(gl, cutProg, ['uViewProj', 'uAlong', ...LIGHT_UNIFORMS]);
   const xrayProg = createProgram(gl, XRAY_VS, xrayFragment(look));
@@ -271,26 +276,27 @@ export function createUnderground(gl, world, look, terrain) {
    * Sum of the versions (cells, and knowledge unless everything counts as known) of the chunks
    * the slice runs through. Versions only go up, so the sum changes whenever one of them does.
    */
-  function sliceStamp(cut, allKnown) {
+  function sliceStamp(cut, allKnown, player) {
     const cxs = world.chunksX, cv = world.chunkVersion, kv = world.knownVersion, k = allKnown ? 0 : 1;
+    const f = !allKnown && fogOn() ? 1 : 0;
     let sum = 0;
     if (cut.axis === 1) {
       const row = (cut.slice >> 4) * cxs;
-      for (let cx = 0; cx < cxs; cx++) sum += cv[row + cx] + k * kv[row + cx];
+      for (let cx = 0; cx < cxs; cx++) sum += cv[row + cx] + k * kv[row + cx] + (f ? sightOf(player, row + cx) : 0);
     } else {
       const col = cut.slice >> 4;
-      for (let cy = 0; cy < world.chunksY; cy++) sum += cv[cy * cxs + col] + k * kv[cy * cxs + col];
+      for (let cy = 0; cy < world.chunksY; cy++) sum += cv[cy * cxs + col] + k * kv[cy * cxs + col] + (f ? sightOf(player, cy * cxs + col) : 0);
     }
     return sum;
   }
 
   function updateCutFace(view) {
     const cut = view.cut;
-    const key = `${cut.axis} ${cut.side} ${cut.c} ${view.player} ${view.allKnown ? 1 : 0}`;
-    const stamp = sliceStamp(cut, view.allKnown);
+    const key = `${cut.axis} ${cut.side} ${cut.c} ${view.player} ${view.allKnown ? 1 : 0} ${fogOn() ? 1 : 0}`;
+    const stamp = sliceStamp(cut, view.allKnown, view.player);
     if (key === cutKey && stamp === cutStamp) return;
     const t0 = performance.now();
-    buildCutFace(world, cut, view.player, cutOut, view.allKnown);
+    buildCutFace(world, cut, view.player, cutOut, view.allKnown, fogOn());
     const quads = cutOut.quads;
     gl.bindVertexArray(null);
     if (quads > cutIboQuads) {
@@ -340,22 +346,24 @@ export function createUnderground(gl, world, look, terrain) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, xIbo);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, quadIndices(2 * CHUNK * CHUNK, false), gl.STATIC_DRAW);
 
-  function chunkStamp(i, allKnown) {
+  function chunkStamp(i, allKnown, player) {
     if (allKnown) return world.chunkVersion[i]; // knowledge cannot change what is shown
     const cxs = world.chunksX, cx = i % cxs, cy = (i - cx) / cxs, kv = world.knownVersion;
-    let s = world.chunkVersion[i] + kv[i];
+    const f = fogOn();
+    const v = (j) => kv[j] + (f ? sightOf(player, j) : 0);
+    let s = world.chunkVersion[i] + v(i);
     // The outline at the chunk's edges depends on the neighbours' hollows.
-    if (cx > 0) s += kv[i - 1];
-    if (cx < cxs - 1) s += kv[i + 1];
-    if (cy > 0) s += kv[i - cxs];
-    if (cy < world.chunksY - 1) s += kv[i + cxs];
+    if (cx > 0) s += v(i - 1);
+    if (cx < cxs - 1) s += v(i + 1);
+    if (cy > 0) s += v(i - cxs);
+    if (cy < world.chunksY - 1) s += v(i + cxs);
     return s;
   }
 
   function buildXray(i, view) {
     const t0 = performance.now();
     const cxs = world.chunksX, cx = i % cxs, cy = (i - cx) / cxs;
-    buildXrayChunk(world, cx, cy, view.player, xOut, view.allKnown);
+    buildXrayChunk(world, cx, cy, view.player, xOut, view.allKnown, fogOn());
     if (!xVbo[i]) {
       xVbo[i] = gl.createBuffer();
       const vao = gl.createVertexArray();
@@ -380,11 +388,11 @@ export function createUnderground(gl, world, look, terrain) {
   /** Rebuilds the X-ray layers of chunks in view that changed, within budgetMs. */
   function updateXray(view, budgetMs) {
     const start = performance.now();
-    const key = `${view.player} ${view.allKnown ? 1 : 0}`;
+    const key = `${view.player} ${view.allKnown ? 1 : 0} ${fogOn() ? 1 : 0}`;
     const vis = terrain.visible, count = terrain.visibleCount;
     for (let k = 0; k < count; k++) {
       const i = vis[k];
-      const s = chunkStamp(i, view.allKnown);
+      const s = chunkStamp(i, view.allKnown, view.player);
       if (s === xStamp[i] && xKey[i] === key) continue;
       buildXray(i, view);
       xStamp[i] = s; xKey[i] = key;
