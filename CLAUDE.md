@@ -32,23 +32,24 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
-Building. The published preview can be played to an end: the player selects workers, writes
-scrolls and hands them out, runs an economy, has a castle of real pieces, arms workers, posts
-guards, sets up siege weapons and aims them by sending runners, and a match ends when a keep
-falls or is taken. A simple stand-in opponent posts guards and raids but cannot win; the real
-bot does not exist yet.
-- Built: milestone 1 (the engine proof), 2 (selection, markers, scrolls, the editor, the path
-  preview), 3 (the economy), 4 (castles of pieces, collapse, walls, doors, repair, moats) and
-  5 (fighting, taking a keep, siege weapons, runners with aiming orders, reinforced ground).
-- Waiting for the owner: what playing showed about the balance of fighting and siege
-  (`PLAN.md`, open questions 23 to 27).
-- Next: milestone 6 (fog of war, minimap), 7 (the bot, replays) and the first playable version.
-- `PLAN.md` has the build order and, in its "Status" table, how far it has got. The first
-  playable version (0.1.00) is solo against one bot on a small, dense two-castle map; online
-  play, with chat, follows as 0.2.
-- Tools for checking by play: `tools/controls.mjs` (every control), and the scripts in
-  `tools/plays/` driven by `tools/drive.mjs` (a siege and whole matches played through the
-  page's own controls).
+The first playable version, 0.1.00, is built (2026-12-05): one player against the bot on the
+small two-castle map, from a start screen to a won or lost match, on a desktop and at phone
+size. The player gives jobs done in rounds from the castle door, sets each job's share of the
+crowd, runs an economy, arms workers, posts guards, sets up siege weapons and aims them by
+sending runners. Land never seen lies under cloud; there is a minimap. The red castle is
+played by the bot in `src/bots/bot.js`, through the same commands as a person.
+- Built: milestones 1 to 7 and the assembly (8) of `PLAN.md`'s build order, except a viewer
+  for replays (recorded commands replay exactly and are tested; nothing shows them yet).
+- Waiting for the owner: what he thinks of playing 0.1 (how hard the bot is, the length of a
+  match, the choices made for him while he was away: `PLAN.md` section 3).
+- Next: balance from the owner's play, then network play with chat (0.2).
+- `PLAN.md` has the build order and, in its "Status" table, how far it has got.
+- Tools for checking by play: `tools/controls.mjs` (every control); `tools/plays/game.mjs`
+  driven by `tools/drive.mjs` (whole matches against the bot through the page's own
+  controls: `MODE=idle`, `bad` or `win`, `--touch` for a phone); `tools/botmatch.mjs`
+  (whole matches without the page: bot, idle and a scripted early attack). The older
+  `tools/plays/match.mjs` and `siege.mjs` were written for the stand-in opponent and need
+  `play=1` and adapting before they run again.
 
 ## Stack and layout
 - Plain JavaScript ES modules. No build step, no packages, no framework. The world is drawn
@@ -92,7 +93,8 @@ the owner's and may be used here too.
   Page options: `?seed=N`, `?size=512` (the stress map), `?debug=1` (statistics panel),
   `?workers=N` (workers in all, half per castle; 60 by default), `?dev=1` (a Blast toggle),
   `?view=cut` or `?view=xray`,
-  `?known=all` (development: treat every cell as discovered). If `localhost:5173` shows
+  `?known=all` (development: treat every cell as discovered), `?fog=0` (no fog of war),
+  `?play=1` (skip the start screen; the checking tools use it). If `localhost:5173` shows
   something else, another program has that address: use `http://127.0.0.1:5173/`.
 - Screenshot a page: `node tools/realshot.mjs <url> <out.png> [waitMs] [width] [height] [--touch] [--dpr=N] [--gpu] [--eval=<js>]`
   (drives headless Edge; prints "No page errors." or the errors). Phone, landscape:

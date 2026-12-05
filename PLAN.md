@@ -46,6 +46,10 @@ first thing to read and the first thing to update when something is decided.
 | 2026-12-04 | 0.0.07 | **Milestone 6 built: fog of war and a minimap.** Three states per tile and player (never seen, seen before, watched now), rebuilt every half second from workers, castle pieces, huts and weapons; land never seen lies under a bank of cloud, land seen before is greyed and shows the ground as it is now but none of the enemy's workers, weapons, shots or huts; the enemy keep's health is shown only while it is watched. A minimap at the top right (tap or drag moves the camera; folds away on a phone). `?fog=0` switches the fog off. |
 | 2026-12-05 | 0.0.07 | **Milestone 7 built: the bot.** A computer player that sends the same commands a person can: it writes its jobs from where the map put its wood, field, boulders and ore, sets wanted numbers, arms gate guards, mends its door, sends armed parties along the road to take the enemy keep, and assembles a catapult which it aims as a player must, by runners and by where its shots landed (it never reads a weapon's hidden numbers; a test guards that). It may see the whole map for now. `tools/botmatch.mjs` plays whole matches without the page. Replays of recorded commands are tested; a viewer for them is not built. |
 | 2026-12-05 | 0.0.07 | **An economy that lasts a match** (decided for the owner, section 3): crops and bushes grow back, boulders hold 120 stone, Collect no longer takes the floor beside the worker, and each further worker costs more food (10 plus 2 per live worker), so a castle reaches 30 workers after about 12 minutes instead of 6. The bot retuned to it: on seeds 1 to 5 it beats a player who does nothing at about minute 15, a scripted early attack beats it four times in five, and bot against bot ends with a winner every time (minute 15 to 33). 406 tests. |
+| 2026-12-05 | 0.1.00 | **The first playable version** (the owner asked for it as 0.1.0 while away). The bot plays the red castle in the page in place of the stand-in opponent, its commands recorded like the player's, its thinking kept out of the frames that draw (about 0.04 ms a think). A start screen with "Play" and "How to play" (ten points), and a menu button (pause, how to play, new match); each new match gets a new map unless `?seed=N` fixes it; `?play=1` skips the start screen. Job cards show a job's workers and its share. In land never seen the cutaway and the X-ray show nothing. A fifth ready-made job, "Stone miner 2", goes to other boulders. **Played through the page's own controls:** left alone, the player loses his keep to the bot's armed party after 15 minutes (seed 1); with an economy but no defence, the same; with an economy and then an armed party sent down the road at minute 6.5, the player takes the bot's keep after about 10 minutes (seed 2, won on the first try, so the bot's numbers were not eased); the lost and the won match again at phone size by touch. 59 to 60 frames a second throughout on the development PC, no command of the bot refused. 414 tests; controls 101 of 101 with mouse and keys and 78 of 78 by touch. Noted for balance: stone above ground runs out around minute 12 and ore around minute 9; wood piles up unused; a bot that has lost its party empties its castle onto the gate and is wiped out; in bot against bot the second castle won four of five. |
+
+Next step: the owner plays 0.1 and says what should change (how hard the bot is, how long a
+match lasts, the choices in section 3). Then balance, and network play with chat (0.2).
 
 ---
 
@@ -865,9 +869,10 @@ something that can be opened in a browser and judged, and with its tests.
    hand weapons, doors, the win condition.
 6. **Fog of war and the map.** Three-state fog, minimap, the small dense two-castle map
    generator in its finished form.
-7. **A bot, and replays.** One sturdy computer opponent. Watching a recorded match.
-8. **First playable: 0.1.00.** A whole match, start to win, solo against the bot, on desktop
-   and on a higher-end phone.
+7. **A bot, and replays.** One sturdy computer opponent (built). Watching a recorded match
+   (not built: recorded commands replay exactly, but nothing shows them yet).
+8. **First playable: 0.1.00** (built 2026-12-05). A whole match, start to win, solo against
+   the bot, on desktop and on a higher-end phone.
 9. **Network play: 0.2.** Chat (to everyone, or a whisper to one player; about 50 messages of
    history; a whisper is sent only to the player it is meant for, so nobody else's browser
    ever holds it). Lobby, room codes, host and join; who computes is decided here
