@@ -97,6 +97,8 @@ The owner played 0.1.00 and decided:
 - **The quick order "Go home" ends the round and nothing more:** the worker walks home,
   unloads, may change job, and starts again by itself. It is not left halted; nobody has to
   press "Resume" afterwards.
+- **Workers do not walk in lockstep.** Each worker has its own, slightly different walking
+  pace, and workers on the same tile are drawn apart, so ten workers never look like one.
 - **The quick order "Turn around" is removed:** with rounds it does the same as "Go home".
 - Faults to fix: "Follow the diggers" followed the worker clicked earlier instead of the
   selected scroll's workers; the camera following a digger moves in jerks.
