@@ -32,6 +32,11 @@ resources and winning a siege against the other castles.
   jank and goofiness in physics and damage is welcome; slowness is not.
 
 ## Current stage
+**Development is stopped** (the owner, 2026-12-06: "Initial testing proved it did not work as
+well as I had hoped in my head"). The README says so at its top; 0.1.01 stays published. Do
+not start work on the open points below unless the owner asks for it. What follows describes
+where the work stood.
+
 The first playable version (0.1.00, 2026-12-05) was played by the owner, who then changed the
 game a good deal: `PLAN.md` section 2, "After the first play of 0.1", lists his points.
 Release 0.1.01 carries the first part of them: a 256 map with a road network on which the

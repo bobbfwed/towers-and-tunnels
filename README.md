@@ -1,5 +1,9 @@
 # Towers and Tunnels
 
+> **This game is not under active development.** Initial testing showed that it did not work
+> as well in play as I had hoped it would. The last version, 0.1.01, stays published and can
+> be played, and the code stays here as it is.
+
 A castle siege game for the browser. The first playable version runs at
 https://bobbfwed.github.io/towers-and-tunnels/.
 
@@ -41,9 +45,10 @@ itself with archers, guards and menders, but does not explore or attack yet.
 Something odd while playing? Menu, "Save match record", and send the file: a match can be
 replayed exactly from it (`node tools/replay.mjs <file>`).
 
-Still to come: the bot's attack, archers and arrows drawn at the keep, play between people
-(with chat), day and night, water that drains into tunnels, music, and a lot of balancing.
-The design, the decisions and the build order are in [PLAN.md](PLAN.md).
+Not built, and not planned while development is stopped: the bot's attack, archers and
+arrows drawn at the keep, play between people (with chat), day and night, water that drains
+into tunnels, music, and a lot of balancing. The design, the decisions and the build order
+as they stood are in [PLAN.md](PLAN.md).
 
 ## Running it locally
 
